@@ -1756,7 +1756,7 @@ driven by the host `WebViewBackend` via JS evaluation:
   valid `a < b`, invalid B clears bridge-side mirroring host marker
   validation), `selectAudioTrack(i)` (engine `audioTracks` when
   exposed, safe no-op otherwise), `setSubtitles` / `setSubOffset`
-  (clamped ±10s) / `setSubSize` (clamped 50..=300%),
+  (clamped ±10s; host snaps to 0.1s steps) / `setSubSize` (clamped 50..=300%),
   `setSubtitleSource(url, enabled)` (removes existing `<track>` elements,
   adds a default `kind="subtitles"` WebVTT track when a runtime-picked
   subtitle URL is supplied, resets the offset baseline, and reapplies

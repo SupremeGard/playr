@@ -20,6 +20,7 @@ pub(crate) const OBSERVED_PROPERTIES: &[&str] = &[
     "vid",
     "aid",
     "sid",
+    "secondary-sid",
     "width",
     "height",
     "track-list",
@@ -230,6 +231,7 @@ pub(crate) struct ObservedProperties {
     pub(super) vid: Option<i64>,
     pub(super) aid: Option<i64>,
     pub(super) sid: Option<i64>,
+    pub(super) secondary_sid: Option<i64>,
     pub(super) width: Option<f64>,
     pub(super) height: Option<f64>,
     pub(super) track_list: Option<NodeValue>,
@@ -270,6 +272,7 @@ impl ObservedProperties {
             "vid" => self.vid = node_i64(&value),
             "aid" => self.aid = node_i64(&value),
             "sid" => self.sid = node_i64(&value),
+            "secondary-sid" => self.secondary_sid = node_i64(&value),
             "width" => self.width = node_f64(&value),
             "height" => self.height = node_f64(&value),
             "track-list" => self.track_list = non_none(value),
@@ -778,5 +781,17 @@ mod tests {
         properties.apply("track-list", NodeValue::None);
         assert_eq!(properties.file_format, None);
         assert_eq!(properties.track_list, None);
+    }
+
+    #[test]
+    fn observed_property_cache_tracks_secondary_sid() {
+        assert!(OBSERVED_PROPERTIES.contains(&"secondary-sid"));
+        let mut properties = ObservedProperties::default();
+        properties.apply("secondary-sid", NodeValue::Int(8));
+        assert_eq!(properties.secondary_sid, Some(8));
+        properties.apply("secondary-sid", NodeValue::String("no".to_string()));
+        assert_eq!(properties.secondary_sid, None);
+        properties.apply("secondary-sid", NodeValue::None);
+        assert_eq!(properties.secondary_sid, None);
     }
 }

@@ -286,11 +286,11 @@ fn assert_tracks_subtitle_controls(window: &mut Window, view: &Entity<VistoraVie
     deliver_menu_action(window, view, cx, "cycle_subtitle_size");
     let state = view.read(cx).player_state().clone();
     assert!(state.subtitles_enabled);
-    assert_eq!(state.subtitle_offset_secs, 0.5);
+    assert_eq!(state.subtitle_offset_secs, 0.1);
     assert_eq!(state.subtitle_size_percent, 125);
     let payload = menu_payload(view.read(cx), "subtitle controls updated");
-    assert_eq!(payload["subtitle_offset_secs"].as_f64(), Some(0.5));
-    assert_eq!(payload["subtitle_offset_label"].as_str(), Some("+0.5s"));
+    assert_eq!(payload["subtitle_offset_secs"].as_f64(), Some(0.1));
+    assert_eq!(payload["subtitle_offset_label"].as_str(), Some("+0.1s"));
     assert_eq!(payload["subtitle_size_percent"], 125);
     assert_eq!(payload["subtitle_size_label"].as_str(), Some("125%"));
 

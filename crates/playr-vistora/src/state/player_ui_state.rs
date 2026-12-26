@@ -8,6 +8,9 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use crate::services::playback::player_preferences::{
+    AssOverride, RgbaColor, SubtitlePosition,
+};
 #[cfg(test)]
 pub(crate) use chapters::ab_loop_target;
 pub(crate) use chapters::{ab_marker_after_set, current_chapter_index};
@@ -21,15 +24,18 @@ pub(crate) use media::{
     SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_MAX_SECS,
     SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SIZE_LABEL, clamp_speed,
     format_audio_track_label_with_tracks, format_speed_label, format_subtitle_offset,
-    format_subtitle_size_percent, next_audio_track, next_speed, next_subtitle_offset,
-    next_subtitle_size, play_pause_label,
+    format_subtitle_px, format_subtitle_size_percent, next_audio_track, next_speed,
+    next_subtitle_ass_override, next_subtitle_background_color, next_subtitle_offset,
+    next_subtitle_outline_px, next_subtitle_position, next_subtitle_shadow_px, next_subtitle_size,
+    next_subtitle_text_color, play_pause_label, subtitle_ass_override_label,
+    subtitle_background_color_label, subtitle_position_label, subtitle_text_color_label,
 };
 #[cfg(test)]
 pub(crate) use menu::format_loop_status;
 pub(crate) use menu::{
     PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, PlayerMenuSubtitleTrack, parse_menu_action,
 };
-pub(crate) use preferences::{PlayerPreferences, PlayerSessionOverrides};
+pub(crate) use preferences::{PlayerPreferences, PlayerSessionOverrides, SubtitleStyle};
 pub use seek::SeekDragState;
 #[cfg(test)]
 use seek::seek_target_for_fraction;

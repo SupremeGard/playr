@@ -534,6 +534,7 @@ fn backend_capabilities_default_to_webview_html() {
         PlayerCapability::MediaInfo,
         PlayerCapability::SubtitleTrackSelection,
         PlayerCapability::SecondarySubtitleTrack,
+        PlayerCapability::SubtitleStyle,
         PlayerCapability::DirectSubtitleSources,
     ] {
         assert!(
@@ -577,6 +578,7 @@ fn native_capabilities_report_the_native_feature_set() {
         PlayerCapability::MediaInfo,
         PlayerCapability::SubtitleTrackSelection,
         PlayerCapability::SecondarySubtitleTrack,
+        PlayerCapability::SubtitleStyle,
         PlayerCapability::DirectSubtitleSources,
     ] {
         assert!(

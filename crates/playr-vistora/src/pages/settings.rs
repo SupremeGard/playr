@@ -18,6 +18,7 @@ mod section;
 mod storage;
 
 pub(crate) use pin::{PinGateInputs, render_pin_gate};
+pub(crate) use playback::SubtitleStyleHandlers;
 pub(crate) use profiles::{ProfileAction, ProfileActionHandler, ProfilesSection};
 pub(crate) use storage::{StorageAction, StorageActionHandler, StorageSection};
 
@@ -43,6 +44,7 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) on_cycle_subtitle_size: SettingsHandler,
     pub(crate) on_subtitle_delay_down: SettingsHandler,
     pub(crate) on_subtitle_delay_up: SettingsHandler,
+    pub(crate) on_subtitle_style: SubtitleStyleHandlers,
     pub(crate) page_scroll: ScrollHandle,
     pub(crate) on_select_page: SelectHandler,
 }
@@ -67,6 +69,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
     let on_cycle_subtitle_size = inputs.on_cycle_subtitle_size.clone();
     let on_subtitle_delay_down = inputs.on_subtitle_delay_down.clone();
     let on_subtitle_delay_up = inputs.on_subtitle_delay_up.clone();
+    let on_subtitle_style = inputs.on_subtitle_style.clone();
     let page_scroll = inputs.page_scroll.clone();
     let on_select_page = inputs.on_select_page.clone();
     let subtitle_anchor = ScrollAnchor::for_handle(page_scroll.clone());
@@ -100,6 +103,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
             on_cycle_subtitle_size,
             on_subtitle_delay_down,
             on_subtitle_delay_up,
+            on_subtitle_style,
         },
         cx,
     ));

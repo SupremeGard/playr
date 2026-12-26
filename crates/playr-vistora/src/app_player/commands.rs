@@ -12,6 +12,8 @@ use super::super::player_backend::{PlayerLoopAction, TrackSelection};
 use super::super::player_shell::{ChromePhase, HoldClick, HoldInput};
 use super::super::state::player_ui_state::{
     PlayerCommand, PlayerMenu, SeekDragEvent, TrackId, display_fraction,
+    next_subtitle_ass_override, next_subtitle_background_color, next_subtitle_outline_px,
+    next_subtitle_position, next_subtitle_shadow_px, next_subtitle_text_color,
 };
 
 enum TransportCommand {
@@ -21,10 +23,24 @@ enum TransportCommand {
     SeekDrag(SeekDragEvent),
     SetVolume(f32),
     ToggleMute,
+}
+
+enum SubtitleTransportCommand {
     ToggleSubtitles,
-    SelectSubtitleTrack(Option<TrackId>),
-    AdjustSubtitleOffset(f64),
-    CycleSubtitleSize,
+    SelectTrack(Option<TrackId>),
+    SelectSecondaryTrack(Option<TrackId>),
+    AdjustOffset(f64),
+    CycleSize,
+}
+
+enum SubtitleStyleCommand {
+    TextColor,
+    Background,
+    Position,
+    Outline,
+    Shadow,
+    AssOverride,
+    Reset,
 }
 
 #[derive(Clone, Copy)]
@@ -49,6 +65,8 @@ enum EpisodeNavCommand {
 
 enum PlayerCommandGroup {
     Transport(TransportCommand),
+    SubtitleTransport(SubtitleTransportCommand),
+    SubtitleStyle(SubtitleStyleCommand),
     SpeedHoldPress,
     SpeedHoldCancel,
     Prefs(PrefsCommand),
@@ -79,16 +97,38 @@ impl PlayerCommandGroup {
                 Self::Transport(TransportCommand::SetVolume(volume))
             }
             PlayerCommand::ToggleMute => Self::Transport(TransportCommand::ToggleMute),
-            PlayerCommand::ToggleSubtitles => Self::Transport(TransportCommand::ToggleSubtitles),
+            PlayerCommand::ToggleSubtitles => {
+                Self::SubtitleTransport(SubtitleTransportCommand::ToggleSubtitles)
+            }
             PlayerCommand::SelectSubtitleTrack(track_id) => {
-                Self::Transport(TransportCommand::SelectSubtitleTrack(track_id))
+                Self::SubtitleTransport(SubtitleTransportCommand::SelectTrack(track_id))
+            }
+            PlayerCommand::SelectSecondarySubtitleTrack(track_id) => {
+                Self::SubtitleTransport(SubtitleTransportCommand::SelectSecondaryTrack(track_id))
             }
             PlayerCommand::AdjustSubtitleOffset(delta) => {
-                Self::Transport(TransportCommand::AdjustSubtitleOffset(delta))
+                Self::SubtitleTransport(SubtitleTransportCommand::AdjustOffset(delta))
             }
             PlayerCommand::CycleSubtitleSize => {
-                Self::Transport(TransportCommand::CycleSubtitleSize)
+                Self::SubtitleTransport(SubtitleTransportCommand::CycleSize)
             }
+            PlayerCommand::CycleSubtitleTextColor => {
+                Self::SubtitleStyle(SubtitleStyleCommand::TextColor)
+            }
+            PlayerCommand::CycleSubtitleBackground => {
+                Self::SubtitleStyle(SubtitleStyleCommand::Background)
+            }
+            PlayerCommand::CycleSubtitlePosition => {
+                Self::SubtitleStyle(SubtitleStyleCommand::Position)
+            }
+            PlayerCommand::CycleSubtitleOutline => {
+                Self::SubtitleStyle(SubtitleStyleCommand::Outline)
+            }
+            PlayerCommand::CycleSubtitleShadow => Self::SubtitleStyle(SubtitleStyleCommand::Shadow),
+            PlayerCommand::CycleSubtitleAssOverride => {
+                Self::SubtitleStyle(SubtitleStyleCommand::AssOverride)
+            }
+            PlayerCommand::ResetSubtitleStyle => Self::SubtitleStyle(SubtitleStyleCommand::Reset),
             PlayerCommand::CycleSpeed => Self::Prefs(PrefsCommand::CycleSpeed),
             PlayerCommand::CycleAudioTrack => Self::Prefs(PrefsCommand::CycleAudioTrack),
             PlayerCommand::ToggleChapterList => Self::Prefs(PrefsCommand::ToggleChapterList),
@@ -160,6 +200,12 @@ impl VistoraView {
         };
         match group {
             PlayerCommandGroup::Transport(command) => self.player_command_transport(command, cx),
+            PlayerCommandGroup::SubtitleTransport(command) => {
+                self.player_command_subtitle_transport(command, cx);
+            }
+            PlayerCommandGroup::SubtitleStyle(command) => {
+                self.player_command_subtitle_style(command, cx);
+            }
             PlayerCommandGroup::SpeedHoldPress => {
                 self.press_player_speed_hold(HoldInput::Pointer, cx);
             }
@@ -360,7 +406,16 @@ impl VistoraView {
                 self.player_ctl.backend.toggle_mute(cx);
                 self.player_ctl.ui.toggle_mute();
             }
-            TransportCommand::ToggleSubtitles => {
+        }
+    }
+
+    fn player_command_subtitle_transport(
+        &mut self,
+        command: SubtitleTransportCommand,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            SubtitleTransportCommand::ToggleSubtitles => {
                 let enabled = self.player_ctl.toggle_subtitles();
                 if enabled && let Some(track_id) = self.player_ctl.ensure_subtitle_track_selected()
                 {
@@ -373,24 +428,60 @@ impl VistoraView {
                 }
                 self.player_ctl.backend.set_subtitles(enabled, cx);
             }
-            TransportCommand::SelectSubtitleTrack(track_id) => {
+            SubtitleTransportCommand::SelectTrack(track_id) => {
                 let enabled = self.player_ctl.select_subtitle_track(track_id);
                 self.player_ctl
                     .backend
                     .select_track(TrackSelection::Subtitle { track_id }, cx);
                 self.player_ctl.backend.set_subtitles(enabled, cx);
             }
-            TransportCommand::AdjustSubtitleOffset(delta) => {
+            SubtitleTransportCommand::SelectSecondaryTrack(track_id) => {
+                let enabled = self.player_ctl.select_secondary_subtitle_track(track_id);
+                self.player_ctl
+                    .backend
+                    .select_track(TrackSelection::SecondarySubtitle { track_id }, cx);
+                if enabled {
+                    self.player_ctl.backend.set_subtitles(true, cx);
+                }
+            }
+            SubtitleTransportCommand::AdjustOffset(delta) => {
                 let next = self.player_ctl.adjust_subtitle_offset(delta);
                 self.player_ctl.backend.set_subtitle_offset(next, cx);
-                self.persist_subtitle_delay(next, cx);
             }
-            TransportCommand::CycleSubtitleSize => {
+            SubtitleTransportCommand::CycleSize => {
                 let next = self.player_ctl.cycle_subtitle_size();
                 self.player_ctl.backend.set_subtitle_size(next, cx);
-                self.persist_subtitle_size(next, cx);
             }
         }
+    }
+
+    fn player_command_subtitle_style(
+        &mut self,
+        command: SubtitleStyleCommand,
+        cx: &mut Context<Self>,
+    ) {
+        let style = match command {
+            SubtitleStyleCommand::TextColor => self.player_ctl.mutate_subtitle_style(|style| {
+                style.text_color = next_subtitle_text_color(style.text_color);
+            }),
+            SubtitleStyleCommand::Background => self.player_ctl.mutate_subtitle_style(|style| {
+                style.background_color = next_subtitle_background_color(style.background_color);
+            }),
+            SubtitleStyleCommand::Position => self.player_ctl.mutate_subtitle_style(|style| {
+                style.position = next_subtitle_position(style.position);
+            }),
+            SubtitleStyleCommand::Outline => self.player_ctl.mutate_subtitle_style(|style| {
+                style.outline_px = next_subtitle_outline_px(style.outline_px);
+            }),
+            SubtitleStyleCommand::Shadow => self.player_ctl.mutate_subtitle_style(|style| {
+                style.shadow_px = next_subtitle_shadow_px(style.shadow_px);
+            }),
+            SubtitleStyleCommand::AssOverride => self.player_ctl.mutate_subtitle_style(|style| {
+                style.ass_override = next_subtitle_ass_override(style.ass_override);
+            }),
+            SubtitleStyleCommand::Reset => self.player_ctl.reset_subtitle_style(),
+        };
+        self.player_ctl.backend.set_subtitle_style(&style, cx);
     }
 
     fn player_command_prefs(&mut self, command: PrefsCommand, cx: &mut Context<Self>) {

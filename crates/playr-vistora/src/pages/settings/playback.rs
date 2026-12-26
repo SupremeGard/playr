@@ -2,21 +2,35 @@ use gpui_kit::base::{StyledExt as _, h_flex};
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
-use gpui_kit::{App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _, div};
+use gpui_kit::{
+    AnyElement, App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _, div,
+};
 
 use crate::services::settings_service::{
     UserSettings, sanitize_autoplay_countdown_secs, sanitize_subtitle_size,
 };
 use crate::state::player_ui_state::{
-    SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_SIZE_LABEL, format_subtitle_offset,
-    format_subtitle_size_percent,
+    SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_SIZE_LABEL, SubtitleStyle,
+    format_subtitle_offset, format_subtitle_px, format_subtitle_size_percent,
+    subtitle_ass_override_label, subtitle_background_color_label, subtitle_position_label,
+    subtitle_text_color_label,
 };
 
 use super::SettingsHandler;
 use super::section;
 
 pub(super) const PLAYBACK_HELP: &str = "Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Quality cycles Auto → 720p → 1080p → 2160p. Playback cycles Integrated only → Integrated + VLC fallback → Always external: the integrated player plays first, VLC is only offered when the integrated player can’t play the stream, and Always external is the compatibility mode that always launches the external player. Autoplay next episode applies to integrated playback only and plays the verified next episode when playback ends. On Linux, the WebView needs an X11 window; PLAYR_VISTORA_WAYLAND=1 opts into native Wayland (the WebView integrated player falls back to the external offer), and a Linux build with the native-player feature uses the platform default (Wayland when available) when PLAYR_VISTORA_NATIVE_PLAYER selects the native player.";
-pub(super) const SUBTITLES_HELP: &str = "Subtitle language applies to torrent plays and same-stem sidecar subtitles for local videos, including direct and remuxed playback: a matching language sidecar is used when present, otherwise an untagged sidecar, and no subtitles are attached when neither exists. When set, it overrides any per-title remembered choice. Subtitle size cycles 100% → 125% → 150% and subtitle delay steps within ±10s in 0.5s steps; both are starting defaults for each player session and can also be changed during playback.";
+pub(super) const SUBTITLES_HELP: &str = "Subtitle language applies to torrent plays and same-stem sidecar subtitles for local videos, including direct and remuxed playback: a matching language sidecar is used when present, otherwise an untagged sidecar, and no subtitles are attached when neither exists. When set, it overrides any per-title remembered choice. Subtitle size cycles 100% → 125% → 150% and subtitle delay steps within ±10s in 0.1s steps; both are starting defaults for each player session. Style, delay, and secondary-track changes made during playback stay with that video. Subtitle color, background, position, outline, shadow, and ASS override defaults apply to native playback; the WebView fallback keeps the size and delay subset.";
+
+#[derive(Clone)]
+pub(crate) struct SubtitleStyleHandlers {
+    pub(crate) text_color: SettingsHandler,
+    pub(crate) background: SettingsHandler,
+    pub(crate) position: SettingsHandler,
+    pub(crate) outline: SettingsHandler,
+    pub(crate) shadow: SettingsHandler,
+    pub(crate) ass_override: SettingsHandler,
+}
 fn subtitle_delay_row(
     value: String,
     on_down: SettingsHandler,
@@ -103,6 +117,7 @@ pub(super) struct RetainedPlaybackInputs<'a> {
     pub(super) on_cycle_subtitle_size: SettingsHandler,
     pub(super) on_subtitle_delay_down: SettingsHandler,
     pub(super) on_subtitle_delay_up: SettingsHandler,
+    pub(super) on_subtitle_style: SubtitleStyleHandlers,
 }
 
 pub(super) fn retained_playback_panel(
@@ -120,8 +135,10 @@ pub(super) fn retained_playback_panel(
         on_cycle_subtitle_size,
         on_subtitle_delay_down,
         on_subtitle_delay_up,
+        on_subtitle_style,
     } = inputs;
-    section::retained_panel(cx)
+    let subtitle_style = settings.player_preferences.subtitle_style.sanitized();
+    let mut panel = section::retained_panel(cx)
         .child(section::section_header(
             section::SECTION_TITLES[1],
             PLAYBACK_HELP,
@@ -171,7 +188,68 @@ pub(super) fn retained_playback_panel(
             on_subtitle_delay_down,
             on_subtitle_delay_up,
             cx,
-        ))
+        ));
+    for row in subtitle_style_settings_rows(&on_subtitle_style, &subtitle_style, cx) {
+        panel = panel.child(row);
+    }
+    panel
+}
+
+fn subtitle_style_settings_rows(
+    handlers: &SubtitleStyleHandlers,
+    style: &SubtitleStyle,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    vec![
+        section::cycle_row(
+            "settings-subtitle-text-color",
+            "Subtitle color",
+            subtitle_text_color_label(style.text_color),
+            handlers.text_color.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::cycle_row(
+            "settings-subtitle-background",
+            "Subtitle background",
+            subtitle_background_color_label(style.background_color),
+            handlers.background.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::cycle_row(
+            "settings-subtitle-position",
+            "Subtitle position",
+            subtitle_position_label(style.position).to_string(),
+            handlers.position.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::cycle_row(
+            "settings-subtitle-outline",
+            "Subtitle outline",
+            format_subtitle_px(style.outline_px),
+            handlers.outline.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::cycle_row(
+            "settings-subtitle-shadow",
+            "Subtitle shadow",
+            format_subtitle_px(style.shadow_px),
+            handlers.shadow.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::cycle_row(
+            "settings-subtitle-ass-override",
+            "ASS override",
+            subtitle_ass_override_label(style.ass_override).to_string(),
+            handlers.ass_override.clone(),
+            cx,
+        )
+        .into_any_element(),
+    ]
 }
 
 #[cfg(test)]
@@ -189,7 +267,22 @@ mod tests {
         assert_eq!(subtitle_size_label(0), "50%");
         assert_eq!(subtitle_size_label(999), "300%");
         assert_eq!(subtitle_delay_label(0.0), "0.0s");
+        assert_eq!(subtitle_delay_label(0.1), "+0.1s");
         assert_eq!(subtitle_delay_label(-1.5), "-1.5s");
         assert_eq!(subtitle_delay_label(99.0), "+10.0s");
+    }
+
+    #[test]
+    fn subtitle_style_default_labels_are_surfaced() {
+        let style = crate::state::player_ui_state::SubtitleStyle::default();
+        assert_eq!(subtitle_text_color_label(style.text_color), "White");
+        assert_eq!(
+            subtitle_background_color_label(style.background_color),
+            "Dark"
+        );
+        assert_eq!(subtitle_position_label(style.position), "Bottom");
+        assert_eq!(format_subtitle_px(style.outline_px), "1 px");
+        assert_eq!(format_subtitle_px(style.shadow_px), "Off");
+        assert_eq!(subtitle_ass_override_label(style.ass_override), "Scale");
     }
 }

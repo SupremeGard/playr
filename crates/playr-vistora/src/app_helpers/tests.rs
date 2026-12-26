@@ -23,12 +23,27 @@ fn seeded_player_ui_copies_typed_player_preferences() {
     let mut settings = UserSettings::default();
     settings.player_preferences.video.brightness = 0.5;
     settings.player_preferences.playback.exact_seek = true;
+    settings.player_preferences.subtitle_style.position =
+        crate::state::player_ui_state::SubtitlePosition::Top;
+    settings.subtitle_size = 150;
+    settings.subtitle_delay_secs = -1.7;
     let media = MediaRef {
         title: "Film".to_string(),
         ..MediaRef::default()
     };
     let seeded = seeded_player_ui(&media, &settings, (false, false));
-    assert_eq!(seeded.ui.preferences, settings.player_preferences);
+    assert_eq!(seeded.ui.preferences.video.brightness, 0.5);
+    assert!(seeded.ui.preferences.playback.exact_seek);
+    assert_eq!(
+        seeded.ui.preferences.subtitle_style.position,
+        crate::state::player_ui_state::SubtitlePosition::Top
+    );
+    assert_eq!(
+        seeded.ui.preferences.subtitle_style.size_percent, 150,
+        "legacy flat subtitle size stays aligned with the seeded typed style"
+    );
+    assert_eq!(seeded.ui.subtitle_size_percent, 150);
+    assert_eq!(seeded.ui.subtitle_offset_secs, -1.7);
     assert_eq!(
         seeded.ui.session_overrides,
         crate::state::player_ui_state::PlayerSessionOverrides::default()

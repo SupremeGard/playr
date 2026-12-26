@@ -2,6 +2,7 @@ use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
 
 use super::super::services::catalog_service::{CatalogFilters, upsert_filter_preset};
+use super::super::services::playback::player_preferences::SubtitleStyle;
 use super::super::services::settings_service::{self, UserSettings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,7 +96,12 @@ impl SettingsFormState {
             audio_track: self.settings.audio_track,
             subtitle_size: self.settings.subtitle_size,
             subtitle_delay_secs: self.settings.subtitle_delay_secs,
-            player_preferences: self.settings.player_preferences.clone(),
+            player_preferences: {
+                let mut preferences = self.settings.player_preferences.clone();
+                preferences.subtitle_style.size_percent =
+                    settings_service::sanitize_subtitle_size(self.settings.subtitle_size);
+                preferences
+            },
             catalog_filters: self.settings.catalog_filters.clone(),
             filter_presets: self.settings.filter_presets.clone(),
             hash_duplicates: self.settings.hash_duplicates,
@@ -172,8 +178,12 @@ impl SettingsFormState {
         self.settings.playback_speed = settings_service::sanitize_playback_speed(speed);
     }
 
-    pub(crate) const fn apply_subtitle_size_pref(&mut self, size: u32) {
+    pub(crate) fn apply_subtitle_size_pref(&mut self, size: u32) {
         store_subtitle_size_pref(&mut self.settings, size);
+    }
+
+    pub(crate) fn apply_subtitle_style_pref(&mut self, style: SubtitleStyle) {
+        store_subtitle_style_pref(&mut self.settings, style);
     }
 
     pub(crate) fn apply_subtitle_delay_pref(&mut self, delay: f64) {
@@ -197,10 +207,17 @@ pub(crate) const fn store_audio_track_pref(settings: &mut UserSettings, index: u
     settings.audio_track = Some(index);
 }
 
-pub(crate) const fn store_subtitle_size_pref(settings: &mut UserSettings, size: u32) {
+pub(crate) fn store_subtitle_style_pref(settings: &mut UserSettings, style: SubtitleStyle) {
+    let style = style.sanitized();
+    settings.subtitle_size = style.size_percent;
+    settings.player_preferences.subtitle_style = style;
+}
+
+pub(crate) fn store_subtitle_size_pref(settings: &mut UserSettings, size: u32) {
     let size = settings_service::sanitize_subtitle_size(size);
-    settings.subtitle_size = size;
-    settings.player_preferences.subtitle_style.size_percent = size;
+    let mut style = settings.player_preferences.subtitle_style.sanitized();
+    style.size_percent = size;
+    store_subtitle_style_pref(settings, style);
 }
 
 pub(crate) fn store_subtitle_delay_pref(settings: &mut UserSettings, delay: f64) {

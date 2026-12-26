@@ -188,6 +188,27 @@ fn parse_library_dirs(object: &serde_json::Map<String, Value>) -> Vec<String> {
         .collect()
 }
 
+fn resolve_player_preferences(
+    object: &serde_json::Map<String, Value>,
+    legacy_subtitle_size: Option<u32>,
+) -> PlayerPreferences {
+    match object.get("player_preferences") {
+        Some(value @ Value::Object(preferences)) => {
+            let mut parsed = PlayerPreferences::from_json_value(Some(value));
+            let style_has_size = preferences
+                .get("subtitle_style")
+                .and_then(Value::as_object)
+                .is_some_and(|style| style.contains_key("size_percent"));
+            if !style_has_size && let Some(size) = legacy_subtitle_size {
+                parsed.subtitle_style.size_percent = size;
+            }
+            parsed
+        }
+        Some(_) => PlayerPreferences::from_json_value(object.get("player_preferences")),
+        None => PlayerPreferences::from_legacy_flat(legacy_subtitle_size.unwrap_or(100)),
+    }
+}
+
 #[must_use]
 #[expect(
     clippy::cast_possible_truncation,
@@ -205,15 +226,14 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
             .filter(|text| !text.is_empty())
             .map(ToString::to_string)
     };
-    let subtitle_size = object
+    let legacy_subtitle_size = object
         .get("subtitle_size")
         .and_then(Value::as_u64)
         .and_then(|size| u32::try_from(size).ok())
-        .map_or(100, sanitize_subtitle_size);
-    let player_preferences = object.get("player_preferences").map_or_else(
-        || PlayerPreferences::from_legacy_flat(subtitle_size),
-        |value| PlayerPreferences::from_json_value(Some(value)),
-    );
+        .map(sanitize_subtitle_size);
+    let player_preferences = resolve_player_preferences(object, legacy_subtitle_size);
+    let subtitle_size =
+        legacy_subtitle_size.unwrap_or(player_preferences.subtitle_style.size_percent);
     UserSettings {
         player: string("player")
             .map(str::trim)

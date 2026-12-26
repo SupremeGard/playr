@@ -247,6 +247,8 @@ pub(crate) fn seeded_player_ui(
     let prefs = seeded_player_prefs(settings);
     let episode_label = episode_service::autoplay_episode_coords(media)
         .map(|(season, episode)| episode_label::episode_code(season, episode));
+    let mut preferences = settings.player_preferences.clone().sanitized();
+    preferences.subtitle_style.size_percent = prefs.subtitle_size_percent;
     SeededPlayerUi {
         ui: PlayerUiState {
             title: media.title.clone(),
@@ -255,7 +257,7 @@ pub(crate) fn seeded_player_ui(
             volume: prefs.volume,
             muted: prefs.muted,
             speed: prefs.speed,
-            preferences: settings.player_preferences.clone().sanitized(),
+            preferences,
             has_next_episode,
             has_prev_episode,
             episode_label,

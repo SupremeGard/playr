@@ -209,6 +209,121 @@ fn direct_subtitle_capability_auto_selects_original_sidecar(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one command flow asserts style, size, secondary, reset, and non-persistence"
+)]
+fn subtitle_style_and_secondary_commands_stay_in_session_state(cx: &mut TestAppContext) {
+    use crate::state::player_ui_state::{AssOverride, PlayerMenu, SubtitlePosition};
+
+    let harness = open_shell(cx);
+    let settings_before = cx.update(|cx| harness.view.read(cx).settings_ctl.settings.clone());
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.player_ctl.ui.subtitle_available = true;
+            view.player_ctl.ui.subtitles_enabled = true;
+            view.player_ctl.ui.active_menu = Some(PlayerMenu::Tracks);
+            view.player_ctl.ui.tracks = vec![
+                PlayerTrack {
+                    id: TrackId(4),
+                    kind: TrackKind::Subtitle,
+                    title: Some("English".to_string()),
+                    language: Some("eng".to_string()),
+                    selected: true,
+                    ..PlayerTrack::default()
+                },
+                PlayerTrack {
+                    id: TrackId(7),
+                    kind: TrackKind::Subtitle,
+                    title: Some("French".to_string()),
+                    language: Some("fra".to_string()),
+                    ..PlayerTrack::default()
+                },
+            ];
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            for command in [
+                PlayerCommand::CycleSubtitleSize,
+                PlayerCommand::CycleSubtitleTextColor,
+                PlayerCommand::CycleSubtitleBackground,
+                PlayerCommand::CycleSubtitlePosition,
+                PlayerCommand::CycleSubtitleOutline,
+                PlayerCommand::CycleSubtitleShadow,
+                PlayerCommand::CycleSubtitleAssOverride,
+                PlayerCommand::SelectSecondarySubtitleTrack(Some(TrackId(7))),
+            ] {
+                view.handle_player_command(command, window, cx);
+            }
+        });
+    })
+    .expect("apply style commands");
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        let style = view
+            .player_ctl
+            .ui
+            .session_overrides
+            .subtitle_style
+            .as_ref()
+            .expect("session style override");
+        assert_eq!(style.size_percent, 125, "size cycle updates the style");
+        assert_eq!(style.text_color.g, 230, "text color cycles to yellow");
+        assert_eq!(style.background_color.a, 224, "background cycles to solid");
+        assert_eq!(style.position, SubtitlePosition::LowerThird);
+        assert_eq!(style.outline_px, 2.0);
+        assert_eq!(style.shadow_px, 1.0);
+        assert_eq!(style.ass_override, AssOverride::Yes);
+        assert_eq!(view.player_ctl.ui.subtitle_size_percent, 125);
+        assert_eq!(
+            view.player_ctl.ui.secondary_subtitle_track,
+            Some(TrackId(7))
+        );
+        assert!(view.player_ctl.ui.subtitles_enabled);
+        assert_eq!(
+            view.player_ctl
+                .ui
+                .session_overrides
+                .secondary_subtitle_track,
+            Some(TrackId(7))
+        );
+        assert_eq!(
+            view.settings_ctl.settings, settings_before,
+            "live player style changes do not leak into persisted defaults"
+        );
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.handle_player_command(
+                PlayerCommand::SelectSecondarySubtitleTrack(None),
+                window,
+                cx,
+            );
+            view.handle_player_command(PlayerCommand::ResetSubtitleStyle, window, cx);
+        });
+    })
+    .expect("clear secondary and reset style");
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert_eq!(view.player_ctl.ui.secondary_subtitle_track, None);
+        assert_eq!(
+            view.player_ctl
+                .ui
+                .session_overrides
+                .secondary_subtitle_track,
+            None
+        );
+        assert_eq!(view.player_ctl.ui.session_overrides.subtitle_style, None);
+        assert_eq!(view.player_ctl.ui.subtitle_size_percent, 100);
+        assert_eq!(
+            view.player_ctl.ui.preferences.subtitle_style.ass_override,
+            AssOverride::Scale
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn select_subtitle_track_command_keeps_snapshot_and_toggle_state_consistent(
     cx: &mut TestAppContext,
 ) {

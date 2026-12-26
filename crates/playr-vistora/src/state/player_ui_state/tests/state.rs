@@ -28,19 +28,21 @@ fn clock_floors_sub_seconds() {
 #[test]
 fn subtitle_offset_steps_snaps_and_clamps() {
     use super::{format_subtitle_offset, next_subtitle_offset};
-    assert_eq!(next_subtitle_offset(0.0, 0.5), 0.5);
-    assert_eq!(next_subtitle_offset(0.5, 0.5), 1.0);
-    assert_eq!(next_subtitle_offset(0.5, -0.5), 0.0);
-    assert_eq!(next_subtitle_offset(0.0, -0.5), -0.5);
-    assert_eq!(next_subtitle_offset(0.24, 0.0), 0.0);
-    assert_eq!(next_subtitle_offset(0.26, 0.0), 0.5);
-    assert_eq!(next_subtitle_offset(10.0, 0.5), 10.0);
-    assert_eq!(next_subtitle_offset(9.5, 5.0), 10.0);
-    assert_eq!(next_subtitle_offset(-10.0, -0.5), -10.0);
-    assert_eq!(next_subtitle_offset(-9.5, -5.0), -10.0);
-    assert_eq!(next_subtitle_offset(f64::NAN, 0.5), 0.5);
+    assert_eq!(next_subtitle_offset(0.0, 0.1), 0.1);
+    assert_eq!(next_subtitle_offset(0.1, 0.1), 0.2);
+    assert_eq!(next_subtitle_offset(0.5, -0.1), 0.4);
+    assert_eq!(next_subtitle_offset(0.0, -0.1), -0.1);
+    assert_eq!(next_subtitle_offset(0.24, 0.0), 0.2);
+    assert_eq!(next_subtitle_offset(0.26, 0.0), 0.3);
+    assert_eq!(next_subtitle_offset(10.0, 0.1), 10.0);
+    assert_eq!(next_subtitle_offset(9.95, 5.0), 10.0);
+    assert_eq!(next_subtitle_offset(-10.0, -0.1), -10.0);
+    assert_eq!(next_subtitle_offset(-9.95, -5.0), -10.0);
+    assert_eq!(next_subtitle_offset(f64::NAN, 0.1), 0.1);
     assert_eq!(next_subtitle_offset(1.0, f64::INFINITY), 1.0);
+    assert_eq!(next_subtitle_offset(-0.04, 0.0), 0.0);
     assert_eq!(format_subtitle_offset(0.0), "0.0s");
+    assert_eq!(format_subtitle_offset(0.1), "+0.1s");
     assert_eq!(format_subtitle_offset(0.5), "+0.5s");
     assert_eq!(format_subtitle_offset(-1.5), "-1.5s");
     assert_eq!(format_subtitle_offset(99.0), "+10.0s");

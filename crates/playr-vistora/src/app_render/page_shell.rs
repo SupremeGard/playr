@@ -60,6 +60,7 @@ impl VistoraView {
                 on_cycle_subtitle_size: handlers.cycle_subtitle_size.clone(),
                 on_subtitle_delay_down: handlers.subtitle_delay_down.clone(),
                 on_subtitle_delay_up: handlers.subtitle_delay_up.clone(),
+                on_subtitle_style: handlers.subtitle_style.clone(),
                 page_scroll: self.settings_ctl.page_scroll.clone(),
                 on_select_page: handlers.select_page.clone(),
             },

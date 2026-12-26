@@ -482,8 +482,8 @@ fn embed_html_includes_floating_menu_style_and_markup() {
         "aria-label=\"Default audio track\"",
         "id=\"player-toggle-subtitles\"",
         "id=\"player-subtitles-state\"",
-        "aria-label=\"Subtitles earlier (0.5s)\"",
-        "aria-label=\"Subtitles later (0.5s)\"",
+        "aria-label=\"Subtitles earlier (0.1s)\"",
+        "aria-label=\"Subtitles later (0.1s)\"",
         "id=\"player-sub-offset-earlier\"",
         "id=\"player-sub-offset-later\"",
         "id=\"player-sub-size\"",
@@ -491,6 +491,8 @@ fn embed_html_includes_floating_menu_style_and_markup() {
         "id=\"player-subtitles-unavailable\"",
         "aria-label=\"No subtitles for this video.\"",
         "id=\"player-subtitle-note\"",
+        "id=\"player-subtitle-capability-note\"",
+        "Subtitle style and a second track need the native player.",
         "id=\"player-load-subtitle\"",
         "aria-label=\"Load subtitle file\"",
         "Load subtitle file…",
@@ -518,6 +520,22 @@ fn embed_html_includes_floating_menu_style_and_markup() {
         "id=\"player-chapters-rows\"",
     ] {
         assert!(html.contains(expected), "menu markup {expected}: {html}");
+    }
+    for unsupported in [
+        "player-sub-text-color",
+        "player-sub-background",
+        "player-sub-position",
+        "player-sub-outline",
+        "player-sub-shadow",
+        "player-sub-ass-override",
+        "player-sub-style-reset",
+        "player-secondary-subtitle-off",
+        "player-secondary-subtitle-track-",
+    ] {
+        assert!(
+            !html.contains(unsupported),
+            "WebView menu must not fake unsupported style/secondary control {unsupported}"
+        );
     }
 }
 

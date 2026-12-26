@@ -14,11 +14,12 @@ use super::render::{
     DecodeMode, FRAME_BYTES, FrameMailbox, force_opaque_alpha, platform_decode_mode,
 };
 use super::session::{
-    NativeFailure, NativeObservations, TrackPropertyChange, buffered_value, create_mpv,
-    error_code_for_mpv, failure_payload_json, loop_properties, mpv_log_level_is_warn,
-    mpv_volume_to_fraction, seek_target_secs, speed_to_mpv, subtitle_add_args,
-    subtitle_delay_value, subtitle_margin_for_inset, subtitle_scale_for_percent,
-    subtitle_source_path, summarize_track_list, track_selection_change, volume_to_mpv,
+    NativeFailure, NativeObservations, TrackPropertyChange, ass_override_value, buffered_value,
+    create_mpv, error_code_for_mpv, failure_payload_json, loop_properties, mpv_log_level_is_warn,
+    mpv_volume_to_fraction, rgba_to_mpv_color, seek_target_secs, speed_to_mpv, subtitle_add_args,
+    subtitle_delay_value, subtitle_margin_for_inset, subtitle_position_value,
+    subtitle_scale_for_percent, subtitle_source_path, subtitle_style_properties,
+    summarize_track_list, track_selection_change, volume_to_mpv,
 };
 use crate::player_snapshot::PlayerSnapshot;
 use crate::services::diagnostics_service::WebViewBuildOutcome;
@@ -75,6 +76,7 @@ fn full_observations() -> NativeObservations {
         audio_active: Some(1),
         subtitle_count: 2,
         subtitle_active: Some(1),
+        secondary_subtitle_id: Some(5),
         subtitle_visible: Some(false),
         volume: Some(volume_to_mpv(0.8)),
         muted: Some(false),
@@ -193,6 +195,10 @@ fn native_observations_map_into_player_snapshot_fields() {
     assert_eq!(snapshot.audio_active, Some(1));
     assert_eq!(snapshot.subtitle_count, Some(2));
     assert_eq!(snapshot.subtitle_active, Some(1));
+    assert_eq!(
+        snapshot.secondary_subtitle,
+        crate::player_snapshot::SecondarySubtitleSnapshot::Active(TrackId(5))
+    );
     assert_eq!(snapshot.subtitle_available, Some(true));
     assert_eq!(snapshot.subtitle_visible, Some(false));
     assert!(
@@ -357,6 +363,7 @@ fn native_observations_payload_reports_subtitle_track_fields() {
         .expect("native payload is valid JSON");
     assert_eq!(payload["sc"], 2);
     assert_eq!(payload["sa"], 1);
+    assert_eq!(payload["ssid"], 5);
     assert_eq!(payload["subEnabled"], false);
     let tracks = payload["tracks"].as_array().expect("tracks array");
     assert_eq!(tracks.len(), 4);
@@ -369,6 +376,7 @@ fn native_observations_payload_reports_subtitle_track_fields() {
         serde_json::from_str(&unknown.payload_json()).expect("default payload is valid JSON");
     assert_eq!(payload["sc"], 0);
     assert_eq!(payload["sa"], -1);
+    assert_eq!(payload["ssid"], serde_json::Value::Null);
     assert!(payload["subEnabled"].is_null());
 }
 
@@ -543,6 +551,8 @@ fn native_conversion_helpers_clamp_and_map() {
     assert_eq!(subtitle_scale_for_percent(999), 3.0);
     assert_eq!(subtitle_delay_value(12.0), Some(10.0));
     assert_eq!(subtitle_delay_value(-12.0), Some(-10.0));
+    assert_eq!(subtitle_delay_value(0.26), Some(0.3));
+    assert_eq!(subtitle_delay_value(-0.04), Some(0.0));
     assert_eq!(subtitle_delay_value(f64::NAN), None);
     assert_eq!(subtitle_margin_for_inset(0.0), 34);
     assert_eq!(subtitle_margin_for_inset(112.5), 147);
@@ -592,6 +602,7 @@ fn native_backend_defaults_and_source_mismatch_are_safe() {
     assert!(capabilities.supports(PlayerCapability::MediaInfo));
     assert!(capabilities.supports(PlayerCapability::SubtitleTrackSelection));
     assert!(capabilities.supports(PlayerCapability::SecondarySubtitleTrack));
+    assert!(capabilities.supports(PlayerCapability::SubtitleStyle));
     assert!(capabilities.supports(PlayerCapability::DirectSubtitleSources));
     assert!(backend.take_ipc_commands().is_none());
     assert!(backend.request_state_poll().is_none());
@@ -929,6 +940,11 @@ fn native_subtitle_snapshot_reconciles_available_enabled_and_active_track() {
     );
     assert_eq!(state.selected_subtitle_track, Some(TrackId(6)));
     assert_eq!(
+        state.secondary_subtitle_track,
+        Some(TrackId(5)),
+        "secondary-sid observed from mpv reconciles into player state"
+    );
+    assert_eq!(
         state
             .tracks
             .iter()
@@ -956,6 +972,151 @@ fn native_prefs_apply_from_ui_carries_effective_preferences() {
     assert_eq!(prefs.preferences.video.contrast, 1.0);
     assert_eq!(prefs.session_overrides, ui.session_overrides);
     assert_eq!(prefs.volume, 1.0);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture asserts every mapped subtitle style property, default, and range"
+)]
+fn native_subtitle_style_properties_map_ranges_and_defaults() {
+    use crate::state::player_ui_state::{AssOverride, RgbaColor, SubtitlePosition, SubtitleStyle};
+
+    let style = SubtitleStyle {
+        font_family: "Fira Sans".to_string(),
+        size_percent: 125,
+        text_color: RgbaColor {
+            r: 0x12,
+            g: 0x34,
+            b: 0x56,
+            a: 0xFF,
+        },
+        background_color: RgbaColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0x80,
+        },
+        position: SubtitlePosition::Middle,
+        outline_px: 2.5,
+        shadow_px: 1.0,
+        ass_override: AssOverride::Force,
+        codepage: Some("UTF-8".to_string()),
+        embedded_fonts: false,
+    };
+    assert_eq!(
+        subtitle_style_properties(&style),
+        vec![
+            ("sub-font", "Fira Sans".to_string()),
+            ("sub-scale", "1.25".to_string()),
+            ("sub-color", "#FF123456".to_string()),
+            ("sub-back-color", "#80000000".to_string()),
+            ("sub-pos", "50".to_string()),
+            ("sub-border-size", "2.5".to_string()),
+            ("sub-shadow-offset", "1".to_string()),
+            ("sub-ass-override", "force".to_string()),
+            ("sub-codepage", "UTF-8".to_string()),
+            ("embeddedfonts", "no".to_string()),
+            ("secondary-sub-scale", "1.25".to_string()),
+            ("secondary-sub-ass-override", "force".to_string()),
+        ]
+    );
+    assert!(
+        subtitle_style_properties(&style)
+            .iter()
+            .all(|(name, _)| *name != "sub-margin-y"),
+        "subtitle lift above controls stays owned by sub-margin-y"
+    );
+
+    let defaults = subtitle_style_properties(&SubtitleStyle::default());
+    for (name, value) in [
+        ("sub-font", "sans-serif"),
+        ("sub-scale", "1"),
+        ("sub-color", "#FFFFFFFF"),
+        ("sub-back-color", "#80000000"),
+        ("sub-pos", "100"),
+        ("sub-border-size", "1"),
+        ("sub-shadow-offset", "0"),
+        ("sub-ass-override", "scale"),
+        ("sub-codepage", "auto"),
+        ("embeddedfonts", "yes"),
+        ("secondary-sub-scale", "1"),
+        ("secondary-sub-ass-override", "scale"),
+    ] {
+        assert_eq!(
+            defaults
+                .iter()
+                .find(|(property, _)| *property == name)
+                .map(|(_, value)| value.as_str()),
+            Some(value),
+            "default property {name}"
+        );
+    }
+
+    let extreme = SubtitleStyle {
+        font_family: "  ".to_string(),
+        size_percent: 999,
+        position: SubtitlePosition::Top,
+        outline_px: -5.0,
+        shadow_px: 99.0,
+        ass_override: AssOverride::Strip,
+        codepage: Some("  ".to_string()),
+        embedded_fonts: true,
+        ..SubtitleStyle::default()
+    };
+    let props = subtitle_style_properties(&extreme);
+    let get = |name: &str| {
+        props
+            .iter()
+            .find(|(property, _)| *property == name)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(get("sub-font"), Some("sans-serif"));
+    assert_eq!(get("sub-scale"), Some("3"));
+    assert_eq!(get("sub-pos"), Some("10"));
+    assert_eq!(get("sub-border-size"), Some("0"));
+    assert_eq!(get("sub-shadow-offset"), Some("8"));
+    assert_eq!(get("sub-ass-override"), Some("strip"));
+    assert_eq!(get("sub-codepage"), Some("auto"));
+    assert_eq!(get("embeddedfonts"), Some("yes"));
+    assert_eq!(
+        rgba_to_mpv_color(RgbaColor {
+            r: 1,
+            g: 2,
+            b: 3,
+            a: 4
+        }),
+        "#04010203"
+    );
+    assert_eq!(subtitle_position_value(SubtitlePosition::Bottom), 100.0);
+    assert_eq!(subtitle_position_value(SubtitlePosition::LowerThird), 75.0);
+    assert_eq!(subtitle_position_value(SubtitlePosition::Top), 10.0);
+    assert_eq!(ass_override_value(AssOverride::No), "no");
+    assert_eq!(ass_override_value(AssOverride::Scale), "scale");
+    assert_eq!(ass_override_value(AssOverride::Yes), "yes");
+    assert_eq!(ass_override_value(AssOverride::Force), "force");
+}
+
+#[test]
+fn native_mpv_accepts_subtitle_style_properties() {
+    use crate::state::player_ui_state::SubtitleStyle;
+
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
+    let mpv = create_mpv(DecodeMode::Software).expect("native mpv initializes without display");
+    for (name, value) in subtitle_style_properties(&SubtitleStyle::default()) {
+        mpv.set_property_string(name, &value)
+            .unwrap_or_else(|error| panic!("{name}={value} rejected: {error}"));
+    }
+    assert_eq!(
+        mpv.get_property_string("sub-color").as_deref(),
+        Some("#FFFFFFFF")
+    );
+    assert_eq!(
+        mpv.get_property_string("embeddedfonts").as_deref(),
+        Some("yes")
+    );
 }
 
 #[test]

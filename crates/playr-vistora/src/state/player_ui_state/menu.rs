@@ -3,8 +3,9 @@ use serde::Serialize;
 use super::{
     ChapterUi, PlayerCommand, PlayerMenu, PlayerTrack, PlayerUiState, SUBTITLE_OFFSET_MAX_SECS,
     SUBTITLE_OFFSET_STEP_SECS, TrackId, TrackKind, current_chapter_index,
-    format_audio_track_label_with_tracks, format_clock, format_subtitle_offset,
-    format_subtitle_size_percent,
+    format_audio_track_label_with_tracks, format_clock, format_subtitle_offset, format_subtitle_px,
+    format_subtitle_size_percent, subtitle_ass_override_label, subtitle_background_color_label,
+    subtitle_position_label, subtitle_text_color_label,
 };
 
 pub(crate) fn parse_menu_action(action: &str) -> Option<PlayerCommand> {
@@ -88,6 +89,16 @@ pub(crate) struct PlayerMenuModel {
     pub(crate) subtitle_offset_later_disabled: bool,
     pub(crate) subtitle_size_percent: u32,
     pub(crate) subtitle_size_label: String,
+    pub(crate) subtitle_text_color_label: String,
+    pub(crate) subtitle_background_label: String,
+    pub(crate) subtitle_position_label: String,
+    pub(crate) subtitle_outline_label: String,
+    pub(crate) subtitle_shadow_label: String,
+    pub(crate) subtitle_ass_override_label: String,
+    pub(crate) subtitle_style_reset_enabled: bool,
+    pub(crate) secondary_subtitle_tracks: Vec<PlayerMenuSubtitleTrack>,
+    pub(crate) secondary_subtitle_active: Option<TrackId>,
+    pub(crate) secondary_subtitle_off_selected: bool,
     pub(crate) subtitle_note: Option<String>,
     pub(crate) loop_a: Option<f64>,
     pub(crate) loop_b: Option<f64>,
@@ -99,12 +110,12 @@ pub(crate) struct PlayerMenuModel {
 }
 
 impl PlayerMenuModel {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the flat serializable view model assembles every menu field in one match-free pass"
+    )]
     pub(crate) fn from_state(state: &PlayerUiState, menu: PlayerMenu) -> Self {
-        let offset = if state.subtitle_offset_secs.is_finite() {
-            state.subtitle_offset_secs
-        } else {
-            0.0
-        };
+        let offset = state.effective_subtitle_offset_secs();
         let subtitles_active = state.can_embed && state.subtitles_enabled;
         let loop_a = usable_marker(state.loop_a);
         let loop_b = usable_marker(state.loop_b);
@@ -117,7 +128,7 @@ impl PlayerMenuModel {
                 .find(|track| track.kind == TrackKind::Subtitle && track.selected)
                 .map(|track| track.id)
         });
-        let subtitle_tracks: Vec<PlayerMenuSubtitleTrack> = if is_tracks {
+        let subtitle_descriptors: Vec<(TrackId, String, String)> = if is_tracks {
             state
                 .tracks
                 .iter()
@@ -125,23 +136,43 @@ impl PlayerMenuModel {
                 .enumerate()
                 .map(|(index, track)| {
                     let (label, detail) = subtitle_track_descriptor(track, index);
-                    PlayerMenuSubtitleTrack {
-                        id: track.id,
-                        label,
-                        detail,
-                        selected: state.subtitles_enabled && selected_subtitle_id == Some(track.id),
-                    }
+                    (track.id, label, detail)
                 })
                 .collect()
         } else {
             Vec::new()
         };
+        let subtitle_tracks: Vec<PlayerMenuSubtitleTrack> = subtitle_descriptors
+            .iter()
+            .map(|(id, label, detail)| PlayerMenuSubtitleTrack {
+                id: *id,
+                label: label.clone(),
+                detail: detail.clone(),
+                selected: state.subtitles_enabled && selected_subtitle_id == Some(*id),
+            })
+            .collect();
+        let secondary_subtitle_track = state.secondary_subtitle_track;
+        let secondary_subtitle_tracks: Vec<PlayerMenuSubtitleTrack> = subtitle_descriptors
+            .iter()
+            .map(|(id, label, detail)| PlayerMenuSubtitleTrack {
+                id: *id,
+                label: label.clone(),
+                detail: detail.clone(),
+                selected: secondary_subtitle_track == Some(*id),
+            })
+            .collect();
+        let secondary_subtitle_off_selected =
+            !secondary_subtitle_tracks.is_empty() && secondary_subtitle_track.is_none();
+        let secondary_subtitle_active = (!secondary_subtitle_tracks.is_empty())
+            .then_some(secondary_subtitle_track)
+            .flatten();
         let subtitle_off_selected = !subtitle_tracks.is_empty()
             && (!state.subtitles_enabled || selected_subtitle_id.is_none());
         let subtitle_available = state.subtitle_available || !subtitle_tracks.is_empty();
         let menu_subtitle_active = (!subtitle_tracks.is_empty())
             .then_some(selected_subtitle_id)
             .flatten();
+        let subtitle_style = state.effective_subtitle_style();
         let chapters = if is_chapters {
             state
                 .chapters
@@ -173,12 +204,25 @@ impl PlayerMenuModel {
             subtitle_active: menu_subtitle_active,
             subtitle_off_selected,
             subtitle_offset_secs: offset,
-            subtitle_offset_label: format_subtitle_offset(state.subtitle_offset_secs),
+            subtitle_offset_label: format_subtitle_offset(offset),
             subtitle_offset_earlier_disabled: !subtitles_active
                 || offset <= -SUBTITLE_OFFSET_MAX_SECS,
             subtitle_offset_later_disabled: !subtitles_active || offset >= SUBTITLE_OFFSET_MAX_SECS,
             subtitle_size_percent: state.subtitle_size_percent,
             subtitle_size_label: format_subtitle_size_percent(state.subtitle_size_percent),
+            subtitle_text_color_label: subtitle_text_color_label(subtitle_style.text_color),
+            subtitle_background_label: subtitle_background_color_label(
+                subtitle_style.background_color,
+            ),
+            subtitle_position_label: subtitle_position_label(subtitle_style.position).to_string(),
+            subtitle_outline_label: format_subtitle_px(subtitle_style.outline_px),
+            subtitle_shadow_label: format_subtitle_px(subtitle_style.shadow_px),
+            subtitle_ass_override_label: subtitle_ass_override_label(subtitle_style.ass_override)
+                .to_string(),
+            subtitle_style_reset_enabled: state.session_overrides.subtitle_style.is_some(),
+            secondary_subtitle_tracks,
+            secondary_subtitle_active,
+            secondary_subtitle_off_selected,
             subtitle_note: state.subtitle_note.clone(),
             loop_a,
             loop_b,

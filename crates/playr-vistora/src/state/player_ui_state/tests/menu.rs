@@ -284,6 +284,168 @@ fn options_payload_formats_loop_markers_and_status() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture asserts every style label, reset state, and secondary row payload"
+)]
+fn tracks_payload_exposes_subtitle_style_and_secondary_tracks() {
+    let mut state = PlayerUiState {
+        subtitle_available: true,
+        subtitles_enabled: true,
+        selected_subtitle_track: Some(TrackId(4)),
+        secondary_subtitle_track: Some(TrackId(7)),
+        tracks: vec![
+            PlayerTrack {
+                id: TrackId(4),
+                kind: TrackKind::Subtitle,
+                title: Some("English".to_string()),
+                language: Some("eng".to_string()),
+                codec: Some("ass".to_string()),
+                selected: true,
+                ..PlayerTrack::default()
+            },
+            PlayerTrack {
+                id: TrackId(7),
+                kind: TrackKind::Subtitle,
+                title: Some("Commentary".to_string()),
+                language: Some("fr".to_string()),
+                codec: Some("subrip".to_string()),
+                external_path: Some("/tmp/movie.fr.srt".to_string()),
+                ..PlayerTrack::default()
+            },
+        ],
+        session_overrides: PlayerSessionOverrides {
+            subtitle_style: Some(SubtitleStyle {
+                text_color: RgbaColor {
+                    r: 255,
+                    g: 230,
+                    b: 120,
+                    a: 255,
+                },
+                background_color: RgbaColor {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 224,
+                },
+                position: SubtitlePosition::Top,
+                outline_px: 2.5,
+                shadow_px: 1.0,
+                ass_override: AssOverride::Force,
+                ..SubtitleStyle::default()
+            }),
+            ..PlayerSessionOverrides::default()
+        },
+        ..PlayerUiState::new("Sintel")
+    };
+    state.toggle_menu(PlayerMenu::Tracks);
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(model.subtitle_text_color_label, "Yellow");
+    assert_eq!(model.subtitle_background_label, "Solid");
+    assert_eq!(model.subtitle_position_label, "Top");
+    assert_eq!(model.subtitle_outline_label, "2.5 px");
+    assert_eq!(model.subtitle_shadow_label, "1 px");
+    assert_eq!(model.subtitle_ass_override_label, "Force");
+    assert!(model.subtitle_style_reset_enabled);
+    assert_eq!(model.subtitle_active, Some(TrackId(4)));
+    assert_eq!(model.secondary_subtitle_active, Some(TrackId(7)));
+    assert!(!model.secondary_subtitle_off_selected);
+    assert_eq!(
+        model.secondary_subtitle_tracks,
+        vec![
+            PlayerMenuSubtitleTrack {
+                id: TrackId(4),
+                label: "eng · English".to_string(),
+                detail: "ass · Embedded".to_string(),
+                selected: false,
+            },
+            PlayerMenuSubtitleTrack {
+                id: TrackId(7),
+                label: "fr · Commentary".to_string(),
+                detail: "subrip · External".to_string(),
+                selected: true,
+            },
+        ]
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&state.active_menu_payload().expect("tracks payload"))
+            .expect("tracks json");
+    assert_eq!(value["subtitle_text_color_label"], "Yellow");
+    assert_eq!(value["subtitle_background_label"], "Solid");
+    assert_eq!(value["subtitle_position_label"], "Top");
+    assert_eq!(value["subtitle_outline_label"], "2.5 px");
+    assert_eq!(value["subtitle_shadow_label"], "1 px");
+    assert_eq!(value["subtitle_ass_override_label"], "Force");
+    assert_eq!(value["subtitle_style_reset_enabled"], true);
+    assert_eq!(value["secondary_subtitle_active"], 7);
+    assert_eq!(value["secondary_subtitle_off_selected"], false);
+    assert_eq!(
+        value["secondary_subtitle_tracks"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(value["secondary_subtitle_tracks"][1]["selected"], true);
+
+    state.secondary_subtitle_track = None;
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(model.secondary_subtitle_active, None);
+    assert!(model.secondary_subtitle_off_selected);
+    assert!(
+        model
+            .secondary_subtitle_tracks
+            .iter()
+            .all(|row| !row.selected)
+    );
+
+    state.session_overrides.subtitle_style = None;
+    let model = state.active_menu_model().expect("tracks model");
+    assert!(!model.subtitle_style_reset_enabled);
+    assert_eq!(model.subtitle_text_color_label, "White");
+    assert_eq!(model.subtitle_background_label, "Dark");
+    assert_eq!(model.subtitle_position_label, "Bottom");
+    assert_eq!(model.subtitle_outline_label, "1 px");
+    assert_eq!(model.subtitle_shadow_label, "Off");
+    assert_eq!(model.subtitle_ass_override_label, "Scale");
+
+    state.toggle_menu(PlayerMenu::Options);
+    let model = state.active_menu_model().expect("options model");
+    assert_eq!(
+        model.secondary_subtitle_tracks,
+        Vec::<PlayerMenuSubtitleTrack>::new()
+    );
+    assert_eq!(model.secondary_subtitle_active, None);
+    assert!(!model.secondary_subtitle_off_selected);
+}
+
+#[test]
+fn tracks_payload_formats_subtitle_offset_grid() {
+    let mut state = PlayerUiState {
+        subtitle_available: true,
+        subtitles_enabled: true,
+        subtitle_offset_secs: 0.34,
+        ..PlayerUiState::new("Sintel")
+    };
+    state.toggle_menu(PlayerMenu::Tracks);
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(model.subtitle_offset_secs, 0.3);
+    assert_eq!(model.subtitle_offset_label, "+0.3s");
+    state.subtitle_offset_secs = 0.24;
+    assert_eq!(
+        state
+            .active_menu_model()
+            .expect("tracks model")
+            .subtitle_offset_label,
+        "+0.2s"
+    );
+    state.subtitle_offset_secs = 10.0;
+    assert!(
+        state
+            .active_menu_model()
+            .expect("tracks model")
+            .subtitle_offset_later_disabled
+    );
+}
+
+#[test]
 fn chapters_payload_lists_valid_chapters_only_when_chapters_menu_is_open() {
     let mut state = PlayerUiState {
         chapters: vec![

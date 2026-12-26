@@ -41,16 +41,25 @@ pub(crate) enum PlayerCommand {
     /// Show or hide the embedded subtitle track.
     ToggleSubtitles,
     /// Shift subtitle cues by this delta in seconds (the shell
-    /// clamps/snaps to ±10s in 0.5s steps).
+    /// clamps/snaps to ±10s in 0.1s steps).
     AdjustSubtitleOffset(f64),
     /// Cycle the subtitle text size (100% → 125% → 150%).
     CycleSubtitleSize,
+    CycleSubtitleTextColor,
+    CycleSubtitleBackground,
+    CycleSubtitlePosition,
+    CycleSubtitleOutline,
+    CycleSubtitleShadow,
+    CycleSubtitleAssOverride,
+    /// Drop session subtitle style overrides and reapply defaults.
+    ResetSubtitleStyle,
     PickSubtitleFile,
     /// Cycle playback speed (1.0 → 1.25 → 1.5 → 2.0 → 0.5 → 1.0).
     CycleSpeed,
     /// Cycle to the next audio track (only when more than one exists).
     CycleAudioTrack,
     SelectSubtitleTrack(Option<TrackId>),
+    SelectSecondarySubtitleTrack(Option<TrackId>),
     /// Play the verified next episode (only for episode items with a
     /// verified next in the loaded/resolved list).
     NextEpisode,
@@ -201,9 +210,10 @@ pub struct PlayerUiState {
     /// Whether subtitles are currently shown.
     pub subtitles_enabled: bool,
     pub(crate) selected_subtitle_track: Option<TrackId>,
-    /// Current subtitle cue offset in seconds (`±10`, 0.5 steps).
+    pub(crate) secondary_subtitle_track: Option<TrackId>,
+    /// Current subtitle cue offset in seconds (`±10`, 0.1 steps).
     pub subtitle_offset_secs: f64,
-    /// Current subtitle size percent (100/125/150 cycle).
+    /// Current subtitle size percent (mirrors the effective subtitle style).
     pub subtitle_size_percent: u32,
     /// Non-fatal subtitle load/conversion failure note, shown in the
     /// control bar while playback continues without subtitles.
@@ -279,6 +289,7 @@ impl PlayerUiState {
             subtitle_available: false,
             subtitles_enabled: true,
             selected_subtitle_track: None,
+            secondary_subtitle_track: None,
             subtitle_offset_secs: 0.0,
             subtitle_size_percent: 100,
             subtitle_note: None,

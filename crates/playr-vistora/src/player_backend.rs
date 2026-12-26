@@ -14,7 +14,7 @@ use super::services::remux_service::progressive::{
 };
 use super::services::stream_format_service;
 use super::state::player_ui_state::{
-    PlayerCommand, PlayerPreferences, PlayerSessionOverrides, PlayerUiState, TrackId,
+    PlayerCommand, PlayerPreferences, PlayerSessionOverrides, PlayerUiState, SubtitleStyle, TrackId,
 };
 #[cfg(feature = "native-player")]
 pub(crate) use native::NativeBackend;
@@ -55,6 +55,7 @@ pub(crate) enum PlayerCapability {
     MediaInfo,
     SubtitleTrackSelection,
     SecondarySubtitleTrack,
+    SubtitleStyle,
     DirectSubtitleSources,
 }
 
@@ -79,6 +80,7 @@ impl CapabilitySet {
                 | PlayerCapability::MediaInfo.bit()
                 | PlayerCapability::SubtitleTrackSelection.bit()
                 | PlayerCapability::SecondarySubtitleTrack.bit()
+                | PlayerCapability::SubtitleStyle.bit()
                 | PlayerCapability::DirectSubtitleSources.bit(),
         )
     }
@@ -147,22 +149,9 @@ impl Default for BackendCapabilities {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrackSelection {
-    Audio {
-        index: usize,
-    },
-    Subtitle {
-        track_id: Option<TrackId>,
-    },
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "secondary subtitle track selection is wired by PR-3"
-        )
-    )]
-    SecondarySubtitle {
-        track_id: Option<TrackId>,
-    },
+    Audio { index: usize },
+    Subtitle { track_id: Option<TrackId> },
+    SecondarySubtitle { track_id: Option<TrackId> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,7 +214,7 @@ impl PlayerPrefsApply {
             muted: ui.muted,
             speed: ui.speed,
             subtitle_size_percent: ui.subtitle_size_percent,
-            subtitle_offset_secs: ui.subtitle_offset_secs,
+            subtitle_offset_secs: ui.effective_subtitle_offset_secs(),
             preferences: ui.effective_preferences(),
             session_overrides: ui.session_overrides.clone(),
         }
@@ -549,6 +538,7 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn set_subtitles(&mut self, enabled: bool, cx: &mut App);
     fn set_subtitle_offset(&mut self, secs: f64, cx: &mut App);
     fn set_subtitle_size(&mut self, percent: u32, cx: &mut App);
+    fn set_subtitle_style(&mut self, _style: &SubtitleStyle, _cx: &mut App) {}
     fn set_subtitle_source(&mut self, _url: Option<&str>, _enabled: bool, _cx: &mut App) {}
     fn set_speed(&mut self, speed: f32, cx: &mut App);
     fn select_track(&mut self, selection: TrackSelection, cx: &mut App);

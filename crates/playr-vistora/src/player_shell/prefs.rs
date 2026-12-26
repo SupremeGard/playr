@@ -1,5 +1,6 @@
 use super::super::state::player_ui_state::{
-    TrackId, TrackKind, next_audio_track, next_speed, next_subtitle_offset, next_subtitle_size,
+    SubtitleStyle, TrackId, TrackKind, next_audio_track, next_speed, next_subtitle_offset,
+    next_subtitle_size,
 };
 use super::PlayerShellState;
 
@@ -55,16 +56,48 @@ impl PlayerShellState {
 
     pub(crate) fn adjust_subtitle_offset(&mut self, delta: f64) -> f64 {
         let next = next_subtitle_offset(self.ui.subtitle_offset_secs, delta);
-        self.ui.subtitle_offset_secs = next;
+        let next = self.ui.set_session_subtitle_offset(next);
         self.player_subtitle_explicit = true;
         next
     }
 
-    pub(crate) const fn cycle_subtitle_size(&mut self) -> u32 {
-        let next = next_subtitle_size(self.ui.subtitle_size_percent);
-        self.ui.subtitle_size_percent = next;
+    pub(crate) fn cycle_subtitle_size(&mut self) -> u32 {
+        let mut style = self.ui.effective_subtitle_style();
+        style.size_percent = next_subtitle_size(style.size_percent);
+        let style = self.ui.set_session_subtitle_style(style);
         self.player_subtitle_explicit = true;
-        next
+        style.size_percent
+    }
+
+    pub(crate) fn mutate_subtitle_style(
+        &mut self,
+        mutate: impl FnOnce(&mut SubtitleStyle),
+    ) -> SubtitleStyle {
+        let mut style = self.ui.effective_subtitle_style();
+        mutate(&mut style);
+        let style = self.ui.set_session_subtitle_style(style);
+        self.player_subtitle_explicit = true;
+        style
+    }
+
+    pub(crate) fn reset_subtitle_style(&mut self) -> SubtitleStyle {
+        let style = self.ui.reset_session_subtitle_style();
+        self.player_subtitle_explicit = true;
+        style
+    }
+
+    pub(crate) const fn select_secondary_subtitle_track(
+        &mut self,
+        track_id: Option<TrackId>,
+    ) -> bool {
+        self.ui.secondary_subtitle_track = track_id;
+        self.ui.session_overrides.secondary_subtitle_track = track_id;
+        let enabled = track_id.is_some();
+        if enabled {
+            self.ui.subtitles_enabled = true;
+            self.player_subtitle_explicit = true;
+        }
+        enabled
     }
 
     pub(crate) fn cycle_speed(&mut self) -> f32 {
@@ -145,6 +178,75 @@ mod tests {
         assert!(ctl.toggle_subtitles());
         assert!(ctl.ui.subtitles_enabled);
         assert!(ctl.player_subtitle_explicit);
+    }
+
+    #[test]
+    fn player_ctl_style_mutations_stay_in_session_overrides_and_reset() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.ui = PlayerUiState {
+            subtitle_size_percent: 125,
+            preferences: crate::state::player_ui_state::PlayerPreferences {
+                subtitle_style: crate::state::player_ui_state::SubtitleStyle {
+                    size_percent: 125,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..PlayerUiState::default()
+        };
+        let style = ctl.mutate_subtitle_style(|style| {
+            style.text_color = crate::state::player_ui_state::RgbaColor {
+                r: 255,
+                g: 230,
+                b: 120,
+                a: 255,
+            };
+            style.outline_px = 99.0;
+        });
+        assert_eq!(style.outline_px, 8.0, "mutated style is sanitized");
+        assert_eq!(
+            style.size_percent, 125,
+            "size survives unrelated style changes"
+        );
+        assert_eq!(
+            ctl.ui.session_overrides.subtitle_style.as_ref(),
+            Some(&style)
+        );
+        assert!(ctl.player_subtitle_explicit);
+
+        let reset = ctl.reset_subtitle_style();
+        assert_eq!(reset, ctl.ui.preferences.subtitle_style);
+        assert_eq!(ctl.ui.session_overrides.subtitle_style, None);
+        assert_eq!(ctl.ui.subtitle_size_percent, 125);
+    }
+
+    #[test]
+    fn player_ctl_select_secondary_subtitle_enables_subtitles_and_clears() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.ui = PlayerUiState {
+            subtitles_enabled: false,
+            subtitle_available: true,
+            ..PlayerUiState::default()
+        };
+        assert!(ctl.select_secondary_subtitle_track(Some(TrackId(7))));
+        assert_eq!(ctl.ui.secondary_subtitle_track, Some(TrackId(7)));
+        assert_eq!(
+            ctl.ui.session_overrides.secondary_subtitle_track,
+            Some(TrackId(7))
+        );
+        assert!(
+            ctl.ui.subtitles_enabled,
+            "selecting a second subtitle track turns subtitles on"
+        );
+        assert!(ctl.player_subtitle_explicit);
+
+        assert!(!ctl.select_secondary_subtitle_track(None));
+        assert_eq!(ctl.ui.secondary_subtitle_track, None);
+        assert_eq!(ctl.ui.session_overrides.secondary_subtitle_track, None);
+        assert!(
+            ctl.ui.subtitles_enabled,
+            "clearing the second track leaves primary subtitles visible"
+        );
     }
 
     #[test]

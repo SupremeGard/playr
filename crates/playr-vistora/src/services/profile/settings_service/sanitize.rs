@@ -72,7 +72,8 @@ pub(crate) fn sanitize_subtitle_delay_secs(secs: f64) -> f64 {
     if !secs.is_finite() {
         return 0.0;
     }
-    let clamped = ((secs / 0.5).round() * 0.5).clamp(-10.0, 10.0);
+    let tenths = (secs * 10.0).round().clamp(-100.0, 100.0);
+    let clamped = tenths / 10.0;
     if clamped == 0.0 { 0.0 } else { clamped }
 }
 
@@ -98,7 +99,8 @@ mod tests {
     use super::super::super::super::catalog_service::CatalogFilters;
     use super::super::super::super::playback_decision::PlaybackMode;
     use super::super::super::super::player_preferences::{
-        PlaybackExtras, PlayerPreferences, RepeatMode, VideoAdjustments,
+        AssOverride, PlaybackExtras, PlayerPreferences, RepeatMode, RgbaColor, SubtitlePosition,
+        SubtitleStyle, VideoAdjustments,
     };
     use super::super::model::UserSettings;
     use super::super::{from_json_value, to_json_value};
@@ -304,9 +306,9 @@ mod tests {
         for (input, expected) in [
             (json!(99.0), 10.0),
             (json!(-99.0), -10.0),
-            (json!(0.24), 0.0),
-            (json!(0.26), 0.5),
-            (json!(-0.26), -0.5),
+            (json!(0.04), 0.0),
+            (json!(0.06), 0.1),
+            (json!(-0.06), -0.1),
             (json!(1e308), 10.0),
             (json!("1.0"), 0.0),
         ] {
@@ -349,7 +351,7 @@ mod tests {
         assert_eq!(sanitize_subtitle_size(0), 50);
         assert_eq!(sanitize_subtitle_size(999), 300);
         assert_eq!(sanitize_subtitle_delay_secs(f64::NAN), 0.0);
-        assert_eq!(sanitize_subtitle_delay_secs(0.26), 0.5);
+        assert_eq!(sanitize_subtitle_delay_secs(0.06), 0.1);
         assert_eq!(sanitize_subtitle_delay_secs(-99.0), -10.0);
     }
 
@@ -422,6 +424,124 @@ mod tests {
         assert_eq!(
             malformed.player_preferences.playback.seek_step_secs, 10,
             "an unsupported seek step falls back to the 10s default"
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one settings fixture covers every subtitle style default, fallback, and mirror"
+    )]
+    fn subtitle_style_defaults_persist_roundtrip_and_legacy_mirror() {
+        let defaults = UserSettings::default();
+        assert_eq!(
+            defaults.player_preferences.subtitle_style,
+            SubtitleStyle::default()
+        );
+        assert_eq!(defaults.subtitle_size, 100);
+        assert_eq!(
+            from_json_value(&json!({}))
+                .player_preferences
+                .subtitle_style,
+            SubtitleStyle::default()
+        );
+
+        let legacy_only = from_json_value(&json!({
+            "player": "mpv",
+            "subtitle_size": 150,
+        }));
+        assert_eq!(
+            legacy_only.player_preferences.subtitle_style.size_percent, 150,
+            "flat legacy subtitle size seeds the typed style"
+        );
+        assert_eq!(legacy_only.subtitle_size, 150);
+
+        let partial_preferences_with_legacy = from_json_value(&json!({
+            "player": "mpv",
+            "subtitle_size": 175,
+            "player_preferences": {
+                "subtitle_style": { "position": "top" },
+            },
+        }));
+        assert_eq!(
+            partial_preferences_with_legacy
+                .player_preferences
+                .subtitle_style
+                .size_percent,
+            175,
+            "legacy flat size fills a typed style without size_percent"
+        );
+        assert_eq!(
+            partial_preferences_with_legacy
+                .player_preferences
+                .subtitle_style
+                .position,
+            SubtitlePosition::Top
+        );
+        assert_eq!(partial_preferences_with_legacy.subtitle_size, 175);
+
+        let typed_only = from_json_value(&json!({
+            "player": "mpv",
+            "player_preferences": {
+                "subtitle_style": {
+                    "font_family": " Fira Sans ",
+                    "size_percent": 180,
+                    "text_color": { "r": 255, "g": 230, "b": 120, "a": 255 },
+                    "background_color": { "r": 12, "g": 22, "b": 44, "a": 180 },
+                    "position": "middle",
+                    "outline_px": 99.0,
+                    "shadow_px": -4.0,
+                    "ass_override": "force",
+                    "codepage": "  UTF-8  ",
+                    "embedded_fonts": false
+                }
+            },
+        }));
+        assert_eq!(
+            typed_only.subtitle_size, 180,
+            "typed style size mirrors into legacy flat subtitle_size"
+        );
+        let style = &typed_only.player_preferences.subtitle_style;
+        assert_eq!(style.font_family, "Fira Sans");
+        assert_eq!(
+            style.text_color,
+            RgbaColor {
+                r: 255,
+                g: 230,
+                b: 120,
+                a: 255
+            }
+        );
+        assert_eq!(
+            style.background_color,
+            RgbaColor {
+                r: 12,
+                g: 22,
+                b: 44,
+                a: 180
+            }
+        );
+        assert_eq!(style.position, SubtitlePosition::Middle);
+        assert_eq!(style.outline_px, 8.0);
+        assert_eq!(style.shadow_px, 0.0);
+        assert_eq!(style.ass_override, AssOverride::Force);
+        assert_eq!(style.codepage.as_deref(), Some("UTF-8"));
+        assert!(!style.embedded_fonts);
+        let roundtrip = from_json_value(&to_json_value(&typed_only));
+        assert_eq!(roundtrip, typed_only);
+        let stored = to_json_value(&typed_only);
+        assert_eq!(stored["subtitle_size"], 180);
+        assert_eq!(
+            stored["player_preferences"]["subtitle_style"]["ass_override"],
+            "force"
+        );
+
+        let malformed_style = from_json_value(&json!({
+            "player_preferences": { "subtitle_style": "bad" },
+        }));
+        assert_eq!(
+            malformed_style.player_preferences.subtitle_style,
+            SubtitleStyle::default()
         );
     }
 

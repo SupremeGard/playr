@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::services::playback_decision::{self, FallbackReason, MediaErrorKind};
 use super::state::player_ui_state::{
-    ChapterUi, MediaInfo, PlayerTrack, PlayerUiState, TrackKind, clamp_speed,
+    ChapterUi, MediaInfo, PlayerTrack, PlayerUiState, TrackId, TrackKind, clamp_speed,
 };
 
 const MAX_SNAPSHOT_TRACKS: usize = 64;
@@ -143,6 +143,14 @@ fn parse_menu_events(state: &serde_json::Value) -> Vec<MenuActionEvent> {
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SecondarySubtitleSnapshot {
+    #[default]
+    Unreported,
+    Off,
+    Active(TrackId),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlayerSnapshot {
     pub(crate) source_token: u64,
@@ -172,6 +180,7 @@ pub(crate) struct PlayerSnapshot {
     pub(crate) subtitle_active: Option<usize>,
     pub(crate) subtitle_available: Option<bool>,
     pub(crate) subtitle_visible: Option<bool>,
+    pub(crate) secondary_subtitle: SecondarySubtitleSnapshot,
     pub(crate) tracks: Option<Vec<PlayerTrack>>,
     pub(crate) chapters: Option<Vec<ChapterUi>>,
     pub(crate) media_info: Option<MediaInfo>,
@@ -213,6 +222,7 @@ pub(crate) const fn snapshot_fixture(
         subtitle_active: None,
         subtitle_available: None,
         subtitle_visible: None,
+        secondary_subtitle: SecondarySubtitleSnapshot::Unreported,
         tracks: None,
         chapters: None,
         media_info: None,
@@ -344,10 +354,24 @@ pub(crate) fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot
         subtitle_active: subtitles.active,
         subtitle_available: subtitles.available,
         subtitle_visible: subtitles.visible,
+        secondary_subtitle: parse_secondary_subtitle_snapshot(state),
         tracks: parse_snapshot_tracks(state),
         chapters: parse_snapshot_chapters(state),
         media_info: parse_snapshot_media_info(state),
         menu_events: parse_menu_events(state),
+    }
+}
+
+fn parse_secondary_subtitle_snapshot(state: &serde_json::Value) -> SecondarySubtitleSnapshot {
+    match state.get("ssid") {
+        None => SecondarySubtitleSnapshot::Unreported,
+        Some(serde_json::Value::Number(number)) => number
+            .as_i64()
+            .filter(|track_id| *track_id >= 0)
+            .map_or(SecondarySubtitleSnapshot::Off, |track_id| {
+                SecondarySubtitleSnapshot::Active(TrackId(track_id))
+            }),
+        Some(_) => SecondarySubtitleSnapshot::Off,
     }
 }
 
@@ -444,6 +468,17 @@ pub(crate) fn reconcile_player_snapshot_fields(
     }
     if let Some(chapters) = &snapshot.chapters {
         state.chapters.clone_from(chapters);
+    }
+    match snapshot.secondary_subtitle {
+        SecondarySubtitleSnapshot::Unreported => {}
+        SecondarySubtitleSnapshot::Off => {
+            state.secondary_subtitle_track = None;
+            state.session_overrides.secondary_subtitle_track = None;
+        }
+        SecondarySubtitleSnapshot::Active(track_id) => {
+            state.secondary_subtitle_track = Some(track_id);
+            state.session_overrides.secondary_subtitle_track = Some(track_id);
+        }
     }
     if let Some(media_info) = &snapshot.media_info {
         state.media_info.clone_from(media_info);

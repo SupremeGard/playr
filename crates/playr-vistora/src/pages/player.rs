@@ -195,13 +195,15 @@ mod tests {
 
     use super::*;
     use crate::state::player_ui_state::{
-        ChapterUi, PlayerMenu, PlayerTrack, SUBTITLE_OFFSET_STEP_SECS, TrackId, TrackKind,
+        AssOverride, ChapterUi, PlayerMenu, PlayerTrack, RgbaColor, SUBTITLE_OFFSET_STEP_SECS,
+        SubtitlePosition, SubtitleStyle, TrackId, TrackKind,
     };
     use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
-        IntoElement, LayoutId, Render, Role, Size, Style, TestAppContext, WindowHandle, div, point,
+        IntoElement, LayoutId, Render, Role, ScrollDelta, Size, Style, TestAppContext,
+        WindowHandle, div, point,
     };
 
     struct ClipProbe {
@@ -431,7 +433,43 @@ mod tests {
         window.render_frame(cx);
     }
 
+    fn scroll_menu_to(window: &mut Window, cx: &mut App, id: &'static str) {
+        window.render_frame(cx);
+        for _ in 0..24 {
+            let target = window
+                .try_find(id)
+                .unwrap_or_else(|| panic!("missing element {id}"));
+            if target.visible() {
+                return;
+            }
+            let panel = window
+                .try_find("player-tracks-panel")
+                .unwrap_or_else(|| panic!("{id} is not visible and tracks panel is missing"))
+                .bounds();
+            let target_bounds = target.bounds();
+            let delta_y = if target_bounds.top() < panel.top() {
+                px(160.0)
+            } else {
+                px(-160.0)
+            };
+            window.scroll(
+                "player-tracks-panel",
+                ScrollDelta::Pixels(point(px(0.0), delta_y)),
+                cx,
+            );
+            window.render_frame(cx);
+        }
+        panic!("{id} did not become visible after scrolling the tracks panel");
+    }
+
     fn click_menu_item(window: &mut Window, cx: &mut App, id: &'static str) {
+        if window
+            .try_find(id)
+            .is_some_and(|snapshot| !snapshot.visible())
+            && window.try_find("player-tracks-panel").is_some()
+        {
+            scroll_menu_to(window, cx, id);
+        }
         window.click(id, cx);
         window.render_frame(cx);
     }
@@ -520,7 +558,6 @@ mod tests {
                 "player-sub-offset-earlier",
                 "player-sub-offset-later",
                 "player-sub-size",
-                "player-load-subtitle",
             ] {
                 assert_menu_id_visible(window, id);
             }
@@ -536,23 +573,26 @@ mod tests {
             assert_menu_label(
                 window,
                 "player-sub-offset-earlier",
-                "Subtitles earlier (0.5s)",
+                "Subtitles earlier (0.1s)",
             );
-            assert_menu_label(window, "player-sub-offset-later", "Subtitles later (0.5s)");
+            assert_menu_label(window, "player-sub-offset-later", "Subtitles later (0.1s)");
             assert_menu_label(window, "player-sub-size", "Subtitle size");
             assert_menu_label(window, "player-sub-size-value", "125%");
-            assert_menu_label(
-                window,
-                "player-subtitle-note",
-                "Couldn’t load subtitle: bad cues",
-            );
-            assert_menu_label(window, "player-load-subtitle", "Load subtitle file");
-
             click_menu_item(window, cx, "player-subtitle-delay");
             assert!(
                 recorded_menu_commands(&harness).is_empty(),
                 "clicking a static row inside the panel must not close via the backdrop"
             );
+            scroll_menu_to(window, cx, "player-subtitle-note");
+            assert_menu_label(
+                window,
+                "player-subtitle-note",
+                "Couldn’t load subtitle: bad cues",
+            );
+            scroll_menu_to(window, cx, "player-load-subtitle");
+            assert_menu_id_visible(window, "player-load-subtitle");
+            assert_menu_label(window, "player-load-subtitle", "Load subtitle file");
+
             for id in [
                 "player-cycle-audio-track",
                 "player-toggle-subtitles",
@@ -681,6 +721,227 @@ mod tests {
     }
 
     #[test]
+    fn gpui_tracks_panel_style_rows_emit_cycle_and_reset_commands() {
+        let mut cx = TestAppContext::single();
+        let mut state = tracks_menu_state();
+        let style = SubtitleStyle {
+            text_color: RgbaColor {
+                r: 255,
+                g: 230,
+                b: 120,
+                a: 255,
+            },
+            background_color: RgbaColor {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 224,
+            },
+            position: SubtitlePosition::Top,
+            outline_px: 2.0,
+            shadow_px: 1.0,
+            ass_override: AssOverride::Force,
+            ..SubtitleStyle::default()
+        };
+        state.preferences.subtitle_style = style.clone();
+        state.session_overrides.subtitle_style = Some(style);
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            scroll_menu_to(window, cx, "player-sub-style-reset");
+            assert_menu_label(window, "player-sub-text-color-value", "Yellow");
+            assert_menu_label(window, "player-sub-background-value", "Solid");
+            assert_menu_label(window, "player-sub-position-value", "Top");
+            assert_menu_label(window, "player-sub-outline-value", "2 px");
+            assert_menu_label(window, "player-sub-shadow-value", "1 px");
+            assert_menu_label(window, "player-sub-ass-override-value", "Force");
+            assert_ne!(
+                window.find("player-sub-style-reset").disabled(),
+                Some(true),
+                "reset is enabled while a session style override exists"
+            );
+            for id in [
+                "player-sub-text-color",
+                "player-sub-background",
+                "player-sub-position",
+                "player-sub-outline",
+                "player-sub-shadow",
+                "player-sub-ass-override",
+                "player-sub-style-reset",
+            ] {
+                click_menu_item(window, cx, id);
+            }
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::CycleSubtitleTextColor,
+                    PlayerCommand::CycleSubtitleBackground,
+                    PlayerCommand::CycleSubtitlePosition,
+                    PlayerCommand::CycleSubtitleOutline,
+                    PlayerCommand::CycleSubtitleShadow,
+                    PlayerCommand::CycleSubtitleAssOverride,
+                    PlayerCommand::ResetSubtitleStyle,
+                ]
+            );
+        })
+        .expect("render subtitle style rows test");
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one UI flow covers selected, off, click, and keyboard states for secondary rows"
+    )]
+    fn gpui_secondary_subtitle_rows_render_and_emit_selection() {
+        let mut cx = TestAppContext::single();
+        let mut state = tracks_menu_state_with_subtitle_tracks();
+        state.secondary_subtitle_track = Some(TrackId(7));
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            scroll_menu_to(window, cx, "player-secondary-subtitle-track-7");
+            for id in [
+                "player-secondary-subtitle-off",
+                "player-secondary-subtitle-track-4",
+                "player-secondary-subtitle-track-7",
+            ] {
+                assert_menu_id_visible(window, id);
+            }
+            assert_menu_label(
+                window,
+                "player-secondary-subtitle-off",
+                "Second subtitle off",
+            );
+            assert_menu_label(
+                window,
+                "player-secondary-subtitle-track-4",
+                "Second subtitle eng · English · ass · Embedded",
+            );
+            assert_menu_label(
+                window,
+                "player-secondary-subtitle-track-7",
+                "Second subtitle fr · Commentary · subrip · External",
+            );
+            assert_eq!(
+                window.find("player-secondary-subtitle-off").checked(),
+                Some(false)
+            );
+            assert_eq!(
+                window.find("player-secondary-subtitle-track-4").checked(),
+                Some(false)
+            );
+            assert_eq!(
+                window.find("player-secondary-subtitle-track-7").checked(),
+                Some(true)
+            );
+            assert_eq!(
+                window.find("player-subtitle-track-4").checked(),
+                Some(true),
+                "primary subtitle selection stays independent"
+            );
+            assert_eq!(
+                window.find("player-subtitle-track-7").checked(),
+                Some(false)
+            );
+
+            click_menu_item(window, cx, "player-secondary-subtitle-off");
+            click_menu_item(window, cx, "player-secondary-subtitle-track-4");
+
+            let mut reached = false;
+            for _ in 0..96 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-secondary-subtitle-track-7").focused() == Some(true) {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(
+                reached,
+                "Tab navigation reaches the secondary subtitle track rows"
+            );
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::SelectSecondarySubtitleTrack(None),
+                    PlayerCommand::SelectSecondarySubtitleTrack(Some(TrackId(4))),
+                    PlayerCommand::SelectSecondarySubtitleTrack(Some(TrackId(7))),
+                ]
+            );
+        })
+        .expect("render secondary subtitle rows test");
+
+        let mut off_state = tracks_menu_state_with_subtitle_tracks();
+        off_state.secondary_subtitle_track = None;
+        let off_harness = open_menu_window(
+            &mut cx,
+            off_state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(off_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            scroll_menu_to(window, cx, "player-secondary-subtitle-off");
+            assert_eq!(
+                window.find("player-secondary-subtitle-off").checked(),
+                Some(true)
+            );
+            assert_eq!(
+                window.find("player-secondary-subtitle-track-4").checked(),
+                Some(false)
+            );
+        })
+        .expect("render secondary subtitle off state test");
+    }
+
+    #[test]
+    fn gpui_style_and_secondary_rows_share_menu_keyboard_activation() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            tracks_menu_state_with_subtitle_tracks(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let mut reached_style = false;
+            for _ in 0..96 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-sub-position").focused() == Some(true) {
+                    reached_style = true;
+                    break;
+                }
+            }
+            assert!(
+                reached_style,
+                "Tab navigation reaches the subtitle style rows"
+            );
+            window.press("space", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::CycleSubtitlePosition],
+                "Space activates the focused subtitle style row"
+            );
+        })
+        .expect("keyboard style row activation test");
+    }
+
+    #[test]
     fn gpui_subtitle_track_rows_support_keyboard_focus_and_activation() {
         let mut cx = TestAppContext::single();
         let harness = open_menu_window(
@@ -761,6 +1022,16 @@ mod tests {
             assert_menu_id_visible(window, "player-subtitle-off");
             assert_menu_id_visible(window, "player-subtitle-track-4");
             assert_menu_id_visible(window, "player-tracks-close");
+            scroll_menu_to(window, cx, "player-secondary-subtitle-track-29");
+            assert_menu_id_visible(window, "player-secondary-subtitle-track-29");
+            scroll_menu_to(window, cx, "player-sub-style-reset");
+            assert_menu_id_visible(window, "player-sub-style-reset");
+            let panel_after = window.find("player-tracks-panel").bounds();
+            assert!(
+                panel_after.size.height <= px(420.0)
+                    && panel_after.bottom() <= chrome.top() - px(7.0),
+                "scrolled narrow panel still fits; panel={panel_after:?} chrome={chrome:?}"
+            );
         })
         .expect("narrow subtitle tracks panel fit test");
     }
@@ -827,6 +1098,14 @@ mod tests {
                 "player-toggle-subtitles",
                 "player-subtitle-delay",
                 "player-sub-size",
+                "player-sub-text-color",
+                "player-sub-background",
+                "player-sub-position",
+                "player-sub-outline",
+                "player-sub-shadow",
+                "player-sub-ass-override",
+                "player-sub-style-reset",
+                "player-secondary-subtitle-off",
                 "player-subtitle-note",
             ] {
                 assert_menu_id_absent(window, id);
@@ -851,7 +1130,15 @@ mod tests {
                 "player-sub-offset-earlier",
                 "player-sub-offset-later",
                 "player-sub-size",
+                "player-sub-text-color",
+                "player-sub-background",
+                "player-sub-position",
+                "player-sub-outline",
+                "player-sub-shadow",
+                "player-sub-ass-override",
+                "player-sub-style-reset",
             ] {
+                scroll_menu_to(window, cx, id);
                 assert_eq!(
                     window.find(id).disabled(),
                     Some(true),

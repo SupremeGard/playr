@@ -67,6 +67,10 @@ fn settings_has_tmdb_key_reads_the_in_memory_settings_snapshot(cx: &mut gpui_kit
 
 #[cfg(feature = "vistora-tests")]
 #[gpui_kit::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one form round-trip asserts every preserved in-memory settings field"
+)]
 fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppContext) {
     let mut state = settings_form_state_fixture(cx);
     state.settings.quality_cap = Some(720);
@@ -82,6 +86,9 @@ fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppCo
     state.settings.subtitle_delay_secs = 1.5;
     state.settings.player_preferences.video.brightness = 0.25;
     state.settings.player_preferences.playback.exact_seek = true;
+    state.settings.player_preferences.subtitle_style.position =
+        crate::state::player_ui_state::SubtitlePosition::Middle;
+    state.settings.player_preferences.subtitle_style.outline_px = 2.0;
     state.settings.catalog_filters = super::CatalogFilters {
         genres: vec!["Drama".to_string()],
         min_rating: Some(7.0),
@@ -158,6 +165,12 @@ fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppCo
         settings.player_preferences.playback.exact_seek,
         "typed playback preference defaults are preserved"
     );
+    assert_eq!(
+        settings.player_preferences.subtitle_style.position,
+        crate::state::player_ui_state::SubtitlePosition::Middle,
+        "typed subtitle style defaults are preserved"
+    );
+    assert_eq!(settings.player_preferences.subtitle_style.outline_px, 2.0);
     assert_eq!(
         settings.catalog_filters, filters_before,
         "the in-memory filter set is preserved"

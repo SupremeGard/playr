@@ -297,22 +297,6 @@ impl VistoraView {
         self.save_player_settings_quiet(cx);
     }
 
-    pub(crate) fn persist_subtitle_size(&mut self, size: u32, cx: &mut Context<Self>) {
-        if self.profiles_ctl.writes_blocked() {
-            return;
-        }
-        self.settings_ctl.apply_subtitle_size_pref(size);
-        self.save_player_settings_quiet(cx);
-    }
-
-    pub(crate) fn persist_subtitle_delay(&mut self, delay: f64, cx: &mut Context<Self>) {
-        if self.profiles_ctl.writes_blocked() {
-            return;
-        }
-        self.settings_ctl.apply_subtitle_delay_pref(delay);
-        self.save_player_settings_quiet(cx);
-    }
-
     pub(crate) fn persist_audio_track(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.profiles_ctl.writes_blocked() {
             return;

@@ -14,14 +14,14 @@ use super::observed::{
 use super::render::{DecodeMode, RenderBackend, RenderThread};
 use crate::services::stream_format_service::mpv_source_path;
 use crate::state::player_ui_state::{
-    ChapterUi, MediaInfo, PlayerTrack, TrackKind, clamp_speed, clamp_volume,
+    AssOverride, ChapterUi, MediaInfo, PlayerTrack, RgbaColor, SubtitlePosition, SubtitleStyle,
+    TrackKind, clamp_speed, clamp_volume, next_subtitle_offset,
 };
 
 pub(crate) use super::observed::summarize_track_list;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(7);
 const RENDER_READY_TIMEOUT: Duration = Duration::from_secs(10);
-const SUBTITLE_OFFSET_LIMIT_SECS: f64 = 10.0;
 const MPV_END_FILE_REASON_EOF: i32 = 0;
 const MPV_END_FILE_REASON_ERROR: i32 = 4;
 const DEFAULT_SUBTITLE_MARGIN_Y: i64 = 34;
@@ -128,6 +128,7 @@ pub(crate) struct NativeObservations {
     pub(crate) audio_active: Option<usize>,
     pub(crate) subtitle_count: i32,
     pub(crate) subtitle_active: Option<usize>,
+    pub(crate) secondary_subtitle_id: Option<i64>,
     pub(crate) subtitle_visible: Option<bool>,
     pub(crate) volume: Option<f64>,
     pub(crate) muted: Option<bool>,
@@ -180,6 +181,7 @@ impl NativeObservations {
             "aa": audio_active,
             "sc": self.subtitle_count,
             "sa": subtitle_active,
+            "ssid": self.secondary_subtitle_id,
             "subEnabled": self.subtitle_visible,
             "tracks": self.tracks.as_ref(),
             "chapters": self.chapters.as_ref(),
@@ -218,6 +220,60 @@ pub(crate) fn subtitle_scale_for_percent(percent: u32) -> f64 {
     f64::from(percent.clamp(50, 300)) / 100.0
 }
 
+pub(crate) fn rgba_to_mpv_color(color: RgbaColor) -> String {
+    format!(
+        "#{:02X}{:02X}{:02X}{:02X}",
+        color.a, color.r, color.g, color.b
+    )
+}
+
+pub(crate) const fn subtitle_position_value(position: SubtitlePosition) -> f64 {
+    match position {
+        SubtitlePosition::Bottom => 100.0,
+        SubtitlePosition::LowerThird => 75.0,
+        SubtitlePosition::Middle => 50.0,
+        SubtitlePosition::Top => 10.0,
+    }
+}
+
+pub(crate) const fn ass_override_value(ass_override: AssOverride) -> &'static str {
+    match ass_override {
+        AssOverride::No => "no",
+        AssOverride::Scale => "scale",
+        AssOverride::Yes => "yes",
+        AssOverride::Force => "force",
+        AssOverride::Strip => "strip",
+    }
+}
+
+pub(crate) fn subtitle_style_properties(style: &SubtitleStyle) -> Vec<(&'static str, String)> {
+    let style = style.sanitized();
+    let font_family = if style.font_family.is_empty() {
+        "sans-serif".to_string()
+    } else {
+        style.font_family
+    };
+    let codepage = style.codepage.unwrap_or_else(|| "auto".to_string());
+    let scale = subtitle_scale_for_percent(style.size_percent);
+    let position = subtitle_position_value(style.position);
+    let ass_override = ass_override_value(style.ass_override);
+    let embedded_fonts = if style.embedded_fonts { "yes" } else { "no" };
+    vec![
+        ("sub-font", font_family),
+        ("sub-scale", scale.to_string()),
+        ("sub-color", rgba_to_mpv_color(style.text_color)),
+        ("sub-back-color", rgba_to_mpv_color(style.background_color)),
+        ("sub-pos", position.to_string()),
+        ("sub-border-size", style.outline_px.to_string()),
+        ("sub-shadow-offset", style.shadow_px.to_string()),
+        ("sub-ass-override", ass_override.to_string()),
+        ("sub-codepage", codepage),
+        ("embeddedfonts", embedded_fonts.to_string()),
+        ("secondary-sub-scale", scale.to_string()),
+        ("secondary-sub-ass-override", ass_override.to_string()),
+    ]
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -233,8 +289,7 @@ pub(crate) fn subtitle_margin_for_inset(inset_px: f32) -> i64 {
 }
 
 pub(crate) fn subtitle_delay_value(secs: f64) -> Option<f64> {
-    secs.is_finite()
-        .then(|| secs.clamp(-SUBTITLE_OFFSET_LIMIT_SECS, SUBTITLE_OFFSET_LIMIT_SECS))
+    secs.is_finite().then(|| next_subtitle_offset(secs, 0.0))
 }
 
 pub(crate) fn seek_target_secs(secs: f64) -> Option<f64> {
@@ -293,6 +348,7 @@ pub(crate) enum NativeCommand {
     SetSubtitleSource { url: Option<String>, enabled: bool },
     SetSubtitleOffset(f64),
     SetSubtitleSize(u32),
+    SetSubtitleStyle(Box<SubtitleStyle>),
     SetSpeed(f32),
     SelectTrack(TrackSelection),
     ApplyLoop(PlayerLoopAction),
@@ -479,6 +535,7 @@ struct NativeSession {
     load_error: Option<NativeFailure>,
     subtitle_path: Option<String>,
     subtitle_applied: bool,
+    subtitle_style: Option<SubtitleStyle>,
     controls_inset_px: f32,
     ended: bool,
     hwdec_current: Option<String>,
@@ -507,6 +564,7 @@ impl NativeSession {
             load_error: None,
             subtitle_path: None,
             subtitle_applied: false,
+            subtitle_style: None,
             controls_inset_px,
             ended: false,
             hwdec_current: None,
@@ -608,6 +666,7 @@ impl NativeSession {
         self.file_loaded = true;
         self.load_error = None;
         self.ended = false;
+        self.apply_subtitle_style_properties();
         self.apply_subtitle_margin();
         self.apply_pending_subtitle();
     }
@@ -637,6 +696,22 @@ impl NativeSession {
                 subtitle_margin_for_inset(self.controls_inset_px),
             ),
         );
+    }
+
+    fn apply_subtitle_style_properties(&self) {
+        let Some(style) = &self.subtitle_style else {
+            return;
+        };
+        for (property, value) in subtitle_style_properties(style) {
+            if let Err(error) = self.mpv.set_property_string(property, &value) {
+                tracing::warn!("native player subtitle style {property}={value} failed: {error}");
+            }
+        }
+    }
+
+    fn apply_subtitle_style(&mut self, style: &SubtitleStyle) {
+        self.subtitle_style = Some(style.sanitized());
+        self.apply_subtitle_style_properties();
     }
 
     fn apply_pending_subtitle(&mut self) {
@@ -703,6 +778,11 @@ impl NativeSession {
             .subtitle_url
             .as_deref()
             .and_then(subtitle_source_path);
+        log_command_error(
+            "clear secondary subtitle",
+            self.mpv.set_property_string("secondary-sid", "no"),
+        );
+        self.properties.secondary_sid = None;
         let path = mpv_source_path(&source.url);
         if path.trim().is_empty() {
             self.load_error = Some(NativeFailure::media_load("empty media source"));
@@ -741,12 +821,21 @@ impl NativeSession {
             }
             NativeCommand::SetSubtitleOffset(secs) => self.handle_subtitle_offset(secs),
             NativeCommand::SetSubtitleSize(percent) => {
+                let percent = percent.clamp(50, 300);
+                let scale = subtitle_scale_for_percent(percent);
+                if let Some(style) = self.subtitle_style.as_mut() {
+                    style.size_percent = percent;
+                }
                 log_command_error(
                     "set subtitle size",
-                    self.mpv
-                        .set_property_f64("sub-scale", subtitle_scale_for_percent(percent)),
+                    self.mpv.set_property_f64("sub-scale", scale),
+                );
+                log_command_error(
+                    "set secondary subtitle size",
+                    self.mpv.set_property_f64("secondary-sub-scale", scale),
                 );
             }
+            NativeCommand::SetSubtitleStyle(style) => self.apply_subtitle_style(&style),
             NativeCommand::SetSpeed(speed) => {
                 log_command_error(
                     "set speed",
@@ -813,16 +902,31 @@ impl NativeSession {
             tracing::debug!("native track selection is unavailable: {selection:?}");
             return;
         };
-        match change {
+        let result = match change {
             TrackPropertyChange::Set { property, track_id } => {
-                log_command_error(
-                    "select track",
-                    self.mpv.set_property_i64(property, track_id),
-                );
+                let result = self.mpv.set_property_i64(property, track_id);
+                if result.is_ok() {
+                    self.update_observed_track(property, Some(track_id));
+                }
+                result
             }
             TrackPropertyChange::Clear { property } => {
-                log_command_error("clear track", self.mpv.set_property_string(property, "no"));
+                let result = self.mpv.set_property_string(property, "no");
+                if result.is_ok() {
+                    self.update_observed_track(property, None);
+                }
+                result
             }
+        };
+        log_command_error("select track", result);
+    }
+
+    fn update_observed_track(&mut self, property: &str, track_id: Option<i64>) {
+        match property {
+            "aid" => self.properties.aid = track_id,
+            "sid" => self.properties.sid = track_id,
+            "secondary-sid" => self.properties.secondary_sid = track_id,
+            _ => {}
         }
     }
 
@@ -870,13 +974,6 @@ impl NativeSession {
             self.mpv
                 .set_property_f64("speed", speed_to_mpv(prefs.speed)),
         );
-        log_command_error(
-            "prefs subtitle size",
-            self.mpv.set_property_f64(
-                "sub-scale",
-                subtitle_scale_for_percent(prefs.subtitle_size_percent),
-            ),
-        );
         if let Some(delay) = subtitle_delay_value(prefs.subtitle_offset_secs) {
             log_command_error(
                 "prefs subtitle offset",
@@ -887,6 +984,9 @@ impl NativeSession {
             "prefs mute",
             self.mpv.set_property_flag("mute", prefs.muted),
         );
+        let mut style = prefs.preferences.subtitle_style.clone();
+        style.size_percent = prefs.subtitle_size_percent;
+        self.apply_subtitle_style(&style);
     }
 
     fn observe_state(&mut self) -> NativeObservations {
@@ -936,6 +1036,11 @@ impl NativeSession {
         } else {
             None
         };
+        let secondary_subtitle_id = if self.file_loaded {
+            self.properties.secondary_sid
+        } else {
+            None
+        };
         let volume = self.properties.volume.filter(|value| value.is_finite());
         let muted = self.properties.mute;
         let eof_reached = self.properties.eof_reached;
@@ -961,6 +1066,7 @@ impl NativeSession {
             audio_active: tracks.audio_active,
             subtitle_count,
             subtitle_active,
+            secondary_subtitle_id,
             subtitle_visible,
             volume,
             muted,

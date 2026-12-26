@@ -89,8 +89,8 @@ fn settings_apply_subtitle_and_audio_prefs_store_sanitized(cx: &mut gpui_kit::Te
 
     state.apply_subtitle_delay_pref(0.26);
     assert_eq!(
-        state.settings.subtitle_delay_secs, 0.5,
-        "subtitle delay snaps to the 0.5s grid"
+        state.settings.subtitle_delay_secs, 0.3,
+        "subtitle delay snaps to the 0.1s grid"
     );
     state.apply_subtitle_delay_pref(-99.0);
     assert_eq!(
@@ -217,9 +217,32 @@ fn player_change_store_helpers_sanitize_into_settings() {
     store_subtitle_size_pref(&mut settings, 999);
     assert_eq!(settings.subtitle_size, 300);
     store_subtitle_delay_pref(&mut settings, 0.26);
-    assert_eq!(settings.subtitle_delay_secs, 0.5);
+    assert_eq!(settings.subtitle_delay_secs, 0.3);
     store_subtitle_delay_pref(&mut settings, f64::INFINITY);
     assert_eq!(settings.subtitle_delay_secs, 0.0);
     store_subtitle_delay_pref(&mut settings, -99.0);
     assert_eq!(settings.subtitle_delay_secs, -10.0);
+
+    let mut style = settings.player_preferences.subtitle_style.clone();
+    style.position = crate::state::player_ui_state::SubtitlePosition::Top;
+    style.outline_px = 99.0;
+    style.codepage = Some("  UTF-8\n ".to_string());
+    store_subtitle_style_pref(&mut settings, style);
+    assert_eq!(
+        settings.player_preferences.subtitle_style.position,
+        crate::state::player_ui_state::SubtitlePosition::Top
+    );
+    assert_eq!(settings.player_preferences.subtitle_style.outline_px, 8.0);
+    assert_eq!(
+        settings
+            .player_preferences
+            .subtitle_style
+            .codepage
+            .as_deref(),
+        Some("UTF-8")
+    );
+    assert_eq!(
+        settings.subtitle_size, settings.player_preferences.subtitle_style.size_percent,
+        "stored style mirrors the legacy flat subtitle size"
+    );
 }

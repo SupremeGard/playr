@@ -1,21 +1,112 @@
-use super::{PlayerTrack, TrackKind};
+use super::{AssOverride, PlayerTrack, RgbaColor, SubtitlePosition, TrackKind};
 
-pub(crate) const SUBTITLE_OFFSET_STEP_SECS: f64 = 0.5;
+pub(crate) const SUBTITLE_OFFSET_STEP_SECS: f64 = 0.1;
 pub(crate) const SUBTITLE_OFFSET_MAX_SECS: f64 = 10.0;
-pub(crate) const SUBTITLE_EARLIER_LABEL: &str = "Subtitles earlier (0.5s)";
-pub(crate) const SUBTITLE_LATER_LABEL: &str = "Subtitles later (0.5s)";
+pub(crate) const SUBTITLE_EARLIER_LABEL: &str = "Subtitles earlier (0.1s)";
+pub(crate) const SUBTITLE_LATER_LABEL: &str = "Subtitles later (0.1s)";
 pub(crate) const SUBTITLE_SIZE_LABEL: &str = "Subtitle size";
 pub(crate) const SEEK_BACK_LABEL: &str = "Back 10 seconds";
 pub(crate) const SEEK_FORWARD_LABEL: &str = "Forward 10 seconds";
 pub(crate) const BUFFERING_LABEL: &str = "Buffering…";
 pub(crate) const OPEN_EXTERNAL_PLAYER_LABEL: &str = "OPEN IN EXTERNAL PLAYER";
 
+const TEXT_COLOR_PRESETS: [(&str, RgbaColor); 5] = [
+    (
+        "White",
+        RgbaColor {
+            r: 255,
+            g: 255,
+            b: 255,
+            a: 255,
+        },
+    ),
+    (
+        "Yellow",
+        RgbaColor {
+            r: 255,
+            g: 230,
+            b: 120,
+            a: 255,
+        },
+    ),
+    (
+        "Cyan",
+        RgbaColor {
+            r: 120,
+            g: 225,
+            b: 255,
+            a: 255,
+        },
+    ),
+    (
+        "Green",
+        RgbaColor {
+            r: 140,
+            g: 240,
+            b: 160,
+            a: 255,
+        },
+    ),
+    (
+        "Black",
+        RgbaColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        },
+    ),
+];
+
+const BACKGROUND_COLOR_PRESETS: [(&str, RgbaColor); 4] = [
+    (
+        "Dark",
+        RgbaColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 128,
+        },
+    ),
+    (
+        "Solid",
+        RgbaColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 224,
+        },
+    ),
+    (
+        "Clear",
+        RgbaColor {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        },
+    ),
+    (
+        "Navy",
+        RgbaColor {
+            r: 12,
+            g: 22,
+            b: 44,
+            a: 180,
+        },
+    ),
+];
+
+const OUTLINE_STEPS_PX: [f32; 5] = [0.0, 1.0, 2.0, 3.0, 4.0];
+const SHADOW_STEPS_PX: [f32; 5] = [0.0, 1.0, 2.0, 3.0, 4.0];
+
 #[must_use]
 pub(crate) fn next_subtitle_offset(current: f64, delta: f64) -> f64 {
     let base = if current.is_finite() { current } else { 0.0 };
     let step = if delta.is_finite() { delta } else { 0.0 };
-    let snapped = ((base + step) / SUBTITLE_OFFSET_STEP_SECS).round() * SUBTITLE_OFFSET_STEP_SECS;
-    snapped.clamp(-SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_MAX_SECS)
+    let tenths = ((base + step) * 10.0).round().clamp(-100.0, 100.0);
+    let snapped = tenths / 10.0;
+    if snapped == 0.0 { 0.0 } else { snapped }
 }
 
 #[must_use]
@@ -40,6 +131,118 @@ pub(crate) fn format_subtitle_offset(secs: f64) -> String {
 #[must_use]
 pub(crate) fn format_subtitle_size_percent(size: u32) -> String {
     format!("{size}%")
+}
+
+fn next_preset<T: Copy + PartialEq>(presets: &[(&str, T)], current: T) -> T {
+    presets
+        .iter()
+        .position(|(_, value)| *value == current)
+        .map_or(presets[0].1, |index| presets[(index + 1) % presets.len()].1)
+}
+
+fn preset_label<T: PartialEq>(presets: &[(&str, T)], current: &T) -> String {
+    presets
+        .iter()
+        .find(|(_, value)| value == current)
+        .map_or_else(|| "Custom".to_string(), |(name, _)| (*name).to_string())
+}
+
+#[must_use]
+pub(crate) fn next_subtitle_text_color(current: RgbaColor) -> RgbaColor {
+    next_preset(&TEXT_COLOR_PRESETS, current)
+}
+
+#[must_use]
+pub(crate) fn subtitle_text_color_label(color: RgbaColor) -> String {
+    preset_label(&TEXT_COLOR_PRESETS, &color)
+}
+
+#[must_use]
+pub(crate) fn next_subtitle_background_color(current: RgbaColor) -> RgbaColor {
+    next_preset(&BACKGROUND_COLOR_PRESETS, current)
+}
+
+#[must_use]
+pub(crate) fn subtitle_background_color_label(color: RgbaColor) -> String {
+    preset_label(&BACKGROUND_COLOR_PRESETS, &color)
+}
+
+#[must_use]
+pub(crate) const fn next_subtitle_position(current: SubtitlePosition) -> SubtitlePosition {
+    match current {
+        SubtitlePosition::Bottom => SubtitlePosition::LowerThird,
+        SubtitlePosition::LowerThird => SubtitlePosition::Middle,
+        SubtitlePosition::Middle => SubtitlePosition::Top,
+        SubtitlePosition::Top => SubtitlePosition::Bottom,
+    }
+}
+
+#[must_use]
+pub(crate) const fn subtitle_position_label(position: SubtitlePosition) -> &'static str {
+    match position {
+        SubtitlePosition::Bottom => "Bottom",
+        SubtitlePosition::LowerThird => "Lower third",
+        SubtitlePosition::Middle => "Middle",
+        SubtitlePosition::Top => "Top",
+    }
+}
+
+#[must_use]
+pub(crate) const fn next_subtitle_ass_override(current: AssOverride) -> AssOverride {
+    match current {
+        AssOverride::No => AssOverride::Scale,
+        AssOverride::Scale => AssOverride::Yes,
+        AssOverride::Yes => AssOverride::Force,
+        AssOverride::Force => AssOverride::Strip,
+        AssOverride::Strip => AssOverride::No,
+    }
+}
+
+#[must_use]
+pub(crate) const fn subtitle_ass_override_label(ass_override: AssOverride) -> &'static str {
+    match ass_override {
+        AssOverride::No => "No",
+        AssOverride::Scale => "Scale",
+        AssOverride::Yes => "Yes",
+        AssOverride::Force => "Force",
+        AssOverride::Strip => "Strip",
+    }
+}
+
+fn next_px_step(current: f32, steps: &[f32; 5], fallback: f32) -> f32 {
+    if !current.is_finite() {
+        return fallback;
+    }
+    steps
+        .iter()
+        .position(|value| (current - value).abs() < 0.05)
+        .map_or(fallback, |index| steps[(index + 1) % steps.len()])
+}
+
+#[must_use]
+pub(crate) fn next_subtitle_outline_px(current: f32) -> f32 {
+    next_px_step(current, &OUTLINE_STEPS_PX, 1.0)
+}
+
+#[must_use]
+pub(crate) fn next_subtitle_shadow_px(current: f32) -> f32 {
+    next_px_step(current, &SHADOW_STEPS_PX, 0.0)
+}
+
+#[must_use]
+pub(crate) fn format_subtitle_px(value: f32) -> String {
+    let value = if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    };
+    if value < 0.05 {
+        "Off".to_string()
+    } else if (value - value.round()).abs() < 0.05 {
+        format!("{value:.0} px")
+    } else {
+        format!("{value:.1} px")
+    }
 }
 
 #[must_use]

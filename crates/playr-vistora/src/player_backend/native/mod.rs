@@ -22,6 +22,8 @@ use std::time::Duration;
 
 use gpui_kit::{AnyElement, App, AppContext as _, Entity, IntoElement as _, Window};
 
+use crate::state::player_ui_state::SubtitleStyle;
+
 use super::super::services::diagnostics_service::WebViewBuildOutcome;
 use super::{
     BackendCapabilities, GpuPresentationPlan, IpcCommands, PlayerBackend, PlayerLoopAction,
@@ -391,6 +393,10 @@ impl PlayerBackend for NativeBackend {
 
     fn set_subtitle_size(&mut self, percent: u32, _cx: &mut App) {
         self.send_command(NativeCommand::SetSubtitleSize(percent));
+    }
+
+    fn set_subtitle_style(&mut self, style: &SubtitleStyle, _cx: &mut App) {
+        self.send_command(NativeCommand::SetSubtitleStyle(Box::new(style.sanitized())));
     }
 
     fn set_subtitle_source(&mut self, url: Option<&str>, enabled: bool, _cx: &mut App) {

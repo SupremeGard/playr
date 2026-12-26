@@ -7,10 +7,36 @@ use super::super::app_helpers::toggle_autoplay_next_episode;
 use super::super::components;
 use super::super::pages;
 use super::super::services::settings_service;
-use super::super::state::player_ui_state::{next_subtitle_offset, next_subtitle_size};
-use super::super::state::settings_form_state::{
-    store_subtitle_delay_pref, store_subtitle_size_pref,
+use super::super::state::player_ui_state::{
+    SUBTITLE_OFFSET_STEP_SECS, SubtitleStyle, next_subtitle_ass_override,
+    next_subtitle_background_color, next_subtitle_offset, next_subtitle_outline_px,
+    next_subtitle_position, next_subtitle_shadow_px, next_subtitle_size, next_subtitle_text_color,
 };
+
+fn subtitle_style_handler(
+    entity: &Entity<VistoraView>,
+    apply: impl Fn(&mut SubtitleStyle) + 'static,
+) -> pages::settings::SettingsHandler {
+    let entity = entity.clone();
+    Rc::new(move |_window, cx| {
+        entity.update(cx, |view, cx| {
+            if view.profiles_ctl.writes_blocked() {
+                return;
+            }
+            let mut style = view
+                .settings_ctl
+                .settings
+                .player_preferences
+                .subtitle_style
+                .sanitized();
+            style.size_percent =
+                settings_service::sanitize_subtitle_size(view.settings_ctl.settings.subtitle_size);
+            apply(&mut style);
+            view.settings_ctl.apply_subtitle_style_pref(style);
+            cx.notify();
+        });
+    })
+}
 
 impl VistoraView {
     pub(super) fn build_settings_save_handlers(
@@ -128,6 +154,7 @@ impl VistoraView {
         pages::settings::SettingsHandler,
         pages::settings::SettingsHandler,
         pages::settings::SettingsHandler,
+        pages::settings::SubtitleStyleHandlers,
     ) {
         let on_toggle_autoplay: pages::settings::SettingsHandler = {
             let entity = entity.clone();
@@ -164,7 +191,7 @@ impl VistoraView {
                         return;
                     }
                     let next = next_subtitle_size(view.settings_ctl.settings.subtitle_size);
-                    store_subtitle_size_pref(&mut view.settings_ctl.settings, next);
+                    view.settings_ctl.apply_subtitle_size_pref(next);
                     cx.notify();
                 });
             })
@@ -176,9 +203,11 @@ impl VistoraView {
                     if view.profiles_ctl.writes_blocked() {
                         return;
                     }
-                    let next =
-                        next_subtitle_offset(view.settings_ctl.settings.subtitle_delay_secs, -0.5);
-                    store_subtitle_delay_pref(&mut view.settings_ctl.settings, next);
+                    let next = next_subtitle_offset(
+                        view.settings_ctl.settings.subtitle_delay_secs,
+                        -SUBTITLE_OFFSET_STEP_SECS,
+                    );
+                    view.settings_ctl.apply_subtitle_delay_pref(next);
                     cx.notify();
                 });
             })
@@ -190,12 +219,34 @@ impl VistoraView {
                     if view.profiles_ctl.writes_blocked() {
                         return;
                     }
-                    let next =
-                        next_subtitle_offset(view.settings_ctl.settings.subtitle_delay_secs, 0.5);
-                    store_subtitle_delay_pref(&mut view.settings_ctl.settings, next);
+                    let next = next_subtitle_offset(
+                        view.settings_ctl.settings.subtitle_delay_secs,
+                        SUBTITLE_OFFSET_STEP_SECS,
+                    );
+                    view.settings_ctl.apply_subtitle_delay_pref(next);
                     cx.notify();
                 });
             })
+        };
+        let on_subtitle_style = pages::settings::SubtitleStyleHandlers {
+            text_color: subtitle_style_handler(entity, |style| {
+                style.text_color = next_subtitle_text_color(style.text_color);
+            }),
+            background: subtitle_style_handler(entity, |style| {
+                style.background_color = next_subtitle_background_color(style.background_color);
+            }),
+            position: subtitle_style_handler(entity, |style| {
+                style.position = next_subtitle_position(style.position);
+            }),
+            outline: subtitle_style_handler(entity, |style| {
+                style.outline_px = next_subtitle_outline_px(style.outline_px);
+            }),
+            shadow: subtitle_style_handler(entity, |style| {
+                style.shadow_px = next_subtitle_shadow_px(style.shadow_px);
+            }),
+            ass_override: subtitle_style_handler(entity, |style| {
+                style.ass_override = next_subtitle_ass_override(style.ass_override);
+            }),
         };
         (
             on_toggle_autoplay,
@@ -203,6 +254,7 @@ impl VistoraView {
             on_cycle_subtitle_size,
             on_subtitle_delay_down,
             on_subtitle_delay_up,
+            on_subtitle_style,
         )
     }
 

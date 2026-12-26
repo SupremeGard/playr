@@ -721,6 +721,63 @@ fn reconcile_promotes_subtitle_tracks_and_active_selection() {
 }
 
 #[test]
+fn parse_and_reconcile_secondary_subtitle_id() {
+    assert_eq!(
+        parse_player_snapshot(&serde_json::json!({})).secondary_subtitle,
+        SecondarySubtitleSnapshot::Unreported
+    );
+    assert_eq!(
+        parse_player_snapshot(&serde_json::json!({ "ssid": null })).secondary_subtitle,
+        SecondarySubtitleSnapshot::Off
+    );
+    assert_eq!(
+        parse_player_snapshot(&serde_json::json!({ "ssid": -1 })).secondary_subtitle,
+        SecondarySubtitleSnapshot::Off
+    );
+    assert_eq!(
+        parse_player_snapshot(&serde_json::json!({ "ssid": "bad" })).secondary_subtitle,
+        SecondarySubtitleSnapshot::Off
+    );
+    assert_eq!(
+        parse_player_snapshot(&serde_json::json!({ "ssid": 8 })).secondary_subtitle,
+        SecondarySubtitleSnapshot::Active(TrackId(8))
+    );
+
+    let mut state = PlayerUiState {
+        secondary_subtitle_track: Some(TrackId(4)),
+        session_overrides: crate::state::player_ui_state::PlayerSessionOverrides {
+            secondary_subtitle_track: Some(TrackId(4)),
+            ..Default::default()
+        },
+        ..PlayerUiState::default()
+    };
+    let mut completed = false;
+    let mut rate = 1.0f32;
+    let active = parse_player_snapshot(&serde_json::json!({ "ssid": 8 }));
+    reconcile_player_snapshot_fields(&mut state, &active, &mut completed, &mut rate, true);
+    assert_eq!(state.secondary_subtitle_track, Some(TrackId(8)));
+    assert_eq!(
+        state.session_overrides.secondary_subtitle_track,
+        Some(TrackId(8)),
+        "reconciled secondary track stays in the session override"
+    );
+
+    let off = parse_player_snapshot(&serde_json::json!({ "ssid": null }));
+    reconcile_player_snapshot_fields(&mut state, &off, &mut completed, &mut rate, true);
+    assert_eq!(state.secondary_subtitle_track, None);
+    assert_eq!(state.session_overrides.secondary_subtitle_track, None);
+
+    state.secondary_subtitle_track = Some(TrackId(8));
+    let unreported = parse_player_snapshot(&serde_json::json!({}));
+    reconcile_player_snapshot_fields(&mut state, &unreported, &mut completed, &mut rate, true);
+    assert_eq!(
+        state.secondary_subtitle_track,
+        Some(TrackId(8)),
+        "WebView snapshots without ssid leave secondary selection untouched"
+    );
+}
+
+#[test]
 fn reconcile_applies_audio_and_rate_to_ui_state() {
     let mut state = PlayerUiState::new("Dark");
     let mut completed = false;

@@ -1,4 +1,5 @@
 use super::info::TrackId;
+use super::state::PlayerUiState;
 use crate::services::settings_service::sanitize_subtitle_delay_secs;
 
 pub(crate) use crate::services::playback::player_preferences::{
@@ -39,9 +40,45 @@ impl PlayerSessionOverrides {
     }
 }
 
+impl PlayerUiState {
+    pub(crate) fn effective_subtitle_style(&self) -> SubtitleStyle {
+        self.effective_preferences().subtitle_style
+    }
+
+    pub(crate) fn set_session_subtitle_style(&mut self, style: SubtitleStyle) -> SubtitleStyle {
+        let style = style.sanitized();
+        self.subtitle_size_percent = style.size_percent;
+        self.session_overrides.subtitle_style = Some(style.clone());
+        style
+    }
+
+    pub(crate) fn reset_session_subtitle_style(&mut self) -> SubtitleStyle {
+        self.session_overrides.subtitle_style = None;
+        let style = self.preferences.subtitle_style.sanitized();
+        self.subtitle_size_percent = style.size_percent;
+        style
+    }
+
+    pub(crate) fn set_session_subtitle_offset(&mut self, secs: f64) -> f64 {
+        let next = sanitize_subtitle_delay_secs(secs);
+        self.subtitle_offset_secs = next;
+        self.session_overrides.subtitle_offset_secs = Some(next);
+        next
+    }
+
+    pub(crate) fn effective_subtitle_offset_secs(&self) -> f64 {
+        sanitize_subtitle_delay_secs(
+            self.session_overrides
+                .subtitle_offset_secs
+                .unwrap_or(self.subtitle_offset_secs),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::player_ui_state::SubtitlePosition;
 
     #[test]
     fn resolved_uses_defaults_until_session_overrides_are_set() {
@@ -77,5 +114,79 @@ mod tests {
             Some(10.0),
             "session offsets snap and clamp at the state boundary"
         );
+    }
+
+    #[test]
+    fn session_subtitle_style_override_mirrors_size_and_resets_to_defaults() {
+        let mut state = PlayerUiState {
+            preferences: PlayerPreferences {
+                subtitle_style: SubtitleStyle {
+                    size_percent: 125,
+                    position: SubtitlePosition::LowerThird,
+                    ..SubtitleStyle::default()
+                },
+                ..PlayerPreferences::default()
+            },
+            subtitle_size_percent: 125,
+            ..PlayerUiState::default()
+        };
+        assert_eq!(
+            state.effective_subtitle_style().position,
+            SubtitlePosition::LowerThird
+        );
+        let changed = state.set_session_subtitle_style(SubtitleStyle {
+            size_percent: 250,
+            outline_px: 99.0,
+            position: SubtitlePosition::Top,
+            ..SubtitleStyle::default()
+        });
+        assert_eq!(changed.size_percent, 250);
+        assert_eq!(changed.outline_px, 8.0, "session style is sanitized");
+        assert_eq!(
+            state.subtitle_size_percent, 250,
+            "legacy subtitle size mirrors the effective style"
+        );
+        assert_eq!(
+            state.session_overrides.subtitle_style,
+            Some(changed.clone())
+        );
+        assert_eq!(state.effective_subtitle_style(), changed);
+        assert_eq!(state.effective_preferences().subtitle_style, changed);
+
+        let reset = state.reset_session_subtitle_style();
+        assert_eq!(
+            reset,
+            SubtitleStyle {
+                size_percent: 125,
+                position: SubtitlePosition::LowerThird,
+                ..SubtitleStyle::default()
+            },
+            "reset returns to persisted defaults, not built-in defaults"
+        );
+        assert_eq!(state.subtitle_size_percent, 125);
+        assert_eq!(state.session_overrides.subtitle_style, None);
+        assert_eq!(state.effective_subtitle_style(), reset);
+    }
+
+    #[test]
+    fn session_subtitle_offset_snaps_to_tenths_and_tracks_override() {
+        let mut state = PlayerUiState {
+            subtitle_offset_secs: 1.25,
+            ..PlayerUiState::default()
+        };
+        assert_eq!(state.effective_subtitle_offset_secs(), 1.3);
+        let next = state.set_session_subtitle_offset(0.26);
+        assert_eq!(next, 0.3);
+        assert_eq!(state.subtitle_offset_secs, 0.3);
+        assert_eq!(state.session_overrides.subtitle_offset_secs, Some(0.3));
+        assert_eq!(state.effective_subtitle_offset_secs(), 0.3);
+        state.session_overrides.subtitle_offset_secs = Some(99.0);
+        assert_eq!(
+            state.effective_subtitle_offset_secs(),
+            10.0,
+            "session override is clamped on read"
+        );
+        state.session_overrides.subtitle_offset_secs = None;
+        assert_eq!(state.effective_subtitle_offset_secs(), 0.3);
     }
 }

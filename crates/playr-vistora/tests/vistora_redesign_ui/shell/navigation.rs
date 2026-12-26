@@ -126,7 +126,7 @@ fn escape_restores_avatar_focus_flow(
     window.render_frame(cx);
     assert!(view.read(cx).profile_menu_is_open());
     assert!(
-        tab_until_focused_label(window, cx, "Local library", 90),
+        tab_until_focused_label(window, cx, "Local library", 150),
         "Tab focus should enter the avatar menu; focused={:?}",
         focused_snapshot(window).and_then(|snapshot| snapshot.label().map(str::to_owned))
     );
@@ -159,7 +159,7 @@ fn keyboard_menu_activation_flow(window: &mut Window, view: &Entity<VistoraView>
     assert!(view.read(cx).profile_menu_is_open());
     window.render_frame(cx);
     assert!(
-        tab_until_focused_label(window, cx, "Local library", 90),
+        tab_until_focused_label(window, cx, "Local library", 150),
         "Tab focus should reach the avatar menu's Local library row"
     );
     window.press("enter", cx);
