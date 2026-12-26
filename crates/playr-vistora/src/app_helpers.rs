@@ -4,14 +4,15 @@ use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
 
 use super::navigation::Page;
+use super::player_backend::BackendCapabilities;
 use super::services::collections_service::Collection;
 use super::services::remux_service;
 use super::services::settings_service::{self, UserSettings};
 use super::services::storage_service;
 use super::services::{MediaRef, episode_label, episode_service};
 use super::state::player_ui_state::{
-    ChapterUi, PlayerUiState, SeekDragEvent, SeekDragOutcome, reduce_seek_drag,
-    seek_controls_enabled,
+    ChapterUi, PlayerUiState, SeekDragEvent, SeekDragOutcome, bookmark_source_key,
+    reduce_seek_drag, seek_controls_enabled,
 };
 
 mod player_wiring;
@@ -111,6 +112,7 @@ pub(crate) enum PlayerTransportKey {
     PrevChapter,
     NextChapter,
     GoToTime,
+    AddBookmark,
 }
 
 #[must_use]
@@ -123,6 +125,7 @@ pub(crate) fn player_transport_key_action(key: &str, shift: bool) -> Option<Play
         ("pagedown", false) => Some(PlayerTransportKey::NextChapter),
         ("left", true) => Some(PlayerTransportKey::FrameBack),
         ("right", true) => Some(PlayerTransportKey::FrameForward),
+        ("b" | "B", true) => Some(PlayerTransportKey::AddBookmark),
         _ => None,
     }
 }
@@ -286,12 +289,18 @@ pub(crate) fn seeded_player_ui(
     media: &MediaRef,
     settings: &UserSettings,
     (has_next_episode, has_prev_episode): (bool, bool),
+    capabilities: BackendCapabilities,
 ) -> SeededPlayerUi {
+    let shell = capabilities.shell();
     let prefs = seeded_player_prefs(settings);
     let episode_label = episode_service::autoplay_episode_coords(media)
         .map(|(season, episode)| episode_label::episode_code(season, episode));
     let mut preferences = settings.player_preferences.clone().sanitized();
     preferences.subtitle_style.size_percent = prefs.subtitle_size_percent;
+    let bookmark_key = bookmark_source_key(media.play_target.as_deref());
+    let bookmarks = bookmark_key
+        .as_ref()
+        .map_or_else(Vec::new, |key| settings.bookmarks.for_source(key).to_vec());
     SeededPlayerUi {
         ui: PlayerUiState {
             title: media.title.clone(),
@@ -304,6 +313,11 @@ pub(crate) fn seeded_player_ui(
             has_next_episode,
             has_prev_episode,
             episode_label,
+            sleep_timer_available: shell.sleep_timer,
+            bookmarks_available: shell.bookmarks,
+            sleep_timer_action: settings.sleep_timer_action,
+            bookmark_source_available: bookmark_key.is_some(),
+            bookmarks,
             ..PlayerUiState::default()
         },
         audio_track: prefs.audio_track,

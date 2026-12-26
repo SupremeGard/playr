@@ -127,6 +127,8 @@ impl SettingsFormState {
             catalog_filters: self.settings.catalog_filters.clone(),
             filter_presets: self.settings.filter_presets.clone(),
             hash_duplicates: self.settings.hash_duplicates,
+            sleep_timer_action: self.settings.sleep_timer_action,
+            bookmarks: self.settings.bookmarks.clone(),
             artwork_cache_cap_mib: cap_parsed.map_or(
                 self.settings.artwork_cache_cap_mib,
                 settings_service::sanitize_artwork_cache_cap_mib,

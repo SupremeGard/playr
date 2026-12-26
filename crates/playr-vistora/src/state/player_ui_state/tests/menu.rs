@@ -882,3 +882,203 @@ fn options_payload_reports_native_and_webview_transport_capabilities() {
     assert!(!model.prev_chapter_disabled);
     assert!(!model.next_chapter_disabled);
 }
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one model test asserts active/idle/event/WebView timer model states and payload fields"
+)]
+fn options_model_exposes_sleep_timer_choices_status_and_capability_gating() {
+    let now = std::time::Instant::now();
+    let active =
+        ActiveSleepTimer::start(SleepTimerChoice::Minutes(30), SleepTimerAction::Quit, now)
+            .expect("timer starts");
+    let mut state = PlayerUiState {
+        sleep_timer_available: true,
+        sleep_timer_action: SleepTimerAction::Quit,
+        sleep_timer: Some(SleepTimerUi::from_active(&active, now)),
+        ..PlayerUiState::new("Timer")
+    };
+    state.toggle_menu(PlayerMenu::Options);
+    let model = state.active_menu_model().expect("options model");
+    assert!(model.sleep_timer_available);
+    assert!(model.sleep_timer_active);
+    assert_eq!(
+        model.sleep_timer_status,
+        "Sleep timer · 30:00 remaining · Quit"
+    );
+    assert_eq!(model.sleep_timer_action_label, "Quit");
+    assert!(model.sleep_timer_clear_enabled);
+    assert_eq!(model.sleep_timer_choices.len(), 8);
+    assert_eq!(
+        model
+            .sleep_timer_choices
+            .iter()
+            .map(|choice| choice.slug.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "15",
+            "30",
+            "45",
+            "60",
+            "90",
+            "120",
+            "end-of-video",
+            "end-of-episode-sequence"
+        ]
+    );
+    assert_eq!(
+        model.sleep_timer_choices[1].choice,
+        SleepTimerChoice::Minutes(30)
+    );
+    assert_eq!(model.sleep_timer_choices[1].label, "30 minutes");
+    assert_eq!(
+        model.sleep_timer_choices[1].aria_label,
+        "Sleep timer 30 minutes"
+    );
+    assert!(model.sleep_timer_choices[1].selected);
+    assert!(!model.sleep_timer_choices[0].selected);
+    let value: serde_json::Value =
+        serde_json::from_str(&state.active_menu_payload().expect("options payload"))
+            .expect("valid options json");
+    assert_eq!(value["sleep_timer_available"], true);
+    assert_eq!(value["sleep_timer_active"], true);
+    assert_eq!(
+        value["sleep_timer_status"],
+        "Sleep timer · 30:00 remaining · Quit"
+    );
+    assert_eq!(
+        value["sleep_timer_choices"].as_array().map(Vec::len),
+        Some(8)
+    );
+
+    let idle = PlayerUiState {
+        sleep_timer_available: true,
+        ..PlayerUiState::new("Idle Timer")
+    };
+    let mut idle = idle;
+    idle.toggle_menu(PlayerMenu::Options);
+    let idle_model = idle.active_menu_model().expect("idle options model");
+    assert!(idle_model.sleep_timer_available);
+    assert!(!idle_model.sleep_timer_active);
+    assert_eq!(idle_model.sleep_timer_status, "No sleep timer set.");
+    assert!(!idle_model.sleep_timer_clear_enabled);
+    assert!(
+        idle_model
+            .sleep_timer_choices
+            .iter()
+            .all(|choice| !choice.selected)
+    );
+    assert_eq!(
+        format_sleep_timer_status(None),
+        "No sleep timer set.",
+        "status helper covers the idle state"
+    );
+
+    let event = ActiveSleepTimer::start(SleepTimerChoice::EndOfVideo, SleepTimerAction::Pause, now)
+        .expect("event timer starts");
+    let event_state = PlayerUiState {
+        sleep_timer_available: true,
+        sleep_timer: Some(SleepTimerUi::from_active(&event, now)),
+        ..PlayerUiState::new("Event Timer")
+    };
+    assert_eq!(
+        format_sleep_timer_status(event_state.sleep_timer.as_ref()),
+        "Sleep timer · End of video · Pause"
+    );
+
+    let mut webview = PlayerUiState {
+        sleep_timer_available: false,
+        ..PlayerUiState::new("WebView Timer")
+    };
+    webview.toggle_menu(PlayerMenu::Options);
+    let webview_model = webview.active_menu_model().expect("webview options model");
+    assert!(!webview_model.sleep_timer_available);
+    assert_eq!(webview_model.sleep_timer_choices, Vec::new());
+    assert_eq!(webview_model.sleep_timer_status, "");
+}
+
+#[test]
+fn bookmarks_model_lists_sorted_rows_notes_and_capability_gating() {
+    let key = bookmark_source_key(Some("/library/Film.mkv")).expect("canonical key");
+    let mut store = BookmarkStore::default();
+    assert!(matches!(
+        store.add(&key, 30.0, Some("Chapter Two"), 1),
+        BookmarkAddOutcome::Added { index: 0, .. }
+    ));
+    assert!(matches!(
+        store.add(&key, 5.0, None, 2),
+        BookmarkAddOutcome::Added { index: 0, .. }
+    ));
+    let mut state = PlayerUiState {
+        position_secs: 42.0,
+        bookmarks_available: true,
+        bookmark_source_available: true,
+        bookmarks: store.for_source(&key).to_vec(),
+        bookmark_note: Some("Bookmark saved · 0:42 · Opening".to_string()),
+        ..PlayerUiState::new("Bookmarks")
+    };
+    state.toggle_menu(PlayerMenu::Bookmarks);
+    let model = state.active_menu_model().expect("bookmarks model");
+    assert_eq!(model.kind, PlayerMenuKind::Bookmarks);
+    assert!(model.bookmarks_panel_available);
+    assert!(model.bookmark_source_available);
+    assert_eq!(model.bookmark_add_aria_label, "Add bookmark at 0:42");
+    assert_eq!(
+        model.bookmark_note.as_deref(),
+        Some("Bookmark saved · 0:42 · Opening")
+    );
+    assert_eq!(model.bookmarks.len(), 2);
+    assert_eq!(model.bookmarks[0].index, 0);
+    assert_eq!(model.bookmarks[0].time_label, "0:05");
+    assert_eq!(model.bookmarks[0].label, "Bookmark 1");
+    assert_eq!(
+        model.bookmarks[0].aria_label,
+        "Jump to bookmark at 0:05 · Bookmark 1"
+    );
+    assert_eq!(
+        model.bookmarks[0].remove_aria_label(),
+        "Remove bookmark at 0:05 · Bookmark 1"
+    );
+    assert_eq!(model.bookmarks[1].index, 1);
+    assert_eq!(model.bookmarks[1].time_label, "0:30");
+    assert_eq!(model.bookmarks[1].label, "Chapter Two");
+    let value: serde_json::Value =
+        serde_json::from_str(&state.active_menu_payload().expect("bookmarks payload"))
+            .expect("valid bookmarks json");
+    assert_eq!(value["kind"], "bookmarks");
+    assert_eq!(value["bookmarks"].as_array().map(Vec::len), Some(2));
+    assert_eq!(value["bookmarks"][0]["time_label"], "0:05");
+
+    let mut unavailable = PlayerUiState {
+        bookmarks_available: false,
+        ..PlayerUiState::new("WebView Bookmarks")
+    };
+    unavailable.toggle_menu(PlayerMenu::Bookmarks);
+    assert_eq!(
+        unavailable.active_menu, None,
+        "unsupported backends cannot open the bookmarks panel"
+    );
+
+    let mut no_source = PlayerUiState {
+        bookmarks_available: true,
+        bookmark_source_available: false,
+        bookmark_note: Some("No playing source to bookmark.".to_string()),
+        ..PlayerUiState::new("No Source")
+    };
+    no_source.toggle_menu(PlayerMenu::Bookmarks);
+    let model = no_source
+        .active_menu_model()
+        .expect("empty bookmarks model");
+    assert_eq!(model.bookmarks, Vec::new());
+    assert!(!model.bookmark_source_available);
+    assert_eq!(
+        model.bookmark_note.as_deref(),
+        Some("No playing source to bookmark.")
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&no_source.active_menu_payload().expect("empty payload"))
+            .expect("valid empty bookmarks json");
+    assert_eq!(value["bookmark_source_available"], false);
+    assert_eq!(value["bookmarks"].as_array().map(Vec::len), Some(0));
+}

@@ -15,6 +15,7 @@ use super::services::ratings_service::{self, RatingChange, RatingValue};
 use super::services::watchlist_service::{WatchlistChange, WatchlistItem};
 use super::services::{MediaRef, ProfileContext, history_service, visibility_service};
 use super::state::collections_state::rating_outcome;
+use super::state::player_ui_state::SleepTimerAction;
 use super::state::settings_form_state::SettingsFormFields;
 use super::state::watchlist_state::watchlist_toggle_message;
 
@@ -294,6 +295,25 @@ impl VistoraView {
             return;
         }
         self.settings_ctl.apply_playback_speed(speed);
+        self.save_player_settings_quiet(cx);
+    }
+
+    pub(crate) fn persist_sleep_timer_action(
+        &mut self,
+        action: SleepTimerAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_ctl.settings.sleep_timer_action = action;
+        if self.profiles_ctl.writes_blocked() {
+            return;
+        }
+        self.save_player_settings_quiet(cx);
+    }
+
+    pub(crate) fn persist_bookmarks(&mut self, cx: &mut Context<Self>) {
+        if self.profiles_ctl.writes_blocked() {
+            return;
+        }
         self.save_player_settings_quiet(cx);
     }
 

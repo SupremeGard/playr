@@ -7,6 +7,8 @@ use super::super::super::catalog_service::{
     CatalogFilters, filter_presets_from_json_value, filter_presets_to_json_value,
 };
 use super::super::super::error::{Result, ServiceError};
+use super::super::super::playback::bookmarks::BookmarkStore;
+use super::super::super::playback::sleep_timer::SleepTimerAction;
 use super::super::super::playback_decision::PlaybackMode;
 use super::super::super::player_preferences::PlayerPreferences;
 use super::super::super::{ProfileContext, decode_string_array, save_json_to};
@@ -158,6 +160,8 @@ pub(crate) fn to_json_value(settings: &UserSettings) -> Value {
         "subtitle_size": settings.subtitle_size,
         "subtitle_delay_secs": settings.subtitle_delay_secs,
         "player_preferences": settings.player_preferences.to_json_value(),
+        "sleep_timer_action": settings.sleep_timer_action.as_str(),
+        "bookmarks": settings.bookmarks.to_json_value(),
         "catalog_filters": settings.catalog_filters.to_json_value(),
         "filter_presets": filter_presets_to_json_value(&settings.filter_presets),
         "hash_duplicates": settings.hash_duplicates,
@@ -187,6 +191,14 @@ fn parse_library_dirs(object: &serde_json::Map<String, Value>) -> Vec<String> {
         .map(|dir| dir.trim().to_string())
         .filter(|dir| !dir.is_empty())
         .collect()
+}
+
+fn parse_sleep_timer_action(object: &serde_json::Map<String, Value>) -> SleepTimerAction {
+    object
+        .get("sleep_timer_action")
+        .and_then(Value::as_str)
+        .and_then(SleepTimerAction::parse)
+        .unwrap_or_default()
 }
 
 fn resolve_player_preferences(
@@ -292,6 +304,8 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
             .and_then(Value::as_f64)
             .map_or(0.0, sanitize_subtitle_delay_secs),
         player_preferences,
+        sleep_timer_action: parse_sleep_timer_action(object),
+        bookmarks: BookmarkStore::from_json_value(object.get("bookmarks")),
         catalog_filters: object
             .get("catalog_filters")
             .map_or_else(CatalogFilters::default, CatalogFilters::from_json_value),

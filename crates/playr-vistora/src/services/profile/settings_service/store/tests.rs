@@ -4,6 +4,8 @@ use std::path::Path;
 use serde_json::json;
 
 use super::super::super::super::error::ServiceError;
+use super::super::super::super::playback::bookmarks::BookmarkStore;
+use super::super::super::super::playback::sleep_timer::SleepTimerAction;
 use super::super::super::super::playback_decision::PlaybackMode;
 use super::super::super::super::player_preferences::PlayerPreferences;
 use super::super::super::super::{ProfileContext, StateHomeGuard, corrupt_backups};
@@ -33,6 +35,8 @@ fn populated() -> UserSettings {
         subtitle_size: 125,
         subtitle_delay_secs: 2.5,
         player_preferences: PlayerPreferences::default(),
+        sleep_timer_action: SleepTimerAction::Pause,
+        bookmarks: BookmarkStore::default(),
         catalog_filters: CatalogFilters::default(),
         filter_presets: Vec::new(),
         hash_duplicates: true,
@@ -418,4 +422,79 @@ fn issue61_two_profiles_keep_independent_filters_via_save_to() {
     save_to(&alice_path, &alice_changed).expect("re-save alice");
     assert_eq!(load_from(&bob_path), bob.normalized());
     assert_eq!(load_from(&alice_path), alice_changed.normalized());
+}
+
+#[test]
+fn bookmarks_and_sleep_timer_action_roundtrip_persist_and_recover_malformed_entries() {
+    use super::super::super::super::playback::bookmarks::{
+        BookmarkAddOutcome, BookmarkSourceKey, BookmarkStore,
+    };
+    use super::super::super::super::playback::sleep_timer::SleepTimerAction;
+
+    let key = BookmarkSourceKey::parse("local:/library/Film.mkv").expect("valid key");
+    let mut store = BookmarkStore::default();
+    assert!(matches!(
+        store.add(&key, 42.0, Some("Opening"), 7),
+        BookmarkAddOutcome::Added { index: 0, .. }
+    ));
+    let settings = UserSettings {
+        sleep_timer_action: SleepTimerAction::Quit,
+        bookmarks: store,
+        ..UserSettings::default()
+    };
+    let value = to_json_value(&settings);
+    assert_eq!(value["sleep_timer_action"], "quit");
+    assert_eq!(
+        value["bookmarks"]["local:/library/Film.mkv"][0]["label"],
+        "Opening"
+    );
+    let decoded = from_json_value(&value);
+    assert_eq!(decoded, settings);
+    assert_eq!(
+        decoded.bookmarks.for_source(&key).len(),
+        1,
+        "bookmarks stay isolated by canonical source identity"
+    );
+
+    let dir = tempfile::tempdir().expect("state tempdir");
+    let path = dir.path().join("vistora-settings.json");
+    save_to(&path, &settings).expect("save bookmarked settings");
+    let reopened = load_from(&path);
+    assert_eq!(reopened, settings.normalized());
+    assert_eq!(reopened.sleep_timer_action, SleepTimerAction::Quit);
+    assert_eq!(
+        reopened.bookmarks.for_source(&key)[0].position_secs,
+        42.0,
+        "reopening the isolated store restores the bookmark"
+    );
+    assert!(
+        reopened
+            .bookmarks
+            .for_source(&BookmarkSourceKey::parse("local:/library/Other.mkv").expect("key"))
+            .is_empty(),
+        "another source identity stays empty"
+    );
+
+    let malformed = json!({
+        "sleep_timer_action": "explode",
+        "bookmarks": {
+            "local:/library/Film.mkv": [
+                {"position_secs": 12.0, "label": "Intro", "created_at_unix_secs": 1},
+                {"position_secs": -2.0, "label": "Bad"},
+                {"position_secs": "nan", "label": "Bad"},
+                "junk"
+            ],
+            "not-a-source": [{"position_secs": 1.0, "label": "Ignored"}]
+        }
+    });
+    let recovered = from_json_value(&malformed);
+    assert_eq!(
+        recovered.sleep_timer_action,
+        SleepTimerAction::Pause,
+        "unknown action falls back to Pause"
+    );
+    let list = recovered.bookmarks.for_source(&key);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].label, "Intro");
+    assert_eq!(recovered.bookmarks.source_count(), 1);
 }

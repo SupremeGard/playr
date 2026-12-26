@@ -233,20 +233,27 @@ impl VistoraView {
             self.settings_ctl.settings.autoplay_next_episode,
             self.settings_ctl.settings.autoplay_countdown_secs,
         ) {
-            UpNextArm::None => {}
-            UpNextArm::PlayNow => self.play_media(&next_media, window, cx),
+            UpNextArm::None => {
+                self.trigger_sleep_timer_at_stop(cx);
+            }
+            UpNextArm::PlayNow => {
+                self.player_ctl.sleep_timer_continue_for_autoplay = true;
+                self.play_media(&next_media, window, cx);
+            }
             UpNextArm::Countdown => cx.notify(),
         }
     }
 
     pub(super) fn fire_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(media) = self.player_ctl.fire_up_next() {
+            self.player_ctl.sleep_timer_continue_for_autoplay = true;
             self.play_media(&media, window, cx);
         }
     }
 
-    pub(super) fn tick_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn tick_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(media) = self.player_ctl.tick_up_next(Instant::now()) {
+            self.player_ctl.sleep_timer_continue_for_autoplay = true;
             self.play_media(&media, window, cx);
         }
     }
@@ -273,6 +280,8 @@ impl VistoraView {
         if let Some(neighbors) = local_neighbors {
             if let Some(next_media) = neighbors.next {
                 self.start_up_next(next_media, generation, window, cx);
+            } else {
+                self.trigger_sleep_timer_at_stop(cx);
             }
             return;
         }
@@ -281,7 +290,10 @@ impl VistoraView {
                 self.start_up_next(*next_media, generation, window, cx);
                 return;
             }
-            LoadedNeighbour::NoNeighbour => return,
+            LoadedNeighbour::NoNeighbour => {
+                self.trigger_sleep_timer_at_stop(cx);
+                return;
+            }
             LoadedNeighbour::NotLoaded => {}
         }
 
@@ -325,6 +337,8 @@ impl VistoraView {
                 {
                     let next_media = episode_service::episode_media_ref(&current, next.0, next.1);
                     view.start_up_next(next_media, generation, window, cx);
+                } else {
+                    view.trigger_sleep_timer_at_stop(cx);
                 }
             });
         });

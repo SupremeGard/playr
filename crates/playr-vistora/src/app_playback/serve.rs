@@ -95,15 +95,17 @@ impl VistoraView {
         );
     }
 
-    fn present_serve_pending(&mut self, media: &MediaRef) {
+    fn present_serve_pending(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
         self.player_ctl.terminate_embedded_session();
         self.player_ctl.player_media = Some(media.clone());
         self.player_ctl.player_completed = false;
         self.player_ctl.player_session_started_at = None;
+        let capabilities = self.player_ctl.backend.capabilities();
         let seeded = seeded_player_ui(
             media,
             &self.settings_ctl.settings,
             self.episode_nav_flags_for(media),
+            capabilities,
         );
         self.player_ctl.player_rate = seeded.speed;
         self.player_ctl.ui = PlayerUiState {
@@ -111,30 +113,24 @@ impl VistoraView {
             external_allowed: self.settings_ctl.settings.playback_mode
                 != PlaybackMode::IntegratedOnly,
             buffering: true,
-            subtitle_search_available: self
-                .player_ctl
-                .backend
-                .capabilities()
+            subtitle_search_available: capabilities
                 .supports(super::super::player_backend::PlayerCapability::SubtitleSearch),
-            media_info_available: self
-                .player_ctl
-                .backend
-                .capabilities()
+            media_info_available: capabilities
                 .supports(super::super::player_backend::PlayerCapability::MediaInfo),
-            video_adjust_available: self
-                .player_ctl
-                .backend
-                .capabilities()
+            video_adjust_available: capabilities
                 .supports(super::super::player_backend::PlayerCapability::VideoAdjustments),
-            audio_capabilities: self.player_ctl.backend.capabilities().audio(),
-            capture_capabilities: self.player_ctl.backend.capabilities().capture(),
+            audio_capabilities: capabilities.audio(),
+            capture_capabilities: capabilities.capture(),
             ..seeded.ui
         };
+        self.sync_sleep_timer_view();
+        self.refresh_sleep_timer_task(cx);
         self.page = Page::Player;
     }
 
     fn present_serve_failure(&mut self, media: &MediaRef, message: String, cx: &mut Context<Self>) {
         self.player_ctl.terminate_embedded_session();
+        self.player_ctl.clear_sleep_timer();
         self.player_ctl.player_media = Some(media.clone());
         self.player_ctl.player_completed = false;
         self.player_ctl.player_session_started_at = None;
@@ -170,7 +166,7 @@ impl VistoraView {
             handle.close();
         }
         self.player_ctl.cleanup_tracked_remux();
-        self.present_serve_pending(media);
+        self.present_serve_pending(media, cx);
         self.set_status(status, cx);
         cx.notify();
         let cancel = playback_service::ServeCancel::new();

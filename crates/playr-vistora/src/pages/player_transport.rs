@@ -379,6 +379,23 @@ fn info_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Butt
         })
 }
 
+fn bookmarks_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
+    let open = state.is_menu_open(PlayerMenu::Bookmarks);
+    let handler = on_command.clone();
+    Button::new("player-toggle-bookmarks")
+        .ghost()
+        .small()
+        .icon(IconName::Bookmark)
+        .accessibility_label("Bookmarks")
+        .selected(open)
+        .toggled(open)
+        .aria_expanded(open)
+        .disabled(!state.can_embed)
+        .on_click(move |_, window, cx| {
+            handler(PlayerCommand::ToggleBookmarks, window, cx);
+        })
+}
+
 fn options_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.is_menu_open(PlayerMenu::Options);
     let handler = on_command.clone();
@@ -541,6 +558,9 @@ pub(crate) fn right_controls(
     }
     if state.video_adjust_available {
         controls.push(video_toggle_button(state, on_command).into_any_element());
+    }
+    if state.bookmarks_available && state.can_embed {
+        controls.push(bookmarks_toggle_button(state, on_command).into_any_element());
     }
     controls.push(options_toggle_button(state, on_command).into_any_element());
     if state.media_info_available {

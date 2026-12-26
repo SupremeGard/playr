@@ -166,6 +166,11 @@ impl VistoraView {
         {
             return;
         }
+        let continue_sleep_timer =
+            std::mem::take(&mut self.player_ctl.sleep_timer_continue_for_autoplay);
+        if !continue_sleep_timer {
+            self.player_ctl.clear_sleep_timer();
+        }
         self.clear_up_next();
         self.player_ctl.capture_return_page(self.page);
         self.play_resolved_target(media, &target, window, cx);
@@ -245,10 +250,12 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         self.record_outgoing_session_facts(cx);
+        let capabilities = self.player_ctl.backend.capabilities();
         let seeded = seeded_player_ui(
             media,
             &self.settings_ctl.settings,
             self.episode_nav_flags_for(media),
+            capabilities,
         );
         self.player_ctl.present_not_embeddable(media, seeded.speed);
         self.library_ctl.set_duplicate_hash_playback_blocked(false);
@@ -259,23 +266,14 @@ impl VistoraView {
             fallback_reason: offer_external.then_some(note),
             external_allowed: offer_external,
             buffering: false,
-            subtitle_search_available: self
-                .player_ctl
-                .backend
-                .capabilities()
+            subtitle_search_available: capabilities
                 .supports(super::super::player_backend::PlayerCapability::SubtitleSearch),
-            media_info_available: self
-                .player_ctl
-                .backend
-                .capabilities()
+            media_info_available: capabilities
                 .supports(super::super::player_backend::PlayerCapability::MediaInfo),
-            video_adjust_available: self
-                .player_ctl
-                .backend
-                .capabilities()
+            video_adjust_available: capabilities
                 .supports(super::super::player_backend::PlayerCapability::VideoAdjustments),
-            audio_capabilities: self.player_ctl.backend.capabilities().audio(),
-            capture_capabilities: self.player_ctl.backend.capabilities().capture(),
+            audio_capabilities: capabilities.audio(),
+            capture_capabilities: capabilities.capture(),
             ..seeded.ui
         };
         self.page = Page::Player;

@@ -106,8 +106,17 @@ impl PlayerShellState {
         self.speed_hold.clear();
         self.player_wheel.clear();
         self.clear_player_feedback();
+        self.clear_sleep_timer();
         self.ui = PlayerUiState::default();
         served
+    }
+
+    pub(crate) fn clear_sleep_timer(&mut self) {
+        self.sleep_timer_active = None;
+        self.sleep_timer_task = None;
+        self.sleep_timer_generation = self.sleep_timer_generation.wrapping_add(1);
+        self.sleep_timer_continue_for_autoplay = false;
+        self.ui.clear_sleep_timer();
     }
 
     pub(crate) fn clear_player_feedback(&mut self) {
@@ -238,6 +247,7 @@ impl PlayerShellState {
         self.speed_hold.clear();
         self.player_wheel.clear();
         self.clear_player_feedback();
+        self.clear_sleep_timer();
     }
 
     pub(crate) fn supersede_previous(

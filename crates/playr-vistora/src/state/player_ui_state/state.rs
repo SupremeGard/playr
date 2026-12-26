@@ -6,9 +6,10 @@ use super::audio_effects::AudioEffectsCommand;
 use super::subtitle_search::SubtitleSearchUi;
 use super::video_adjust::VideoAdjustControl;
 use super::{
-    AudioCapabilities, AudioObserved, AudioOutputDeviceSelection, CaptureCapabilities, CaptureNote,
-    FrameStepDirection, MediaInfo, PlayerFeedback, PlayerPreferences, PlayerSessionOverrides,
-    PlayerTrack, RecordingUi, SeekDragEvent, SeekDragState, ShuttleAction, TrackId,
+    ActiveSleepTimer, AudioCapabilities, AudioObserved, AudioOutputDeviceSelection, Bookmark,
+    CaptureCapabilities, CaptureNote, FrameStepDirection, MediaInfo, PlayerFeedback,
+    PlayerPreferences, PlayerSessionOverrides, PlayerTrack, RecordingUi, SeekDragEvent,
+    SeekDragState, ShuttleAction, SleepTimerAction, SleepTimerChoice, TrackId,
     TransportCapabilities, ab_marker_after_set,
 };
 
@@ -140,6 +141,20 @@ pub(crate) enum PlayerCommand {
     SetLoopB,
     /// Clear both A–B loop points.
     ClearLoop,
+    /// Arm or replace the sleep timer with this choice.
+    SetSleepTimer(SleepTimerChoice),
+    /// Disarm the sleep timer.
+    ClearSleepTimer,
+    /// Toggle whether the sleep timer pauses or quits at expiry.
+    CycleSleepTimerAction,
+    /// Show or hide the per-source bookmarks panel.
+    ToggleBookmarks,
+    /// Save a bookmark at the current position.
+    AddBookmark,
+    /// Seek to the bookmark at this sorted index.
+    JumpBookmark(usize),
+    /// Remove the bookmark at this sorted index.
+    RemoveBookmark(usize),
     /// Close the mini-player: stop playback and end the
     /// session (history recorded by the shell's `close_player`
     /// rules) while *staying on the current page*. Unlike [`Self::Back`]
@@ -205,7 +220,7 @@ impl Default for ChapterUi {
 pub enum PlayerMenu {
     /// Audio track selection, subtitle controls, and subtitle file picker.
     Tracks,
-    /// A–B loop controls and their current state.
+    /// A–B loop and sleep-timer controls and their current state.
     Options,
     /// Probed chapter list.
     Chapters,
@@ -215,6 +230,27 @@ pub enum PlayerMenu {
     AudioEffects,
     /// Container, codec, color, decoder, buffering, and A/V health rows.
     Info,
+    /// Per-source saved playback positions.
+    Bookmarks,
+}
+
+/// Active sleep-timer summary rendered in the options panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SleepTimerUi {
+    pub(crate) choice: SleepTimerChoice,
+    pub(crate) action: SleepTimerAction,
+    pub(crate) remaining_secs: Option<u32>,
+}
+
+impl SleepTimerUi {
+    #[must_use]
+    pub(crate) fn from_active(active: &ActiveSleepTimer, now: std::time::Instant) -> Self {
+        Self {
+            choice: active.choice,
+            action: active.action,
+            remaining_secs: active.remaining_secs(now),
+        }
+    }
 }
 
 /// Render state for the embedded player.
@@ -283,6 +319,20 @@ pub struct PlayerUiState {
     pub media_info_available: bool,
     /// Whether this session's backend can apply video adjustments.
     pub video_adjust_available: bool,
+    /// Whether this session exposes the sleep timer.
+    pub sleep_timer_available: bool,
+    /// Preferred action when the sleep timer expires (persisted setting).
+    pub(crate) sleep_timer_action: SleepTimerAction,
+    /// Active sleep timer summary, `None` when no timer is armed.
+    pub(crate) sleep_timer: Option<SleepTimerUi>,
+    /// Whether this session can list and save bookmarks.
+    pub bookmarks_available: bool,
+    /// Whether the current playback carries a source identity for bookmarks.
+    pub(crate) bookmark_source_available: bool,
+    /// Sorted bookmarks for the current source.
+    pub(crate) bookmarks: Vec<Bookmark>,
+    /// Non-fatal bookmark confirmation/error note for the panel.
+    pub(crate) bookmark_note: Option<String>,
     pub(crate) transport_capabilities: TransportCapabilities,
     pub(crate) feedback: Option<PlayerFeedback>,
     /// Whether the go-to-time input dialog is open.
@@ -384,6 +434,13 @@ impl PlayerUiState {
             subtitle_search: SubtitleSearchUi::default(),
             media_info_available: false,
             video_adjust_available: false,
+            sleep_timer_available: false,
+            sleep_timer_action: SleepTimerAction::Pause,
+            sleep_timer: None,
+            bookmarks_available: false,
+            bookmark_source_available: false,
+            bookmarks: Vec::new(),
+            bookmark_note: None,
             transport_capabilities: TransportCapabilities::webview(),
             feedback: None,
             goto_time_open: false,
@@ -485,12 +542,14 @@ impl PlayerUiState {
                 | (Some(PlayerMenu::Video), PlayerMenu::Video)
                 | (Some(PlayerMenu::AudioEffects), PlayerMenu::AudioEffects)
                 | (Some(PlayerMenu::Info), PlayerMenu::Info)
+                | (Some(PlayerMenu::Bookmarks), PlayerMenu::Bookmarks)
         )
     }
 
     /// Toggle `menu`; switches from any other open menu, closes when
     /// already open, and is a no-op for an empty chapter list or when the
-    /// backend does not support video adjustments, audio effects, or media info.
+    /// backend does not support video adjustments, audio effects, media info,
+    /// or bookmarks.
     pub const fn toggle_menu(&mut self, menu: PlayerMenu) {
         if matches!(menu, PlayerMenu::Chapters) && self.chapters.is_empty() {
             return;
@@ -502,6 +561,9 @@ impl PlayerUiState {
             return;
         }
         if matches!(menu, PlayerMenu::Info) && !self.media_info_available {
+            return;
+        }
+        if matches!(menu, PlayerMenu::Bookmarks) && !self.bookmarks_available {
             return;
         }
         self.audio_device_picker_open = false;
@@ -588,6 +650,10 @@ impl PlayerUiState {
 
     pub(crate) fn clear_feedback(&mut self) {
         self.feedback = None;
+    }
+
+    pub(crate) const fn clear_sleep_timer(&mut self) {
+        self.sleep_timer = None;
     }
 }
 

@@ -20,11 +20,15 @@ use super::super::state::player_ui_state::{
 use super::navigation::TransitionFocus;
 
 impl VistoraView {
-    pub(crate) fn on_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn quit_vistora(&mut self, cx: &mut Context<Self>) {
         self.persist_player_volume_muted(cx);
         self.record_outgoing_session_facts(cx);
         self.teardown_player_session(cx);
         cx.quit();
+    }
+
+    pub(crate) fn on_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
+        self.quit_vistora(cx);
     }
 
     pub(crate) fn on_player_seek_back(
@@ -278,6 +282,7 @@ impl VistoraView {
             PlayerTransportKey::PrevChapter => PlayerCommand::PrevChapter,
             PlayerTransportKey::NextChapter => PlayerCommand::NextChapter,
             PlayerTransportKey::GoToTime => PlayerCommand::OpenGoToTime,
+            PlayerTransportKey::AddBookmark => PlayerCommand::AddBookmark,
         };
         self.handle_player_command(command, window, cx);
         cx.stop_propagation();

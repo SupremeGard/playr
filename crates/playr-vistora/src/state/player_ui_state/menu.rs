@@ -6,23 +6,24 @@ use super::{
     AUDIO_DELAY_MAX_SECS, AUDIO_DEVICE_EMPTY_MESSAGE, AUDIO_DEVICE_UNAVAILABLE_MESSAGE,
     AudioOutputDeviceSelection, ChapterUi, EQ_BAND_MAX_DB, EQ_BAND_MIN_DB, Equalizer,
     PITCH_SEMITONES_MAX, PITCH_SEMITONES_MIN, PlayerCommand, PlayerMenu, PlayerMenuInfo,
-    PlayerTrack, PlayerUiState, RepeatMode, SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS,
-    SubtitleSearchPhase, TrackId, TrackKind, VideoAdjustments, active_equalizer_preset_name,
-    audio_channel_layout_label, audio_effect_on_off_label, audio_eq_band_display_label,
-    audio_output_device_label, audio_output_device_label_for, audio_passthrough_label,
-    audio_track_aria_label, audio_track_descriptor, current_chapter_index,
-    custom_audio_filters_valid, equalizer_preset_choices, format_audio_delay,
-    format_audio_track_label_with_tracks, format_clock, format_effect_percent, format_eq_db,
-    format_pitch_semitones, format_subtitle_offset, format_subtitle_px,
-    format_subtitle_size_percent, format_video_brightness, format_video_contrast,
-    format_video_gamma, format_video_hue, format_video_pan, format_video_saturation,
-    format_volume_ceiling, next_chapter_target, prev_chapter_target, repeat_mode_label,
-    replay_gain_label, sanitize_audio_delay, seek_step_label, speed_preset_aria_label,
-    speed_preset_slug, stereo_mode_label, subtitle_ass_override_label,
-    subtitle_background_color_label, subtitle_position_label, subtitle_text_color_label,
-    video_aspect_is_default, video_aspect_label, video_crop_is_default, video_crop_label,
-    video_deinterlace_is_default, video_deinterlace_label, video_flip_is_default, video_flip_label,
-    video_rotation_is_default, video_rotation_label, video_zoom_is_default, video_zoom_label,
+    PlayerTrack, PlayerUiState, RepeatMode, SLEEP_TIMER_MINUTE_CHOICES, SUBTITLE_OFFSET_MAX_SECS,
+    SUBTITLE_OFFSET_STEP_SECS, SleepTimerChoice, SubtitleSearchPhase, TrackId, TrackKind,
+    VideoAdjustments, active_equalizer_preset_name, audio_channel_layout_label,
+    audio_effect_on_off_label, audio_eq_band_display_label, audio_output_device_label,
+    audio_output_device_label_for, audio_passthrough_label, audio_track_aria_label,
+    audio_track_descriptor, current_chapter_index, custom_audio_filters_valid,
+    equalizer_preset_choices, format_audio_delay, format_audio_track_label_with_tracks,
+    format_clock, format_effect_percent, format_eq_db, format_pitch_semitones,
+    format_subtitle_offset, format_subtitle_px, format_subtitle_size_percent,
+    format_video_brightness, format_video_contrast, format_video_gamma, format_video_hue,
+    format_video_pan, format_video_saturation, format_volume_ceiling, next_chapter_target,
+    prev_chapter_target, repeat_mode_label, replay_gain_label, sanitize_audio_delay,
+    seek_step_label, speed_preset_aria_label, speed_preset_slug, stereo_mode_label,
+    subtitle_ass_override_label, subtitle_background_color_label, subtitle_position_label,
+    subtitle_text_color_label, video_aspect_is_default, video_aspect_label, video_crop_is_default,
+    video_crop_label, video_deinterlace_is_default, video_deinterlace_label, video_flip_is_default,
+    video_flip_label, video_rotation_is_default, video_rotation_label, video_zoom_is_default,
+    video_zoom_label,
 };
 use crate::services::playback::subtitle_search_service::SubtitleSearchResult;
 
@@ -62,6 +63,7 @@ pub(crate) enum PlayerMenuKind {
     Video,
     AudioEffects,
     Info,
+    Bookmarks,
 }
 
 impl From<PlayerMenu> for PlayerMenuKind {
@@ -73,6 +75,7 @@ impl From<PlayerMenu> for PlayerMenuKind {
             PlayerMenu::Video => Self::Video,
             PlayerMenu::AudioEffects => Self::AudioEffects,
             PlayerMenu::Info => Self::Info,
+            PlayerMenu::Bookmarks => Self::Bookmarks,
         }
     }
 }
@@ -90,6 +93,31 @@ pub(crate) struct PlayerMenuSpeedPreset {
     pub(crate) aria_label: String,
     pub(crate) slug: String,
     pub(crate) selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct PlayerMenuSleepTimerChoice {
+    pub(crate) choice: SleepTimerChoice,
+    pub(crate) slug: String,
+    pub(crate) label: String,
+    pub(crate) aria_label: String,
+    pub(crate) selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct PlayerMenuBookmark {
+    pub(crate) index: usize,
+    pub(crate) position_secs: f64,
+    pub(crate) time_label: String,
+    pub(crate) label: String,
+    pub(crate) aria_label: String,
+}
+
+impl PlayerMenuBookmark {
+    #[must_use]
+    pub(crate) fn remove_aria_label(&self) -> String {
+        format!("Remove bookmark at {} · {}", self.time_label, self.label)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -509,6 +537,17 @@ pub(crate) struct PlayerMenuModel {
     pub(crate) recording_label: Option<String>,
     pub(crate) capture_note: Option<String>,
     pub(crate) capture_note_error: bool,
+    pub(crate) sleep_timer_available: bool,
+    pub(crate) sleep_timer_active: bool,
+    pub(crate) sleep_timer_status: String,
+    pub(crate) sleep_timer_action_label: String,
+    pub(crate) sleep_timer_clear_enabled: bool,
+    pub(crate) sleep_timer_choices: Vec<PlayerMenuSleepTimerChoice>,
+    pub(crate) bookmarks_panel_available: bool,
+    pub(crate) bookmark_source_available: bool,
+    pub(crate) bookmark_add_aria_label: String,
+    pub(crate) bookmarks: Vec<PlayerMenuBookmark>,
+    pub(crate) bookmark_note: Option<String>,
 }
 
 impl PlayerMenuModel {
@@ -531,6 +570,55 @@ impl PlayerMenuModel {
         let is_audio_effects = matches!(menu, PlayerMenu::AudioEffects);
         let is_info = matches!(menu, PlayerMenu::Info);
         let is_options = matches!(menu, PlayerMenu::Options);
+        let is_bookmarks = matches!(menu, PlayerMenu::Bookmarks);
+        let sleep_timer_available = is_options && state.can_embed && state.sleep_timer_available;
+        let sleep_timer_active = state.sleep_timer.is_some();
+        let effective_sleep_timer_action = state
+            .sleep_timer
+            .as_ref()
+            .map_or(state.sleep_timer_action, |timer| timer.action);
+        let sleep_timer_status = if sleep_timer_available {
+            format_sleep_timer_status(state.sleep_timer.as_ref())
+        } else {
+            String::new()
+        };
+        let sleep_timer_choices = if sleep_timer_available {
+            sleep_timer_rows(state.sleep_timer.as_ref())
+        } else {
+            Vec::new()
+        };
+        let bookmarks_panel_available =
+            is_bookmarks && state.can_embed && state.bookmarks_available;
+        let bookmark_source_available =
+            bookmarks_panel_available && state.bookmark_source_available;
+        let bookmark_add_aria_label =
+            format!("Add bookmark at {}", format_clock(state.position_secs));
+        let bookmarks = if bookmarks_panel_available {
+            state
+                .bookmarks
+                .iter()
+                .enumerate()
+                .map(|(index, bookmark)| {
+                    let time_label = format_clock(bookmark.position_secs);
+                    let aria_label =
+                        format!("Jump to bookmark at {time_label} · {}", bookmark.label);
+                    PlayerMenuBookmark {
+                        index,
+                        position_secs: bookmark.position_secs,
+                        time_label,
+                        label: bookmark.label.clone(),
+                        aria_label,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let bookmark_note = if bookmarks_panel_available {
+            state.bookmark_note.clone()
+        } else {
+            None
+        };
         let transport = state.transport_capabilities;
         let effective_playback = state.effective_playback_extras();
         let speed_presets = if is_options && state.can_embed {
@@ -887,7 +975,55 @@ impl PlayerMenuModel {
             recording_label: is_options.then(|| state.recording.menu_label()).flatten(),
             capture_note,
             capture_note_error,
+            sleep_timer_available,
+            sleep_timer_active,
+            sleep_timer_status,
+            sleep_timer_action_label: effective_sleep_timer_action.label().to_string(),
+            sleep_timer_clear_enabled: sleep_timer_available && sleep_timer_active,
+            sleep_timer_choices,
+            bookmarks_panel_available,
+            bookmark_source_available,
+            bookmark_add_aria_label,
+            bookmarks,
+            bookmark_note,
         }
+    }
+}
+
+fn sleep_timer_rows(active: Option<&super::SleepTimerUi>) -> Vec<PlayerMenuSleepTimerChoice> {
+    let active_choice = active.map(|timer| timer.choice);
+    let mut choices: Vec<SleepTimerChoice> = SLEEP_TIMER_MINUTE_CHOICES
+        .iter()
+        .copied()
+        .map(SleepTimerChoice::Minutes)
+        .collect();
+    choices.push(SleepTimerChoice::EndOfVideo);
+    choices.push(SleepTimerChoice::EndOfEpisodeSequence);
+    choices
+        .into_iter()
+        .map(|choice| PlayerMenuSleepTimerChoice {
+            choice,
+            slug: choice.slug(),
+            label: choice.display_label(),
+            aria_label: choice.aria_label(),
+            selected: active_choice == Some(choice),
+        })
+        .collect()
+}
+
+pub(crate) fn format_sleep_timer_status(active: Option<&super::SleepTimerUi>) -> String {
+    let Some(active) = active else {
+        return "No sleep timer set.".to_string();
+    };
+    let action = active.action.label();
+    match active.choice {
+        SleepTimerChoice::Minutes(_) => {
+            let remaining = active
+                .remaining_secs
+                .map_or_else(|| "…".to_string(), |secs| format_clock(f64::from(secs)));
+            format!("Sleep timer · {remaining} remaining · {action}")
+        }
+        choice => format!("Sleep timer · {} · {action}", choice.display_label()),
     }
 }
 
@@ -963,6 +1099,9 @@ impl PlayerUiState {
             return None;
         }
         if matches!(menu, PlayerMenu::Info) && !self.media_info_available {
+            return None;
+        }
+        if matches!(menu, PlayerMenu::Bookmarks) && !self.bookmarks_available {
             return None;
         }
         self.can_embed

@@ -49,6 +49,7 @@ impl VistoraView {
             self.player_ctl.ui.close_menus();
             self.player_ctl.reset_subtitle_search();
             self.player_ctl.ui.close_goto_time();
+            self.refresh_sleep_timer_task(cx);
         }
         self.sync_player_menu(cx);
         self.palette_ctl.close_notifications();

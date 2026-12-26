@@ -248,11 +248,13 @@ impl VistoraView {
             self.handle_player_command(command, window, cx);
         }
         self.player_ctl.clear_autoplay_marker_if_not_completed();
-        self.maybe_autoplay_next_episode(
-            !was_completed && self.player_ctl.player_completed,
-            window,
-            cx,
-        );
+        let completed_transition = !was_completed && self.player_ctl.player_completed;
+        if completed_transition && self.trigger_sleep_timer_boundary(cx) {
+            self.sync_player_menu(cx);
+            cx.notify();
+            return;
+        }
+        self.maybe_autoplay_next_episode(completed_transition, window, cx);
         self.tick_up_next(window, cx);
         if self.player_ctl.backend.is_mounted()
             && self.player_ctl.ui.can_embed

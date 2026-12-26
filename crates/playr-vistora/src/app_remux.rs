@@ -171,33 +171,28 @@ impl VistoraView {
         self.player_ctl.player_media = Some(media.clone());
         self.player_ctl.player_completed = false;
         self.player_ctl.player_session_started_at = None;
+        let capabilities = self.player_ctl.backend.capabilities();
         let seeded = seeded_player_ui(
             media,
             &self.settings_ctl.settings,
             self.episode_nav_flags_for(media),
+            capabilities,
         );
         self.player_ctl.player_rate = seeded.speed;
         self.player_ctl.ui = PlayerUiState {
             buffering: true,
-            subtitle_search_available: self
-                .player_ctl
-                .backend
-                .capabilities()
+            subtitle_search_available: capabilities
                 .supports(super::player_backend::PlayerCapability::SubtitleSearch),
-            media_info_available: self
-                .player_ctl
-                .backend
-                .capabilities()
+            media_info_available: capabilities
                 .supports(super::player_backend::PlayerCapability::MediaInfo),
-            video_adjust_available: self
-                .player_ctl
-                .backend
-                .capabilities()
+            video_adjust_available: capabilities
                 .supports(super::player_backend::PlayerCapability::VideoAdjustments),
-            audio_capabilities: self.player_ctl.backend.capabilities().audio(),
-            capture_capabilities: self.player_ctl.backend.capabilities().capture(),
+            audio_capabilities: capabilities.audio(),
+            capture_capabilities: capabilities.capture(),
             ..seeded.ui
         };
+        self.sync_sleep_timer_view();
+        self.refresh_sleep_timer_task(cx);
         self.page = Page::Player;
         self.set_status(preparing_for_player_label(&media.title), cx);
         cx.notify();

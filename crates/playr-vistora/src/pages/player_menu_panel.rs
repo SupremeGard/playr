@@ -22,15 +22,16 @@ use crate::state::player_ui_state::{
     CUSTOM_VIDEO_FILTERS_INVALID_NOTE, EQ_DB_STEP, FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL,
     FrameStepDirection, INFO_EMPTY_MESSAGE, INFO_PANEL_TITLE, PITCH_STEP_SEMITONES, PREAMP_DB_STEP,
     PlayerCommand, PlayerMenuAudioDevice, PlayerMenuAudioEffects, PlayerMenuAudioTrack,
-    PlayerMenuChapter, PlayerMenuInfo, PlayerMenuInfoRow, PlayerMenuKind, PlayerMenuModel,
-    PlayerMenuSpeedPreset, PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack,
-    PlayerMenuVideo, STEREO_AMOUNT_STEP, SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL,
-    SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SEARCH_BACK_LABEL, SUBTITLE_SEARCH_CANCEL_LABEL,
-    SUBTITLE_SEARCH_CLOSE_LABEL, SUBTITLE_SEARCH_IDLE_HINT, SUBTITLE_SEARCH_PANEL_LABEL,
-    SUBTITLE_SEARCH_RETRY_LABEL, SUBTITLE_SEARCH_SETTINGS_LABEL, SUBTITLE_SEARCH_SUBMIT_LABEL,
-    SubtitleSearchPhaseKind, VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP,
-    VIDEO_HUE_STEP, VIDEO_PAN_STEP, VIDEO_SATURATION_STEP, VideoAdjustControl, format_clock,
-    subtitle_search_result_aria_label, subtitle_search_result_detail,
+    PlayerMenuBookmark, PlayerMenuChapter, PlayerMenuInfo, PlayerMenuInfoRow, PlayerMenuKind,
+    PlayerMenuModel, PlayerMenuSleepTimerChoice, PlayerMenuSpeedPreset,
+    PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack, PlayerMenuVideo, STEREO_AMOUNT_STEP,
+    SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_STEP_SECS,
+    SUBTITLE_SEARCH_BACK_LABEL, SUBTITLE_SEARCH_CANCEL_LABEL, SUBTITLE_SEARCH_CLOSE_LABEL,
+    SUBTITLE_SEARCH_IDLE_HINT, SUBTITLE_SEARCH_PANEL_LABEL, SUBTITLE_SEARCH_RETRY_LABEL,
+    SUBTITLE_SEARCH_SETTINGS_LABEL, SUBTITLE_SEARCH_SUBMIT_LABEL, SubtitleSearchPhaseKind,
+    VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP, VIDEO_HUE_STEP, VIDEO_PAN_STEP,
+    VIDEO_SATURATION_STEP, VideoAdjustControl, format_clock, subtitle_search_result_aria_label,
+    subtitle_search_result_detail,
 };
 
 mod style;
@@ -126,6 +127,7 @@ pub(crate) fn menu_elements(
                 .expect("info menu model includes media information");
             info_panel(info, on_command, placement, cx)
         }
+        PlayerMenuKind::Bookmarks => bookmarks_panel(model, on_command, placement, cx),
     };
     vec![backdrop(on_command, placement.chrome_height), panel]
 }
@@ -1978,6 +1980,16 @@ fn options_panel(
         loop_clear_row(model, on_command, cx),
         loop_status_box(model, cx),
     ];
+    if model.sleep_timer_available {
+        children.push(separator(cx));
+        children.push(section_label("Sleep timer", cx));
+        children.push(sleep_timer_action_row(model, on_command, cx));
+        for choice in &model.sleep_timer_choices {
+            children.push(sleep_timer_choice_row(choice, model, on_command, cx));
+        }
+        children.push(sleep_timer_clear_row(model, on_command, cx));
+        children.push(sleep_timer_status_box(model, cx));
+    }
     if model.can_embed && !model.speed_presets.is_empty() {
         children.push(separator(cx));
         children.push(section_label("Speed", cx));
@@ -2226,7 +2238,7 @@ fn transport_hint_row(cx: &App) -> AnyElement {
     div()
         .id("player-transport-hint")
         .role(Role::Note)
-        .aria_label("J slower, K pause and normal speed, L faster; Shift+Left or Shift+Right frames; Page Up or Page Down chapters")
+        .aria_label("J slower, K pause and normal speed, L faster; Shift+Left or Shift+Right frames; Page Up or Page Down chapters; Shift+B adds a bookmark")
         .flex_shrink_0()
         .mt(rems(style::MENU_NOTE_TOP_REMS))
         .mx(rems(style::MENU_NOTE_SIDE_REMS))
@@ -2235,7 +2247,7 @@ fn transport_hint_row(cx: &App) -> AnyElement {
         .text_size(rems(style::MENU_SMALL_TEXT_REMS))
         .text_color(cx.theme().muted_foreground)
         .line_clamp(3)
-        .child("J slower · K pause & 1× · L faster · Shift+←/→ frames · PgUp/PgDn chapters")
+        .child("J slower · K pause & 1× · L faster · Shift+←/→ frames · PgUp/PgDn chapters · Shift+B bookmark")
         .test_support()
         .into_any_element()
 }
@@ -2466,6 +2478,312 @@ fn loop_status_box(model: &PlayerMenuModel, cx: &App) -> AnyElement {
         .text_size(rems(style::MENU_SMALL_TEXT_REMS))
         .text_color(text_color)
         .child(text)
+        .test_support()
+        .into_any_element()
+}
+
+fn sleep_timer_action_row(
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let children = vec![
+        menu_icon(IconName::AlarmClock, cx.theme().muted_foreground),
+        row_label_text("When timer ends", false, cx),
+        value_text(
+            "player-sleep-timer-action-value",
+            model.sleep_timer_action_label.clone(),
+            false,
+            cx,
+        ),
+    ];
+    action_row(
+        ActionRowSpec {
+            id: "player-sleep-timer-action".into(),
+            aria_label: format!("Sleep timer action {}", model.sleep_timer_action_label),
+            command: PlayerCommand::CycleSleepTimerAction,
+            selected: false,
+            toggle: false,
+            enabled: model.can_embed && model.sleep_timer_available,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn sleep_timer_choice_row(
+    choice: &PlayerMenuSleepTimerChoice,
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let selected = choice.selected;
+    let mut children = vec![
+        menu_icon(
+            IconName::AlarmClock,
+            if selected {
+                cx.theme().primary
+            } else {
+                cx.theme().muted_foreground
+            },
+        ),
+        row_label_text(choice.label.clone(), selected, cx),
+    ];
+    if selected {
+        children.push(menu_icon(IconName::Check, cx.theme().primary));
+    }
+    action_row(
+        ActionRowSpec {
+            id: format!("player-sleep-timer-{}", choice.slug).into(),
+            aria_label: choice.aria_label.clone(),
+            command: PlayerCommand::SetSleepTimer(choice.choice),
+            selected,
+            toggle: true,
+            enabled: model.can_embed && model.sleep_timer_available,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn sleep_timer_clear_row(
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let children = vec![
+        menu_icon(IconName::X, cx.theme().muted_foreground),
+        row_label_text("Clear timer", false, cx),
+    ];
+    action_row(
+        ActionRowSpec {
+            id: "player-sleep-timer-clear".into(),
+            aria_label: "Clear sleep timer".to_string(),
+            command: PlayerCommand::ClearSleepTimer,
+            selected: false,
+            toggle: false,
+            enabled: model.can_embed
+                && model.sleep_timer_available
+                && model.sleep_timer_clear_enabled,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn sleep_timer_status_box(model: &PlayerMenuModel, cx: &App) -> AnyElement {
+    let active = model.sleep_timer_active;
+    let text = model.sleep_timer_status.clone();
+    let text_color = if active {
+        cx.theme().primary
+    } else {
+        cx.theme().muted_foreground
+    };
+    div()
+        .id("player-sleep-timer-status")
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .flex_shrink_0()
+        .mt(rems(style::MENU_NOTE_TOP_REMS))
+        .mx(rems(style::MENU_NOTE_SIDE_REMS))
+        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
+        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
+        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+        .when(active, |this| {
+            this.bg(cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA))
+        })
+        .when(active, gpui_kit::base::StyledExt::font_semibold)
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+        .text_color(text_color)
+        .child(text)
+        .test_support()
+        .into_any_element()
+}
+
+fn bookmarks_panel(
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    placement: MenuPlacement,
+    cx: &App,
+) -> AnyElement {
+    let count = model.bookmarks.len();
+    let suffix = if count == 1 { "bookmark" } else { "bookmarks" };
+    let meta = format!("{count} {suffix}");
+    let mut children = vec![
+        panel_header(
+            HeaderSpec {
+                title: "Bookmarks",
+                icon: IconName::Bookmark,
+                meta: Some(("player-bookmarks-count", meta)),
+                close_id: "player-bookmarks-close",
+                close_label: "Close bookmarks",
+                on_command,
+            },
+            cx,
+        ),
+        bookmark_add_row(model, on_command, cx),
+    ];
+    if let Some(note) = model.bookmark_note.as_deref() {
+        children.push(bookmark_note_row(note, cx));
+    }
+    if model.bookmarks.is_empty() {
+        let empty_text = if model.bookmark_source_available {
+            "No bookmarks for this video."
+        } else {
+            "No source to bookmark."
+        };
+        let empty_children = vec![
+            menu_icon(IconName::Bookmark, cx.theme().muted_foreground),
+            div()
+                .flex_1()
+                .min_w_0()
+                .line_clamp(2)
+                .text_color(cx.theme().muted_foreground)
+                .child(empty_text)
+                .into_any_element(),
+        ];
+        children.push(static_row(
+            "player-bookmarks-empty",
+            empty_text,
+            empty_children,
+            cx,
+        ));
+    } else {
+        for bookmark in &model.bookmarks {
+            children.push(bookmark_row(bookmark, model, on_command, cx));
+        }
+    }
+    children.push(bookmarks_hint_row(model, cx));
+    panel_root(
+        "player-bookmarks-panel",
+        "Bookmarks",
+        placement,
+        children,
+        cx,
+    )
+}
+
+fn bookmark_add_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {
+    let children = vec![
+        menu_icon(IconName::BookmarkPlus, cx.theme().muted_foreground),
+        row_label_text("Add bookmark", false, cx),
+    ];
+    action_row(
+        ActionRowSpec {
+            id: "player-bookmark-add".into(),
+            aria_label: model.bookmark_add_aria_label.clone(),
+            command: PlayerCommand::AddBookmark,
+            selected: false,
+            toggle: false,
+            enabled: model.can_embed
+                && model.bookmarks_panel_available
+                && model.bookmark_source_available,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn bookmark_row(
+    bookmark: &PlayerMenuBookmark,
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let jump_children = vec![
+        div()
+            .flex_shrink_0()
+            .min_w(rems(style::MENU_CHAPTER_TIME_MIN_WIDTH_REMS))
+            .whitespace_nowrap()
+            .text_size(rems(style::MENU_VALUE_TEXT_REMS))
+            .font_semibold()
+            .text_color(cx.theme().muted_foreground)
+            .child(bookmark.time_label.clone())
+            .into_any_element(),
+        div()
+            .flex_1()
+            .min_w_0()
+            .line_clamp(1)
+            .text_color(cx.theme().foreground)
+            .child(bookmark.label.clone())
+            .into_any_element(),
+    ];
+    let jump = action_row(
+        ActionRowSpec {
+            id: format!("player-bookmark-{}", bookmark.index).into(),
+            aria_label: bookmark.aria_label.clone(),
+            command: PlayerCommand::JumpBookmark(bookmark.index),
+            selected: false,
+            toggle: false,
+            enabled: model.can_embed,
+            on_command,
+        },
+        jump_children,
+        cx,
+    );
+    let remove = icon_button(
+        IconButtonSpec {
+            id: format!("player-bookmark-remove-{}", bookmark.index).into(),
+            icon: IconName::Trash,
+            aria_label: bookmark.remove_aria_label(),
+            command: PlayerCommand::RemoveBookmark(bookmark.index),
+            enabled: model.can_embed,
+            on_command,
+        },
+        cx,
+    );
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
+        .child(div().flex_1().min_w_0().child(jump))
+        .child(remove)
+        .into_any_element()
+}
+
+fn bookmark_note_row(note: &str, cx: &App) -> AnyElement {
+    div()
+        .id("player-bookmarks-note")
+        .role(Role::Note)
+        .aria_label(note.to_string())
+        .flex_shrink_0()
+        .mt(rems(style::MENU_NOTE_TOP_REMS))
+        .mx(rems(style::MENU_NOTE_SIDE_REMS))
+        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
+        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
+        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+        .bg(cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+        .text_color(cx.theme().primary)
+        .child(note.to_string())
+        .test_support()
+        .into_any_element()
+}
+
+fn bookmarks_hint_row(model: &PlayerMenuModel, cx: &App) -> AnyElement {
+    let hint = if model.bookmark_source_available {
+        "Press Shift+B or choose Add bookmark to save the current position."
+    } else {
+        "Start playback to add bookmarks."
+    };
+    div()
+        .id("player-bookmarks-hint")
+        .role(Role::Note)
+        .aria_label(hint.to_string())
+        .flex_shrink_0()
+        .mt(rems(style::MENU_NOTE_TOP_REMS))
+        .mx(rems(style::MENU_NOTE_SIDE_REMS))
+        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
+        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+        .text_color(cx.theme().muted_foreground)
+        .line_clamp(3)
+        .child(hint)
         .test_support()
         .into_any_element()
 }

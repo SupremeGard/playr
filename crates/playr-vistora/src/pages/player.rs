@@ -464,17 +464,18 @@ mod tests {
     use crate::services::playback::player_preferences::StereoMode;
     use crate::state::player_ui_state::audio_effects::preset_slug;
     use crate::state::player_ui_state::{
-        AspectRatio, AssOverride, AudioCapabilities, AudioEffectControl, AudioEffects,
-        AudioEffectsCommand, CUSTOM_AUDIO_FILTERS_INVALID_NOTE, CUSTOM_VIDEO_FILTERS_INVALID_NOTE,
-        CaptureCapabilities, CaptureNote, ChapterUi, CropPreset, DeinterlaceMode, EQ_BAND_MAX_DB,
-        FIND_SUBTITLES_LABEL, FlipMode, INFO_EMPTY_MESSAGE, INFO_PANEL_TITLE, MediaInfo,
-        PITCH_STEP_SEMITONES, PlaybackExtras, PlayerMenu, PlayerPreferences,
-        PlayerSessionOverrides, PlayerTrack, RepeatMode, RgbaColor, Rotation as VideoRotation,
-        STEREO_AMOUNT_STEP, SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SEARCH_EMPTY_MESSAGE,
+        ActiveSleepTimer, AspectRatio, AssOverride, AudioCapabilities, AudioEffectControl,
+        AudioEffects, AudioEffectsCommand, BookmarkStore, CUSTOM_AUDIO_FILTERS_INVALID_NOTE,
+        CUSTOM_VIDEO_FILTERS_INVALID_NOTE, CaptureCapabilities, CaptureNote, ChapterUi, CropPreset,
+        DeinterlaceMode, EQ_BAND_MAX_DB, FIND_SUBTITLES_LABEL, FlipMode, INFO_EMPTY_MESSAGE,
+        INFO_PANEL_TITLE, MediaInfo, PITCH_STEP_SEMITONES, PlaybackExtras, PlayerMenu,
+        PlayerPreferences, PlayerSessionOverrides, PlayerTrack, RepeatMode, RgbaColor,
+        Rotation as VideoRotation, STEREO_AMOUNT_STEP, SUBTITLE_OFFSET_STEP_SECS,
+        SUBTITLE_SEARCH_EMPTY_MESSAGE, SleepTimerAction, SleepTimerChoice, SleepTimerUi,
         SubtitlePosition, SubtitleSearchPhase, SubtitleStyle, TrackId, TrackKind,
         TransportCapabilities, VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP,
         VIDEO_HUE_STEP, VIDEO_PAN_STEP, VIDEO_SATURATION_STEP, VideoAdjustControl,
-        VideoAdjustments, ZoomMode,
+        VideoAdjustments, ZoomMode, bookmark_source_key,
     };
     use gpui_kit::base::Root;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -790,6 +791,43 @@ mod tests {
         panic!("{id} did not become visible after scrolling {panel_id}");
     }
 
+    fn scroll_panel_into_view(window: &mut Window, cx: &mut App, panel_id: &'static str, id: &str) {
+        window.render_frame(cx);
+        let margin = px(2.0);
+        for _ in 0..32 {
+            let target = window
+                .try_find(id.to_string())
+                .unwrap_or_else(|| panic!("missing element {id}"));
+            let bounds = target.bounds();
+            let panel = window
+                .try_find(panel_id)
+                .unwrap_or_else(|| panic!("{panel_id} is missing while scrolling to {id}"))
+                .bounds();
+            if bounds.top() >= panel.top() + margin && bounds.bottom() <= panel.bottom() - margin {
+                return;
+            }
+            let delta_y = if bounds.top() < panel.top() + margin {
+                px(120.0)
+            } else {
+                px(-120.0)
+            };
+            window.scroll(panel_id, ScrollDelta::Pixels(point(px(0.0), delta_y)), cx);
+            window.render_frame(cx);
+        }
+        panic!("{id} did not fit inside {panel_id} after scrolling");
+    }
+
+    fn click_panel_item(
+        window: &mut Window,
+        cx: &mut App,
+        panel_id: &'static str,
+        id: &'static str,
+    ) {
+        scroll_panel_into_view(window, cx, panel_id, id);
+        window.click(id, cx);
+        window.render_frame(cx);
+    }
+
     fn scroll_menu_to(window: &mut Window, cx: &mut App, id: &'static str) {
         scroll_panel_to(window, cx, "player-tracks-panel", id);
     }
@@ -930,6 +968,7 @@ mod tests {
                 "player-options-panel",
                 "player-video-panel",
                 "player-audio-effects-panel",
+                "player-bookmarks-panel",
             ]
             .into_iter()
             .find(|panel| window.try_find(*panel).is_some());
@@ -4680,5 +4719,429 @@ mod tests {
             );
         })
         .expect("options capture rows flow");
+    }
+
+    fn sleep_timer_options_state() -> PlayerUiState {
+        let now = Instant::now();
+        let active =
+            ActiveSleepTimer::start(SleepTimerChoice::Minutes(30), SleepTimerAction::Quit, now)
+                .expect("sleep timer starts");
+        let mut state = PlayerUiState {
+            sleep_timer_available: true,
+            sleep_timer_action: SleepTimerAction::Quit,
+            sleep_timer: Some(SleepTimerUi::from_active(&active, now)),
+            ..PlayerUiState::new("GPUI Sleep Timer")
+        };
+        state.toggle_menu(PlayerMenu::Options);
+        state
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one UI test covers timer rows, labels, selection, status, clear, narrow fit, and hidden capabilities"
+    )]
+    fn gpui_options_panel_renders_sleep_timer_rows_status_and_clear() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            sleep_timer_options_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            for id in [
+                "player-sleep-timer-action",
+                "player-sleep-timer-30",
+                "player-sleep-timer-clear",
+                "player-sleep-timer-status",
+                "player-sleep-timer-end-of-episode-sequence",
+            ] {
+                scroll_panel_into_view(window, cx, "player-options-panel", id);
+                assert_menu_id_visible(window, id);
+            }
+            scroll_panel_into_view(
+                window,
+                cx,
+                "player-options-panel",
+                "player-sleep-timer-action",
+            );
+            assert_menu_label(
+                window,
+                "player-sleep-timer-action",
+                "Sleep timer action Quit",
+            );
+            assert_menu_label(window, "player-sleep-timer-action-value", "Quit");
+            scroll_panel_into_view(window, cx, "player-options-panel", "player-sleep-timer-30");
+            assert_menu_label(window, "player-sleep-timer-30", "Sleep timer 30 minutes");
+            assert_eq!(window.find("player-sleep-timer-30").checked(), Some(true));
+            assert_eq!(window.find("player-sleep-timer-15").checked(), Some(false));
+            assert_ne!(window.find("player-sleep-timer-30").disabled(), Some(true));
+            scroll_panel_into_view(
+                window,
+                cx,
+                "player-options-panel",
+                "player-sleep-timer-end-of-video",
+            );
+            assert_menu_label(
+                window,
+                "player-sleep-timer-end-of-video",
+                "Sleep timer End of video",
+            );
+            scroll_panel_into_view(
+                window,
+                cx,
+                "player-options-panel",
+                "player-sleep-timer-status",
+            );
+            assert_eq!(
+                window.find("player-sleep-timer-status").role(),
+                Some(Role::Status)
+            );
+            assert_menu_label(
+                window,
+                "player-sleep-timer-status",
+                "Sleep timer · 30:00 remaining · Quit",
+            );
+            assert_menu_label(window, "player-sleep-timer-clear", "Clear sleep timer");
+            assert_ne!(
+                window.find("player-sleep-timer-clear").disabled(),
+                Some(true),
+                "clear is enabled while a timer is armed"
+            );
+
+            for id in [
+                "player-sleep-timer-15",
+                "player-sleep-timer-end-of-video",
+                "player-sleep-timer-action",
+                "player-sleep-timer-clear",
+                "player-options-close",
+            ] {
+                click_panel_item(window, cx, "player-options-panel", id);
+            }
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::SetSleepTimer(SleepTimerChoice::Minutes(15)),
+                    PlayerCommand::SetSleepTimer(SleepTimerChoice::EndOfVideo),
+                    PlayerCommand::CycleSleepTimerAction,
+                    PlayerCommand::ClearSleepTimer,
+                    PlayerCommand::CloseMenu,
+                ]
+            );
+            let viewport = window.viewport_size();
+            let panel = window.find("player-options-panel").bounds();
+            assert!(
+                panel.left() >= px(0.0) && panel.right() <= viewport.width,
+                "timer rows fit the narrow panel; panel={panel:?} viewport={viewport:?}"
+            );
+        })
+        .expect("render sleep timer options test");
+
+        let mut idle = PlayerUiState {
+            sleep_timer_available: true,
+            ..PlayerUiState::new("GPUI Idle Timer")
+        };
+        idle.toggle_menu(PlayerMenu::Options);
+        let idle_harness = open_menu_window(
+            &mut cx,
+            idle,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(idle_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            scroll_panel_into_view(
+                window,
+                cx,
+                "player-options-panel",
+                "player-sleep-timer-status",
+            );
+            assert_menu_label(window, "player-sleep-timer-status", "No sleep timer set.");
+            assert_eq!(
+                window.find("player-sleep-timer-clear").disabled(),
+                Some(true)
+            );
+            assert_eq!(window.find("player-sleep-timer-15").checked(), Some(false));
+            click_panel_item(
+                window,
+                cx,
+                "player-options-panel",
+                "player-sleep-timer-clear",
+            );
+            assert!(
+                recorded_menu_commands(&idle_harness).is_empty(),
+                "disabled clear ignores clicks when no timer is armed"
+            );
+        })
+        .expect("render idle sleep timer options test");
+
+        let mut hidden = PlayerUiState {
+            sleep_timer_available: false,
+            ..PlayerUiState::new("GPUI WebView Timer")
+        };
+        hidden.toggle_menu(PlayerMenu::Options);
+        let hidden_harness = open_menu_window(
+            &mut cx,
+            hidden,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(hidden_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-options-panel");
+            for id in [
+                "player-sleep-timer-action",
+                "player-sleep-timer-15",
+                "player-sleep-timer-status",
+                "player-sleep-timer-clear",
+            ] {
+                assert_menu_id_absent(window, id);
+            }
+        })
+        .expect("render hidden sleep timer options test");
+    }
+
+    fn bookmarks_menu_state(
+        bookmarks: Vec<crate::state::player_ui_state::Bookmark>,
+    ) -> PlayerUiState {
+        let mut state = PlayerUiState {
+            position_secs: 123.0,
+            bookmarks_available: true,
+            bookmark_source_available: true,
+            bookmarks,
+            bookmark_note: Some("Bookmark saved · 2:03 · Chapter Two".to_string()),
+            ..PlayerUiState::new("GPUI Bookmarks")
+        };
+        state.toggle_menu(PlayerMenu::Bookmarks);
+        state
+    }
+
+    fn bookmark_fixture_store(
+        count: usize,
+    ) -> (
+        crate::state::player_ui_state::BookmarkSourceKey,
+        BookmarkStore,
+    ) {
+        let key = bookmark_source_key(Some("/library/Film.mkv")).expect("bookmark source key");
+        let mut store = BookmarkStore::default();
+        for index in 0..count {
+            let position = f64::from(u32::try_from(index).expect("index fits")) * 40.0;
+            let chapter = (index == 1).then_some("Chapter Two");
+            let _ = store.add(&key, position, chapter, 1);
+        }
+        (key, store)
+    }
+
+    #[test]
+    fn gpui_bookmarks_panel_renders_empty_no_source_and_add_actions() {
+        let mut cx = TestAppContext::single();
+        let mut empty = bookmarks_menu_state(Vec::new());
+        empty.bookmark_note = None;
+        let harness = open_menu_window(
+            &mut cx,
+            empty,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            for id in [
+                "player-menu-backdrop",
+                "player-bookmarks-panel",
+                "player-bookmarks-close",
+                "player-bookmarks-count",
+                "player-bookmark-add",
+                "player-bookmarks-empty",
+                "player-bookmarks-hint",
+            ] {
+                assert_menu_id_visible(window, id);
+            }
+            assert_menu_label(window, "player-bookmarks-panel", "Bookmarks");
+            assert_menu_label(window, "player-bookmarks-close", "Close bookmarks");
+            assert_menu_label(window, "player-bookmarks-count", "0 bookmarks");
+            assert_menu_label(window, "player-bookmark-add", "Add bookmark at 2:03");
+            assert_menu_label(
+                window,
+                "player-bookmarks-empty",
+                "No bookmarks for this video.",
+            );
+            assert_eq!(
+                window.find("player-bookmarks-empty").role(),
+                Some(Role::Note)
+            );
+            assert!(
+                window
+                    .find("player-bookmarks-hint")
+                    .label()
+                    .unwrap_or_default()
+                    .contains("Shift+B"),
+                "empty hint advertises the shortcut"
+            );
+            assert_ne!(
+                window.find("player-bookmark-add").disabled(),
+                Some(true),
+                "add is enabled when a source is available"
+            );
+            click_menu_item(window, cx, "player-bookmark-add");
+            click_menu_item(window, cx, "player-bookmarks-close");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::AddBookmark, PlayerCommand::CloseMenu]
+            );
+        })
+        .expect("render empty bookmarks panel test");
+
+        let mut no_source = bookmarks_menu_state(Vec::new());
+        no_source.bookmark_source_available = false;
+        no_source.bookmark_note = None;
+        let no_source_harness = open_menu_window(
+            &mut cx,
+            no_source,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(no_source_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_label(window, "player-bookmarks-empty", "No source to bookmark.");
+            assert_eq!(window.find("player-bookmark-add").disabled(), Some(true));
+            click_menu_item(window, cx, "player-bookmark-add");
+            assert!(
+                recorded_menu_commands(&no_source_harness).is_empty(),
+                "add is disabled without a playing source"
+            );
+        })
+        .expect("render no-source bookmarks panel test");
+
+        let mut webview = PlayerUiState::new("GPUI WebView Bookmarks");
+        webview.toggle_menu(PlayerMenu::Bookmarks);
+        assert_eq!(
+            webview.active_menu_model(),
+            None,
+            "bookmarks panel is omitted without capability"
+        );
+    }
+
+    #[test]
+    fn gpui_bookmarks_panel_lists_jumps_removes_and_activates_by_keyboard() {
+        let mut cx = TestAppContext::single();
+        let (key, store) = bookmark_fixture_store(8);
+        let state = bookmarks_menu_state(store.for_source(&key).to_vec());
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_label(window, "player-bookmarks-count", "8 bookmarks");
+            assert_menu_id_visible(window, "player-bookmarks-note");
+            assert_menu_label(
+                window,
+                "player-bookmarks-note",
+                "Bookmark saved · 2:03 · Chapter Two",
+            );
+            assert_menu_label(
+                window,
+                "player-bookmark-0",
+                "Jump to bookmark at 0:00 · Bookmark 1",
+            );
+            assert_menu_label(
+                window,
+                "player-bookmark-1",
+                "Jump to bookmark at 0:40 · Chapter Two",
+            );
+            assert_menu_label(
+                window,
+                "player-bookmark-remove-1",
+                "Remove bookmark at 0:40 · Chapter Two",
+            );
+
+            let mut reached_jump = false;
+            for _ in 0..64 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-bookmark-1").focused() == Some(true) {
+                    reached_jump = true;
+                    break;
+                }
+            }
+            assert!(reached_jump, "Tab reaches the bookmark jump row");
+            window.press("enter", cx);
+            window.render_frame(cx);
+
+            let mut reached_remove = false;
+            for _ in 0..64 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-bookmark-remove-1").focused() == Some(true) {
+                    reached_remove = true;
+                    break;
+                }
+            }
+            assert!(reached_remove, "Tab reaches the bookmark remove button");
+            window.press("enter", cx);
+            window.render_frame(cx);
+
+            click_menu_item(window, cx, "player-bookmark-1");
+            click_menu_item(window, cx, "player-bookmark-remove-1");
+            click_menu_item(window, cx, "player-bookmark-add");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::JumpBookmark(1),
+                    PlayerCommand::RemoveBookmark(1),
+                    PlayerCommand::JumpBookmark(1),
+                    PlayerCommand::RemoveBookmark(1),
+                    PlayerCommand::AddBookmark,
+                ]
+            );
+        })
+        .expect("render populated bookmarks panel test");
+    }
+
+    #[test]
+    fn gpui_bookmarks_panel_scrolls_within_narrow_viewport() {
+        let mut cx = TestAppContext::single();
+        let (key, store) = bookmark_fixture_store(12);
+        let state = bookmarks_menu_state(store.for_source(&key).to_vec());
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-bookmarks-panel");
+            scroll_panel_into_view(window, cx, "player-bookmarks-panel", "player-bookmark-11");
+            assert_menu_id_visible(window, "player-bookmark-11");
+            assert_menu_id_visible(window, "player-bookmark-remove-11");
+            assert_menu_label(
+                window,
+                "player-bookmark-11",
+                "Jump to bookmark at 7:20 · Bookmark 11",
+            );
+            scroll_panel_into_view(
+                window,
+                cx,
+                "player-bookmarks-panel",
+                "player-bookmarks-hint",
+            );
+            let viewport = window.viewport_size();
+            let panel = window.find("player-bookmarks-panel").bounds();
+            assert!(
+                panel.left() >= px(0.0) && panel.right() <= viewport.width - px(8.0),
+                "bookmarks panel fits narrow viewport; panel={panel:?} viewport={viewport:?}"
+            );
+            click_panel_item(window, cx, "player-bookmarks-panel", "player-bookmark-11");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::JumpBookmark(11)]
+            );
+        })
+        .expect("narrow bookmarks panel scroll test");
     }
 }

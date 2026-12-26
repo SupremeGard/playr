@@ -2,6 +2,7 @@ use super::{
     PlayerTransportKey, details_tmdb_media_type, player_transport_key_action, seeded_player_ui,
     seek_step_feedback,
 };
+use crate::player_backend::BackendCapabilities;
 use crate::services::settings_service::UserSettings;
 use crate::services::{MediaKind, MediaRef};
 
@@ -36,7 +37,12 @@ fn seeded_player_ui_copies_typed_player_preferences() {
         title: "Film".to_string(),
         ..MediaRef::default()
     };
-    let seeded = seeded_player_ui(&media, &settings, (false, false));
+    let seeded = seeded_player_ui(
+        &media,
+        &settings,
+        (false, false),
+        BackendCapabilities::native(),
+    );
     assert_eq!(seeded.ui.preferences.video.brightness, 0.5);
     assert!(seeded.ui.preferences.playback.exact_seek);
     assert!(seeded.ui.preferences.audio_effects.compressor);
@@ -72,7 +78,12 @@ fn seeded_player_ui_sets_episode_label_only_for_episode_coords() {
             episode_label: label.map(ToString::to_string),
             ..MediaRef::default()
         };
-        let seeded = seeded_player_ui(&media, &settings, (true, true));
+        let seeded = seeded_player_ui(
+            &media,
+            &settings,
+            (true, true),
+            BackendCapabilities::native(),
+        );
         assert_eq!(seeded.ui.episode_label.as_deref(), label, "{kind:?}");
     }
     for (kind, label) in [
@@ -87,9 +98,45 @@ fn seeded_player_ui_sets_episode_label_only_for_episode_coords() {
             episode_label: label.map(ToString::to_string),
             ..MediaRef::default()
         };
-        let seeded = seeded_player_ui(&media, &settings, (false, false));
+        let seeded = seeded_player_ui(
+            &media,
+            &settings,
+            (false, false),
+            BackendCapabilities::native(),
+        );
         assert_eq!(seeded.ui.episode_label, None, "{kind:?} {label:?}");
     }
+}
+
+#[test]
+fn seeded_player_ui_derives_shell_capabilities_from_backend() {
+    let settings = UserSettings::default();
+    let media = MediaRef {
+        title: "Film".to_string(),
+        play_target: Some("/library/Film.mkv".to_string()),
+        ..MediaRef::default()
+    };
+    let native = seeded_player_ui(
+        &media,
+        &settings,
+        (false, false),
+        BackendCapabilities::native(),
+    );
+    assert!(native.ui.sleep_timer_available);
+    assert!(native.ui.bookmarks_available);
+    assert!(native.ui.bookmark_source_available);
+    let webview = seeded_player_ui(
+        &media,
+        &settings,
+        (false, false),
+        BackendCapabilities::webview(),
+    );
+    assert!(!webview.ui.sleep_timer_available);
+    assert!(!webview.ui.bookmarks_available);
+    assert!(
+        webview.ui.bookmark_source_available,
+        "webview still seeds source identity even though the panel is hidden"
+    );
 }
 
 #[test]
@@ -122,12 +169,22 @@ fn transport_keys_map_without_touching_existing_shortcuts() {
         player_transport_key_action("right", true),
         Some(PlayerTransportKey::FrameForward)
     );
+    assert_eq!(
+        player_transport_key_action("b", true),
+        Some(PlayerTransportKey::AddBookmark)
+    );
+    assert_eq!(
+        player_transport_key_action("B", true),
+        Some(PlayerTransportKey::AddBookmark)
+    );
     for (key, shift) in [
         ("left", false),
         ("right", false),
         ("j", true),
         ("l", true),
         ("g", true),
+        ("b", false),
+        ("B", false),
         ("k", false),
         ("space", false),
         (",", false),

@@ -551,6 +551,8 @@ fn backend_capabilities_default_to_webview_html() {
         PlayerCapability::Screenshots,
         PlayerCapability::ScreenshotClipboard,
         PlayerCapability::StreamRecording,
+        PlayerCapability::SleepTimer,
+        PlayerCapability::Bookmarks,
     ] {
         assert!(
             !capabilities.supports(capability),
@@ -618,6 +620,8 @@ fn native_capabilities_report_the_native_feature_set() {
         PlayerCapability::Screenshots,
         PlayerCapability::ScreenshotClipboard,
         PlayerCapability::StreamRecording,
+        PlayerCapability::SleepTimer,
+        PlayerCapability::Bookmarks,
     ] {
         assert!(
             capabilities.supports(capability),
@@ -631,6 +635,46 @@ fn native_capabilities_report_the_native_feature_set() {
     assert_eq!(
         capabilities.capture(),
         crate::services::playback::capture::CaptureCapabilities::all()
+    );
+}
+
+#[test]
+fn shell_capabilities_map_each_backend_feature() {
+    assert_eq!(
+        BackendCapabilities::native().shell(),
+        ShellCapabilities {
+            sleep_timer: true,
+            bookmarks: true,
+        }
+    );
+    assert_eq!(
+        BackendCapabilities::webview().shell(),
+        ShellCapabilities::default(),
+        "WebView supports neither shell feature"
+    );
+    let only_timer = BackendCapabilities {
+        features: CapabilitySet(PlayerCapability::SleepTimer.bit()),
+        ..BackendCapabilities::webview()
+    }
+    .shell();
+    assert_eq!(
+        only_timer,
+        ShellCapabilities {
+            sleep_timer: true,
+            bookmarks: false,
+        }
+    );
+    let only_bookmarks = BackendCapabilities {
+        features: CapabilitySet(PlayerCapability::Bookmarks.bit()),
+        ..BackendCapabilities::webview()
+    }
+    .shell();
+    assert_eq!(
+        only_bookmarks,
+        ShellCapabilities {
+            sleep_timer: false,
+            bookmarks: true,
+        }
     );
 }
 

@@ -82,6 +82,8 @@ pub(crate) enum PlayerCapability {
     Shuttle,
     ExactSeek,
     FullSpeedRange,
+    SleepTimer,
+    Bookmarks,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -125,7 +127,9 @@ impl CapabilitySet {
                 | PlayerCapability::FrameStep.bit()
                 | PlayerCapability::Shuttle.bit()
                 | PlayerCapability::ExactSeek.bit()
-                | PlayerCapability::FullSpeedRange.bit(),
+                | PlayerCapability::FullSpeedRange.bit()
+                | PlayerCapability::SleepTimer.bit()
+                | PlayerCapability::Bookmarks.bit(),
         )
     }
 
@@ -138,6 +142,13 @@ impl PlayerCapability {
     const fn bit(self) -> u32 {
         1_u32 << (self as u8)
     }
+}
+
+/// Shell-level playback features derived from backend capabilities.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ShellCapabilities {
+    pub(crate) sleep_timer: bool,
+    pub(crate) bookmarks: bool,
 }
 
 /// Capabilities the player views and controllers can ask a backend for
@@ -225,6 +236,14 @@ impl BackendCapabilities {
             frame_step: self.supports(PlayerCapability::FrameStep),
             shuttle: self.supports(PlayerCapability::Shuttle),
             exact_seek: self.supports(PlayerCapability::ExactSeek),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn shell(self) -> ShellCapabilities {
+        ShellCapabilities {
+            sleep_timer: self.supports(PlayerCapability::SleepTimer),
+            bookmarks: self.supports(PlayerCapability::Bookmarks),
         }
     }
 }

@@ -1,5 +1,7 @@
 use super::super::super::catalog_service::{CatalogFilters, FilterPreset, sanitize_filter_presets};
 use super::super::super::error::{Result, ServiceError};
+use super::super::super::playback::bookmarks::BookmarkStore;
+use super::super::super::playback::sleep_timer::SleepTimerAction;
 use super::super::super::playback_decision::PlaybackMode;
 use super::super::super::player_preferences::PlayerPreferences;
 use super::sanitize::{
@@ -38,6 +40,8 @@ pub(crate) struct UserSettings {
     pub subtitle_size: u32,
     pub subtitle_delay_secs: f64,
     pub player_preferences: PlayerPreferences,
+    pub sleep_timer_action: SleepTimerAction,
+    pub bookmarks: BookmarkStore,
     pub catalog_filters: CatalogFilters,
     pub filter_presets: Vec<FilterPreset>,
     pub hash_duplicates: bool,
@@ -68,6 +72,8 @@ impl Default for UserSettings {
             subtitle_size: 100,
             subtitle_delay_secs: 0.0,
             player_preferences: PlayerPreferences::default(),
+            sleep_timer_action: SleepTimerAction::Pause,
+            bookmarks: BookmarkStore::default(),
             catalog_filters: CatalogFilters::default(),
             filter_presets: Vec::new(),
             hash_duplicates: false,
@@ -107,6 +113,8 @@ impl UserSettings {
             subtitle_size: sanitize_subtitle_size(self.subtitle_size),
             subtitle_delay_secs: sanitize_subtitle_delay_secs(self.subtitle_delay_secs),
             player_preferences: self.player_preferences.sanitized(),
+            sleep_timer_action: self.sleep_timer_action,
+            bookmarks: self.bookmarks.sanitized(),
             catalog_filters: self.catalog_filters.normalized(),
             filter_presets: sanitize_filter_presets(&self.filter_presets),
             hash_duplicates: self.hash_duplicates,

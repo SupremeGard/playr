@@ -1,3 +1,4 @@
+pub(crate) mod bookmarks;
 pub(crate) mod capture;
 mod loopback_http;
 pub(crate) mod metadata_resolution;
@@ -13,6 +14,7 @@ mod player_temp;
 pub(crate) mod range_proxy;
 pub(crate) mod ratings_service;
 pub(crate) mod remux_service;
+pub(crate) mod sleep_timer;
 pub(crate) mod stream_format_service;
 pub(crate) mod subtitle_search_service;
 pub(crate) mod subtitle_service;

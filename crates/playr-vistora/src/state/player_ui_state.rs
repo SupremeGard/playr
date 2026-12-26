@@ -15,6 +15,11 @@ mod tests;
 pub(crate) mod transport;
 mod video_adjust;
 
+#[cfg(test)]
+pub(crate) use crate::services::playback::bookmarks::BookmarkStore;
+pub(crate) use crate::services::playback::bookmarks::{
+    Bookmark, BookmarkAddOutcome, BookmarkSourceKey, bookmark_source_key,
+};
 pub(crate) use crate::services::playback::capture::CaptureCapabilities;
 #[cfg(any(test, feature = "native-player"))]
 pub(crate) use crate::services::playback::player_preferences::PlaybackExtras;
@@ -24,6 +29,11 @@ pub(crate) use crate::services::playback::player_preferences::{
 pub(crate) use crate::services::playback::player_preferences::{
     EQ_BAND_MAX_DB, EQ_BAND_MIN_DB, PITCH_SEMITONES_MAX, PITCH_SEMITONES_MIN,
     validate_audio_filter_chain,
+};
+pub(crate) use crate::services::playback::sleep_timer::{
+    ActiveSleepTimer, SLEEP_TIMER_MINUTE_CHOICES, SleepTimerAction, SleepTimerBoundaryOutcome,
+    SleepTimerBoundaryState, SleepTimerChoice, SleepTimerEffect, SleepTimerTick,
+    sleep_timer_at_boundary, sleep_timer_effect, sleep_timer_tick, sleep_timer_wake_delay,
 };
 pub(crate) use audio::{
     AUDIO_DELAY_MAX_SECS, AUDIO_DELAY_STEP_SECS, AUDIO_DEVICE_EMPTY_MESSAGE,
@@ -85,12 +95,14 @@ pub(crate) use media::{SEEK_BACK_LABEL, SEEK_FORWARD_LABEL, format_audio_track_l
 pub(crate) use menu::AudioDeviceListState;
 #[cfg(test)]
 pub(crate) use menu::format_loop_status;
+#[cfg(test)]
+pub(crate) use menu::format_sleep_timer_status;
 pub(crate) use menu::{
-    PlayerMenuAudioDevice, PlayerMenuAudioEffects, PlayerMenuAudioTrack, PlayerMenuChapter,
-    PlayerMenuEqualizerPreset, PlayerMenuKind, PlayerMenuModel, PlayerMenuSpeedPreset,
-    PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack, PlayerMenuVideo,
-    SubtitleSearchPhaseKind, parse_menu_action, subtitle_search_result_aria_label,
-    subtitle_search_result_detail,
+    PlayerMenuAudioDevice, PlayerMenuAudioEffects, PlayerMenuAudioTrack, PlayerMenuBookmark,
+    PlayerMenuChapter, PlayerMenuEqualizerPreset, PlayerMenuKind, PlayerMenuModel,
+    PlayerMenuSleepTimerChoice, PlayerMenuSpeedPreset, PlayerMenuSubtitleSearchResult,
+    PlayerMenuSubtitleTrack, PlayerMenuVideo, SubtitleSearchPhaseKind, parse_menu_action,
+    subtitle_search_result_aria_label, subtitle_search_result_detail,
 };
 #[cfg(test)]
 pub(crate) use preferences::{
@@ -110,7 +122,7 @@ pub(crate) use seek::{
     seek_preview_text, volume_after_step,
 };
 pub use state::{ChapterUi, PlayerMenu, PlayerUiState, UpNextCard};
-pub(crate) use state::{PlayerCommand, up_next_label};
+pub(crate) use state::{PlayerCommand, SleepTimerUi, up_next_label};
 pub(crate) use subtitle_search::SubtitleSearchPhase;
 pub(crate) use subtitle_search::{
     FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL, SUBTITLE_SEARCH_BACK_LABEL,

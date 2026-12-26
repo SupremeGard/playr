@@ -1,11 +1,21 @@
-use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
-use gpui_kit::{AppContext as _, TestAppContext, point, px};
+use std::time::{Duration, Instant};
 
+use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+use gpui_kit::{AppContext as _, Context, TestAppContext, point, px};
+
+use crate::app::VistoraView;
+use crate::app_helpers::UpNextPending;
 use crate::app_profiles::test_support::{ShellHarness, open_shell};
 use crate::navigation::Page;
 use crate::player_backend::BackendCapabilities;
 use crate::player_shell::HoldInput;
-use crate::state::player_ui_state::{ChapterUi, PlayerCommand, PlayerUiState, ShuttleAction};
+use crate::services::profile_service::PinThrottle;
+use crate::services::{MediaKind, MediaRef};
+use crate::state::player_ui_state::{
+    ActiveSleepTimer, ChapterUi, PlayerCommand, PlayerMenu, PlayerUiState, ShuttleAction,
+    SleepTimerAction, SleepTimerChoice, SleepTimerUi, bookmark_source_key,
+};
+use crate::state::profiles_state::PinGateState;
 
 fn seed_player(harness: &ShellHarness, cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -223,4 +233,733 @@ fn shuttle_forgets_active_speed_hold_before_changing_speed(cx: &mut TestAppConte
         });
     })
     .expect("shuttle speed hold regression test");
+}
+
+fn seed_bookmark_player(harness: &ShellHarness, cx: &mut TestAppContext, target: &str) {
+    let target = target.to_string();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            let capabilities = BackendCapabilities::native();
+            let shell = capabilities.shell();
+            view.page = Page::Player;
+            view.player_ctl.backend.test_set_capabilities(capabilities);
+            view.player_ctl.player_media = Some(MediaRef {
+                id: "bookmark-film".to_string(),
+                title: "Bookmark Film".to_string(),
+                play_target: Some(target),
+                ..MediaRef::default()
+            });
+            view.player_ctl.ui = PlayerUiState {
+                title: "Bookmark Film".to_string(),
+                can_embed: true,
+                playing: true,
+                position_secs: 12.5,
+                duration_secs: 600.0,
+                chapters: vec![ChapterUi {
+                    start_secs: 0.0,
+                    title: "Opening".to_string(),
+                }],
+                sleep_timer_available: shell.sleep_timer,
+                bookmarks_available: shell.bookmarks,
+                bookmark_source_available: true,
+                ..PlayerUiState::default()
+            };
+            view.sync_player_menu(cx);
+            cx.notify();
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn shift_b_adds_dedupes_persists_and_removes_bookmarks(cx: &mut TestAppContext) {
+    let target = "/library/Bookmark.Film.mkv";
+    let harness = open_shell(cx);
+    seed_bookmark_player(&harness, cx, target);
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+        window.press("shift-b", cx);
+        window.render_frame(cx);
+        harness.view.update(cx, |view, _| {
+            assert_eq!(view.player_ctl.ui.bookmarks.len(), 1);
+            assert_eq!(view.player_ctl.ui.bookmarks[0].label, "Opening");
+            assert_eq!(view.player_ctl.ui.bookmarks[0].position_secs, 12.5);
+            let key = bookmark_source_key(Some(target)).expect("canonical key");
+            assert_eq!(
+                view.settings_ctl.settings.bookmarks.for_source(&key).len(),
+                1,
+                "bookmark is stored in player settings for the source"
+            );
+            assert!(
+                view.player_ctl
+                    .ui
+                    .bookmark_note
+                    .as_deref()
+                    .is_some_and(|note| note.contains("Bookmark saved")),
+                "status note confirms the save"
+            );
+        });
+        window.press("shift-b", cx);
+        window.render_frame(cx);
+        harness.view.update(cx, |view, _| {
+            assert_eq!(
+                view.player_ctl.ui.bookmarks.len(),
+                1,
+                "Shift+B within the dedupe window does not duplicate"
+            );
+            assert!(
+                view.player_ctl
+                    .ui
+                    .bookmark_note
+                    .as_deref()
+                    .is_some_and(|note| note.contains("already saved"))
+            );
+        });
+        harness.view.update(cx, |view, cx| {
+            view.handle_player_command(PlayerCommand::AddBookmark, window, cx);
+            view.handle_player_command(PlayerCommand::JumpBookmark(0), window, cx);
+            assert_eq!(
+                view.player_ctl.ui.position_secs, 12.5,
+                "jumping seeks to the saved position"
+            );
+            view.handle_player_command(PlayerCommand::RemoveBookmark(0), window, cx);
+            assert_eq!(view.player_ctl.ui.bookmarks, Vec::new());
+            let key = bookmark_source_key(Some(target)).expect("canonical key");
+            assert!(
+                view.settings_ctl
+                    .settings
+                    .bookmarks
+                    .for_source(&key)
+                    .is_empty(),
+                "removing the last bookmark prunes the source"
+            );
+            assert!(
+                view.player_ctl
+                    .ui
+                    .bookmark_note
+                    .as_deref()
+                    .is_some_and(|note| note.contains("Bookmark removed"))
+            );
+        });
+    })
+    .expect("bookmark shortcut flow");
+}
+
+#[gpui_kit::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one flow exercises scheduling, cancellation, expiry, paused pause, boundaries, action persistence, and close"
+)]
+fn sleep_timer_commands_schedule_cancel_fire_and_respect_paused_state(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    seed_bookmark_player(&harness, cx, "/library/Timer.Film.mkv");
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.player_ctl.ui.sleep_timer_available = true;
+            view.settings_ctl.settings.autoplay_next_episode = false;
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.focus.focus(window, cx);
+            let idle_generation = view.player_ctl.sleep_timer_generation;
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::Minutes(7)),
+                window,
+                cx,
+            );
+            assert!(
+                view.player_ctl.sleep_timer_active.is_none(),
+                "invalid minute choices are refused by the timer state machine"
+            );
+            assert!(view.player_ctl.ui.sleep_timer.is_none());
+            assert!(view.player_ctl.sleep_timer_task.is_none());
+            assert_eq!(view.player_ctl.sleep_timer_generation, idle_generation);
+
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::Minutes(15)),
+                window,
+                cx,
+            );
+            assert!(view.player_ctl.sleep_timer_active.is_some());
+            assert!(view.player_ctl.ui.sleep_timer.is_some());
+            assert!(
+                view.player_ctl.sleep_timer_task.is_some(),
+                "a clock timer schedules one countdown task"
+            );
+            assert_ne!(view.player_ctl.sleep_timer_generation, idle_generation);
+
+            let armed_generation = view.player_ctl.sleep_timer_generation;
+            view.handle_player_command(PlayerCommand::ClearSleepTimer, window, cx);
+            assert!(view.player_ctl.sleep_timer_active.is_none());
+            assert!(view.player_ctl.ui.sleep_timer.is_none());
+            assert!(view.player_ctl.sleep_timer_task.is_none());
+            assert_ne!(view.player_ctl.sleep_timer_generation, armed_generation);
+
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::EndOfVideo),
+                window,
+                cx,
+            );
+            let event_generation = view.player_ctl.sleep_timer_generation;
+            assert!(
+                view.player_ctl.sleep_timer_active.is_some(),
+                "end-of-video timer arms without a clock deadline"
+            );
+            assert!(
+                view.player_ctl
+                    .sleep_timer_active
+                    .as_ref()
+                    .is_some_and(ActiveSleepTimer::is_event_only)
+            );
+            assert!(
+                view.player_ctl.sleep_timer_task.is_none(),
+                "event timers schedule no timer task"
+            );
+            assert_eq!(
+                view.player_ctl.sleep_timer_generation, event_generation,
+                "arming an event timer does not create a clock task generation"
+            );
+
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::Minutes(15)),
+                window,
+                cx,
+            );
+            let generation = view.player_ctl.sleep_timer_generation;
+            if let Some(active) = view.player_ctl.sleep_timer_active.as_mut() {
+                active.deadline = Some(
+                    Instant::now()
+                        .checked_sub(std::time::Duration::from_secs(1))
+                        .expect("clock supports test offset"),
+                );
+            }
+            let next = view.tick_sleep_timer(generation, cx);
+            assert!(next.is_none(), "expired timer stops ticking");
+            assert!(view.player_ctl.sleep_timer_active.is_none());
+            assert!(view.player_ctl.ui.sleep_timer.is_none());
+            assert!(
+                view.player_ctl.sleep_timer_task.is_none(),
+                "expiry clears the countdown task handle"
+            );
+            assert!(!view.player_ctl.ui.playing);
+            assert!(
+                view.player_ctl
+                    .ui
+                    .feedback
+                    .as_ref()
+                    .is_some_and(|feedback| feedback.text.contains("playback paused"))
+            );
+
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::Minutes(15)),
+                window,
+                cx,
+            );
+            assert!(view.player_ctl.sleep_timer_task.is_some());
+            let direct_expiry_generation = view.player_ctl.sleep_timer_generation;
+            view.expire_sleep_timer(cx);
+            assert!(view.player_ctl.sleep_timer_active.is_none());
+            assert!(view.player_ctl.ui.sleep_timer.is_none());
+            assert!(
+                view.player_ctl.sleep_timer_task.is_none(),
+                "direct expiry cancels the sleeping task immediately"
+            );
+            assert!(
+                view.tick_sleep_timer(direct_expiry_generation, cx)
+                    .is_none(),
+                "stale timer wakes after direct expiry do nothing"
+            );
+            assert!(view.player_ctl.sleep_timer_active.is_none());
+            assert!(!view.player_ctl.ui.playing);
+
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::EndOfVideo),
+                window,
+                cx,
+            );
+            view.player_ctl.ui.playing = false;
+            view.expire_sleep_timer(cx);
+            assert!(view.player_ctl.sleep_timer_active.is_none());
+            assert!(
+                view.player_ctl.sleep_timer_task.is_none(),
+                "event timer expiry leaves no task handle"
+            );
+            assert!(
+                !view.player_ctl.ui.playing,
+                "pause while already paused must not toggle playback"
+            );
+            assert!(
+                view.player_ctl
+                    .ui
+                    .feedback
+                    .as_ref()
+                    .is_some_and(|feedback| feedback.text.contains("already paused"))
+            );
+
+            view.player_ctl.ui.playing = true;
+            view.player_ctl.ui.has_next_episode = true;
+            view.settings_ctl.settings.autoplay_next_episode = true;
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::EndOfVideo),
+                window,
+                cx,
+            );
+            assert!(view.trigger_sleep_timer_boundary(cx));
+            assert!(view.player_ctl.sleep_timer_active.is_none());
+            assert!(!view.player_ctl.ui.playing);
+
+            view.player_ctl.ui.playing = true;
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::EndOfEpisodeSequence),
+                window,
+                cx,
+            );
+            assert!(
+                !view.trigger_sleep_timer_boundary(cx),
+                "timer stays armed while the next episode will play"
+            );
+            assert!(view.player_ctl.sleep_timer_active.is_some());
+            assert!(view.player_ctl.ui.playing);
+            view.settings_ctl.settings.autoplay_next_episode = false;
+            assert!(view.trigger_sleep_timer_boundary(cx));
+            assert!(view.player_ctl.sleep_timer_active.is_none());
+            assert!(!view.player_ctl.ui.playing);
+
+            view.handle_player_command(PlayerCommand::CycleSleepTimerAction, window, cx);
+            assert_eq!(
+                view.settings_ctl.settings.sleep_timer_action.label(),
+                "Quit"
+            );
+            assert_eq!(view.player_ctl.ui.sleep_timer_action.label(), "Quit");
+
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::Minutes(30)),
+                window,
+                cx,
+            );
+            assert!(view.player_ctl.sleep_timer_task.is_some());
+            view.teardown_player_session(cx);
+            assert!(view.player_ctl.sleep_timer_active.is_none());
+            assert!(view.player_ctl.sleep_timer_task.is_none());
+            assert!(view.player_ctl.ui.sleep_timer.is_none());
+        });
+    })
+    .expect("sleep timer command flow");
+}
+
+#[gpui_kit::test]
+fn webview_capabilities_keep_sleep_timer_and_bookmarks_inactive(cx: &mut TestAppContext) {
+    let target = "/library/Web.Film.mkv";
+    let harness = open_shell(cx);
+    seed_bookmark_player(&harness, cx, target);
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            let capabilities = BackendCapabilities::webview();
+            view.player_ctl.backend.test_set_capabilities(capabilities);
+            view.player_ctl.ui.sleep_timer_available = false;
+            view.player_ctl.ui.bookmarks_available = false;
+            view.player_ctl.ui.bookmark_source_available = false;
+            view.player_ctl.ui.bookmarks.clear();
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.focus.focus(window, cx);
+            view.handle_player_command(PlayerCommand::ToggleBookmarks, window, cx);
+            view.handle_player_command(PlayerCommand::AddBookmark, window, cx);
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::Minutes(15)),
+                window,
+                cx,
+            );
+            view.handle_player_command(PlayerCommand::CycleSleepTimerAction, window, cx);
+            assert_eq!(
+                view.player_ctl.ui.active_menu, None,
+                "WebView fallback cannot open the GPUI bookmarks panel"
+            );
+            assert!(
+                view.player_ctl.sleep_timer_active.is_none(),
+                "WebView fallback keeps timer state untouched"
+            );
+            assert!(view.player_ctl.sleep_timer_task.is_none());
+            assert_eq!(
+                view.player_ctl.ui.bookmarks,
+                Vec::new(),
+                "WebView fallback ignores bookmark commands"
+            );
+            assert!(
+                view.settings_ctl
+                    .settings
+                    .bookmarks
+                    .for_source(&bookmark_source_key(Some(target)).expect("canonical key"))
+                    .is_empty(),
+                "WebView fallback does not persist bookmarks"
+            );
+        });
+    })
+    .expect("webview capability inertness test");
+}
+
+#[gpui_kit::test]
+fn source_change_cancels_sleep_timer_unless_autoplay_continues(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    seed_bookmark_player(&harness, cx, "/library/First.Film.mkv");
+    let other_path = harness.state_root().join("second.mp4");
+    std::fs::write(&other_path, b"fixture").expect("write local fixture");
+    let other_target = other_path.display().to_string();
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.focus.focus(window, cx);
+            view.player_ctl.ui.sleep_timer_available = true;
+
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::Minutes(15)),
+                window,
+                cx,
+            );
+            assert!(view.player_ctl.sleep_timer_active.is_some());
+            let other = MediaRef {
+                id: "second-film".to_string(),
+                title: "Second Film".to_string(),
+                play_target: Some(other_target.clone()),
+                ..MediaRef::default()
+            };
+            view.play_media(&other, window, cx);
+            assert!(
+                view.player_ctl.sleep_timer_active.is_none(),
+                "a user-started source change cancels the pending sleep timer"
+            );
+            assert!(view.player_ctl.sleep_timer_task.is_none());
+
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::EndOfEpisodeSequence),
+                window,
+                cx,
+            );
+            view.player_ctl.sleep_timer_continue_for_autoplay = true;
+            view.play_media(&other, window, cx);
+            assert!(
+                view.player_ctl.sleep_timer_active.is_some(),
+                "an automatic next-episode transition keeps an end-of-sequence timer"
+            );
+        });
+    })
+    .expect("source change sleep timer flow");
+}
+
+fn arm_end_of_sequence_continuation(view: &mut VistoraView, cx: &mut Context<VistoraView>) {
+    view.player_ctl.clear_sleep_timer();
+    view.player_ctl.ui.sleep_timer_available = true;
+    view.player_ctl.ui.playing = true;
+    view.player_ctl.ui.has_next_episode = true;
+    view.settings_ctl.settings.autoplay_next_episode = true;
+    view.player_ctl.up_next_pending = None;
+    view.player_ctl.ui.up_next = None;
+    let now = Instant::now();
+    let active = ActiveSleepTimer::start(
+        SleepTimerChoice::EndOfEpisodeSequence,
+        SleepTimerAction::Pause,
+        now,
+    )
+    .expect("valid timer");
+    view.player_ctl.sleep_timer_active = Some(active.clone());
+    view.player_ctl.ui.sleep_timer = Some(SleepTimerUi::from_active(&active, now));
+    view.player_ctl.sleep_timer_continue_for_autoplay = true;
+    cx.notify();
+}
+
+fn assert_early_return_kept_continuation(
+    view: &mut VistoraView,
+    cx: &mut Context<VistoraView>,
+    context: &str,
+) {
+    assert!(
+        view.player_ctl.sleep_timer_continue_for_autoplay,
+        "{context}: continuation flag stays set on an early return"
+    );
+    assert!(
+        view.player_ctl.sleep_timer_active.is_some(),
+        "{context}: timer stays armed on an early return"
+    );
+    assert!(
+        view.trigger_sleep_timer_at_stop(cx),
+        "{context}: end-of-sequence timer fires at the stop boundary"
+    );
+    assert!(
+        view.player_ctl.sleep_timer_active.is_none(),
+        "{context}: stop boundary disarms the timer"
+    );
+    assert!(
+        !view.player_ctl.ui.playing,
+        "{context}: pause action applies at the stop boundary"
+    );
+}
+
+#[gpui_kit::test]
+fn mini_player_boundary_ignores_autoplay_continuation(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    seed_bookmark_player(&harness, cx, "/library/Mini.Film.mkv");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.focus.focus(window, cx);
+            view.player_ctl.ui.sleep_timer_available = true;
+            view.player_ctl.ui.playing = true;
+            view.player_ctl.ui.has_next_episode = true;
+            view.settings_ctl.settings.autoplay_next_episode = true;
+            view.page = Page::Player;
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::EndOfEpisodeSequence),
+                window,
+                cx,
+            );
+            assert!(
+                !view.trigger_sleep_timer_boundary(cx),
+                "Player page autoplay keeps the sequence timer armed"
+            );
+            assert!(view.player_ctl.sleep_timer_active.is_some());
+            view.page = Page::Home;
+            assert!(
+                view.trigger_sleep_timer_boundary(cx),
+                "mini-player completion refuses autoplay, so the boundary fires"
+            );
+            assert!(view.player_ctl.sleep_timer_active.is_none());
+            assert!(!view.player_ctl.ui.playing);
+        });
+    })
+    .expect("mini-player sleep timer boundary test");
+}
+
+#[gpui_kit::test]
+fn sleep_timer_countdown_ticks_only_while_options_panel_is_visible(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    seed_bookmark_player(&harness, cx, "/library/Countdown.Film.mkv");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.focus.focus(window, cx);
+            view.player_ctl.ui.sleep_timer_available = true;
+            view.handle_player_command(PlayerCommand::ToggleOptions, window, cx);
+            assert!(view.player_ctl.ui.is_menu_open(PlayerMenu::Options));
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::Minutes(15)),
+                window,
+                cx,
+            );
+            let visible_generation = view.player_ctl.sleep_timer_generation;
+            if let Some(active) = view.player_ctl.sleep_timer_active.as_mut() {
+                active.deadline = Some(Instant::now() + Duration::from_secs(5));
+            }
+            let next = view
+                .tick_sleep_timer(visible_generation, cx)
+                .expect("visible countdown keeps ticking");
+            assert!(
+                next <= Duration::from_secs(1),
+                "visible countdown wakes at 1 Hz, got {next:?}"
+            );
+            assert_eq!(
+                view.player_ctl
+                    .ui
+                    .sleep_timer
+                    .as_ref()
+                    .and_then(|timer| timer.remaining_secs),
+                Some(5)
+            );
+
+            view.handle_player_command(PlayerCommand::CloseMenu, window, cx);
+            assert!(!view.player_ctl.ui.is_menu_open(PlayerMenu::Options));
+            let hidden_generation = view.player_ctl.sleep_timer_generation;
+            assert_ne!(
+                hidden_generation, visible_generation,
+                "closing Options reschedules the countdown task"
+            );
+            assert!(view.player_ctl.sleep_timer_task.is_some());
+            if let Some(active) = view.player_ctl.sleep_timer_active.as_mut() {
+                active.deadline = Some(Instant::now() + Duration::from_secs(7));
+            }
+            let next = view
+                .tick_sleep_timer(hidden_generation, cx)
+                .expect("hidden countdown still has a deadline wake");
+            assert!(
+                next >= Duration::from_secs(6),
+                "hidden countdown wakes only at its deadline, got {next:?}"
+            );
+            assert_eq!(
+                view.player_ctl
+                    .ui
+                    .sleep_timer
+                    .as_ref()
+                    .and_then(|timer| timer.remaining_secs),
+                Some(5),
+                "hidden wake does not churn the countdown UI"
+            );
+
+            view.handle_player_command(PlayerCommand::ToggleOptions, window, cx);
+            let reopened_generation = view.player_ctl.sleep_timer_generation;
+            assert_ne!(
+                reopened_generation, hidden_generation,
+                "reopening Options reschedules the countdown task"
+            );
+            assert!(
+                view.player_ctl
+                    .ui
+                    .sleep_timer
+                    .as_ref()
+                    .and_then(|timer| timer.remaining_secs)
+                    .is_some_and(|secs| secs >= 6),
+                "reopening Options refreshes the visible countdown immediately"
+            );
+            let next = view
+                .tick_sleep_timer(reopened_generation, cx)
+                .expect("reopened countdown ticks");
+            assert!(
+                next <= Duration::from_secs(1),
+                "reopened countdown resumes 1 Hz ticks, got {next:?}"
+            );
+
+            view.handle_player_command(PlayerCommand::ClearSleepTimer, window, cx);
+            assert!(view.player_ctl.sleep_timer_active.is_none());
+            assert!(view.player_ctl.sleep_timer_task.is_none());
+        });
+    })
+    .expect("sleep timer countdown visibility test");
+}
+
+#[gpui_kit::test]
+fn up_next_countdown_autoplay_preserves_end_of_sequence_sleep_timer(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    seed_bookmark_player(&harness, cx, "/library/First.Countdown.Film.mkv");
+    let next_path = harness.state_root().join("next-countdown.mp4");
+    std::fs::write(&next_path, b"fixture").expect("write local fixture");
+    let next_target = next_path.display().to_string();
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.focus.focus(window, cx);
+            view.player_ctl.ui.sleep_timer_available = true;
+            view.player_ctl.ui.playing = true;
+            view.player_ctl.ui.has_next_episode = true;
+            view.settings_ctl.settings.autoplay_next_episode = true;
+            view.page = Page::Player;
+            view.handle_player_command(
+                PlayerCommand::SetSleepTimer(SleepTimerChoice::EndOfEpisodeSequence),
+                window,
+                cx,
+            );
+            assert!(view.player_ctl.sleep_timer_active.is_some());
+            let next_media = MediaRef {
+                id: "next-countdown-film".to_string(),
+                title: "Next Countdown Film".to_string(),
+                play_target: Some(next_target.clone()),
+                ..MediaRef::default()
+            };
+            let generation = view.player_ctl.serve_generation;
+            view.player_ctl.player_completed = true;
+            view.player_ctl.up_next_pending = Some(UpNextPending::new(
+                next_media,
+                generation,
+                Instant::now(),
+                0,
+            ));
+            view.tick_up_next(window, cx);
+            assert!(
+                view.player_ctl.up_next_pending.is_none(),
+                "due Up-Next countdown fires"
+            );
+            assert!(
+                view.player_ctl.sleep_timer_active.is_some(),
+                "tick_up_next preserves the sleep timer through the automatic source switch"
+            );
+            assert!(
+                !view.player_ctl.sleep_timer_continue_for_autoplay,
+                "play_media consumes the continuation flag on the actual source switch"
+            );
+        });
+    })
+    .expect("up-next countdown autoplay sleep timer test");
+}
+
+#[gpui_kit::test]
+fn play_media_early_returns_keep_continuation_until_stop(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let existing_path = harness.state_root().join("existing.mp4");
+    std::fs::write(&existing_path, b"fixture").expect("write local fixture");
+    let existing_target = existing_path.display().to_string();
+    let missing_target = harness
+        .state_root()
+        .join("missing-pr13.mp4")
+        .display()
+        .to_string();
+    seed_bookmark_player(&harness, cx, &existing_target);
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.focus.focus(window, cx);
+            view.profiles_ctl.visibility =
+                crate::services::visibility_service::VisibilityPolicy::new(
+                    crate::services::visibility_service::Visibility::Enforce,
+                );
+
+            arm_end_of_sequence_continuation(view, cx);
+            let same = view
+                .player_ctl
+                .player_media
+                .clone()
+                .expect("seeded current media");
+            view.play_media(&same, window, cx);
+            assert_early_return_kept_continuation(view, cx, "same request");
+
+            arm_end_of_sequence_continuation(view, cx);
+            view.profiles_ctl.pin_gate = Some(PinGateState {
+                slug: "bookmark-film".to_string(),
+                label: "Bookmark Film".to_string(),
+                corrupt: false,
+                throttle: PinThrottle::new(),
+                message: None,
+                verifying: false,
+            });
+            let other = MediaRef {
+                id: "other-film".to_string(),
+                title: "Other Film".to_string(),
+                play_target: Some(existing_target.clone()),
+                ..MediaRef::default()
+            };
+            view.play_media(&other, window, cx);
+            assert_early_return_kept_continuation(view, cx, "pin locked");
+            view.profiles_ctl.pin_gate = None;
+
+            arm_end_of_sequence_continuation(view, cx);
+            let no_target = MediaRef {
+                id: "no-target".to_string(),
+                title: "No Target".to_string(),
+                kind: MediaKind::LocalVideo,
+                play_target: None,
+                ..MediaRef::default()
+            };
+            view.play_media(&no_target, window, cx);
+            assert_early_return_kept_continuation(view, cx, "no target/unplayable");
+
+            arm_end_of_sequence_continuation(view, cx);
+            let blocked = MediaRef {
+                id: "blocked-film".to_string(),
+                title: "Blocked Film".to_string(),
+                play_target: Some(existing_target.clone()),
+                source_label: "pornhub".to_string(),
+                ..MediaRef::default()
+            };
+            view.play_media(&blocked, window, cx);
+            assert_early_return_kept_continuation(view, cx, "blocked by filter");
+
+            arm_end_of_sequence_continuation(view, cx);
+            let missing = MediaRef {
+                id: "missing-film".to_string(),
+                title: "Missing Film".to_string(),
+                kind: MediaKind::LocalVideo,
+                play_target: Some(missing_target.clone()),
+                ..MediaRef::default()
+            };
+            view.play_media(&missing, window, cx);
+            assert_early_return_kept_continuation(view, cx, "missing local file");
+        });
+    })
+    .expect("play_media early-return sleep timer test");
 }

@@ -338,6 +338,7 @@ impl VistoraView {
         }
         self.player_ctl.served_live_stats = None;
         self.player_ctl.terminate_embedded_session();
+        self.player_ctl.clear_sleep_timer();
         self.player_ctl.cleanup_tracked_remux();
         self.cleanup_tracked_player_assets(cx);
         self.library_ctl.set_duplicate_hash_playback_blocked(false);
@@ -430,6 +431,7 @@ impl VistoraView {
             media,
             &self.settings_ctl.settings,
             self.episode_nav_flags_for(media),
+            capabilities,
         );
         let seeded_speed = capabilities.speed_range().clamp(seeded.speed);
         self.player_ctl.ui = PlayerUiState {
@@ -451,6 +453,8 @@ impl VistoraView {
             capture_capabilities: capabilities.capture(),
             ..seeded.ui
         };
+        self.sync_sleep_timer_view();
+        self.refresh_sleep_timer_task(cx);
         (seeded.audio_track.is_some(), seeded_speed)
     }
 
