@@ -557,3 +557,29 @@ the end-of-series validation pass.
   desktop clipboard image content remains a platform limitation to revisit;
   save remains functional. Wayland GPU fixture with mov_text also required
   recording failure detection/cleanup, now covered.
+
+- PR-12 `51f6438` transport/speed/repeat/go-to-time/seek/status: 1,865 tests
+  and the full `vistora_redesign_ui` integration suite (~292s) passed; live
+  chaptered fixture verified the go-to-time dialog (length hint, `0:05`
+  submit, status `Jumped to 0:05`), L/K shuttle and speed label/reset,
+  frame-step command dispatch, Repeat file looping from `0:10` back through
+  `0:00`, `NextChapter` jumping to `Chapter Two` with chapter status, wheel
+  events reaching player volume/seek, the Options speed-preset list/key hints,
+  and WebView fallback playback (`pr12-goto-dialog-small.png`,
+  `pr12-goto-done-small.png`, `pr12-speed2-small.png`,
+  `pr12-repeat2-small.png`, `pr12-chapter-small.png`,
+  `pr12-web-player-small.png`). WebView live options-panel screenshot was not
+  captured because GPUI menu belongs to native; range clamping is covered by
+  WebView script/unit tests.
+- PR-13 `94dd104` sleep timer/bookmarks: 1,900 tests; live native isolated
+  run showed Shift+B bookmark save toast/status, persisted
+  `bookmarks` entry in `vistora-settings.json`, Bookmarks panel list/count,
+  jump-to-bookmark seek (`0:01`) and toast, remove clearing the store, and
+  reopening state showing the persisted bookmark; Options sleep-timer rows
+  showed Pause/Quit actions, End of video fired with `already paused` status
+  and cleared, and Quit action closed the app cleanly at EOF (0 processes,
+  0 sink inputs) (`pr13-bookmark-add-small.png`,
+  `pr13-bookmarks-panel-small.png`, `pr13-bookmark-jump-small.png`,
+  `pr13-sleep-set-small.png`, `pr13-sleep-fired-small.png`,
+  `pr13-reopen2-small.png`). Real minute-countdown wakeup and an actual
+  episode-sequence boundary remain covered by fake-clock/unit tests.
