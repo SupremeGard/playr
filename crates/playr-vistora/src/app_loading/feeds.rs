@@ -221,15 +221,16 @@ impl VistoraView {
         };
         let visibility = self.profiles_ctl.visibility;
         let task = cx.spawn(async move |this, cx| {
-            let items = cx
+            let (items, viewing_resume) = cx
                 .background_spawn(async move {
                     let mut items = history_service::list_recent(&ctx);
                     visibility_service::retain_visible_history_items(&mut items, visibility);
-                    items
+                    (items, history_service::load_viewing_resume(&ctx))
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.history_ctl.apply_loaded_history(items);
+                view.history_ctl.apply_loaded_viewing_resume(viewing_resume);
                 let selected_title = view.details_ctl.selected.as_ref().map(|s| s.title.clone());
                 let resume_positions = match selected_title {
                     Some(title) => history_service::resume_positions_from_items(

@@ -94,6 +94,33 @@ impl VistoraView {
         });
     }
 
+    pub(crate) fn record_viewing_resume(
+        &mut self,
+        update: history_service::ViewingResumeUpdate,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profiles_ctl.writes_blocked() {
+            return;
+        }
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
+        self.history_ctl.record_viewing_resume(update.clone());
+        let Some(key) = self.persistence.schedule(
+            &ctx,
+            PersistPayload::ViewingResume(vec![update]),
+            PersistErrorReport::Silent,
+        ) else {
+            return;
+        };
+        self.spawn_persistence_worker(cx, key, |view, cx, last_report| {
+            if let Some((report, message)) = last_report {
+                tracing::debug!(?report, %message, "viewing resume persistence failed");
+                view.report_persistence_error(report, &message, cx);
+            }
+        });
+    }
+
     fn report_persistence_error(
         &mut self,
         report: PersistErrorReport,

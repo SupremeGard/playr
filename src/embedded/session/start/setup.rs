@@ -23,6 +23,9 @@ use super::helpers::{await_metadata, cleanup_failed_setup, metadata_timeout};
 use super::probe::{add_options, describe_probe, probe_torrent};
 use super::selection::{SelectedMedia, select_media};
 use super::subtitle::fetch_chosen_subtitle;
+use crate::embedded::{
+    TorrentDiscoveryConfig, persist_bound_listen_port, prepare_session_options, probe_magnet,
+};
 
 pub(super) struct SetupInput<'a> {
     pub(super) magnet: String,
@@ -37,7 +40,8 @@ pub(super) struct SetupInput<'a> {
     pub(super) include_subtitles: bool,
     pub(super) allow_picker: bool,
     pub(super) initial_peers: Option<&'a [SocketAddr]>,
-    pub(super) disable_dht: bool,
+    pub(super) discovery: TorrentDiscoveryConfig,
+    pub(super) probe_magnet: String,
     pub(super) download_limit_bps: Option<u32>,
     pub(super) upload_limit_bps: Option<u32>,
 }
@@ -52,8 +56,10 @@ impl<'a> SetupInput<'a> {
     ) -> Self {
         let magnet = magnet.to_string();
         let torrent_name = parse_magnet(&magnet).ok().and_then(|parsed| parsed.name);
+        let probe_magnet = probe_magnet(opts.discovery.mode(), &magnet);
         Self {
             magnet,
+            probe_magnet,
             setup_dir,
             torrent_name,
             metadata_deadline: Instant::now() + metadata_timeout(),
@@ -65,7 +71,7 @@ impl<'a> SetupInput<'a> {
             include_subtitles,
             allow_picker,
             initial_peers: opts.initial_peers,
-            disable_dht: opts.disable_dht,
+            discovery: opts.discovery.clone(),
             download_limit_bps: opts.download_limit_bps,
             upload_limit_bps: opts.upload_limit_bps,
         }
@@ -75,8 +81,10 @@ impl<'a> SetupInput<'a> {
     pub(super) fn new_download(opts: &DownloadSetupOptions<'a>) -> Self {
         let magnet = opts.magnet.to_string();
         let torrent_name = parse_magnet(&magnet).ok().and_then(|parsed| parsed.name);
+        let probe_magnet = probe_magnet(opts.discovery.mode(), &magnet);
         Self {
             magnet,
+            probe_magnet,
             setup_dir: opts.output_dir.to_path_buf(),
             torrent_name,
             metadata_deadline: Instant::now() + metadata_timeout(),
@@ -88,7 +96,7 @@ impl<'a> SetupInput<'a> {
             include_subtitles: false,
             allow_picker: false,
             initial_peers: opts.initial_peers,
-            disable_dht: opts.disable_dht,
+            discovery: opts.discovery.clone(),
             download_limit_bps: opts.download_limit_bps,
             upload_limit_bps: opts.upload_limit_bps,
         }
@@ -157,7 +165,7 @@ pub(super) fn create_runtime_and_dir(
 }
 
 pub(super) async fn setup_session(input: SetupInput<'_>) -> Result<SetupArtifacts> {
-    let session = create_engine_session(&input.setup_dir, input.disable_dht).await?;
+    let session = create_engine_session(&input.setup_dir, &input.discovery, &input.magnet).await?;
     let probe = probe_torrent(&session, &input).await?;
     let description = describe_probe(&input, &probe)?;
     let media = select_media(&input, description)?;
@@ -200,21 +208,22 @@ pub(super) fn ensure_disk_space(setup_dir: &Path, media: &SelectedMedia) -> Resu
 
 pub(super) async fn create_engine_session(
     setup_dir: &Path,
-    disable_dht: bool,
+    discovery: &TorrentDiscoveryConfig,
+    magnet: &str,
 ) -> Result<Arc<librqbit::Session>> {
-    librqbit::Session::new_with_opts(
-        setup_dir.to_path_buf(),
-        librqbit::SessionOptions {
-            persistence: None,
-            disable_dht_persistence: true,
-            disable_dht,
-            ..Default::default()
-        },
-    )
-    .await
-    .map_err(|e| Error::TorrentFailed {
-        detail: format!("torrent session failed: {e:#}"),
-    })
+    let (options, port_path) = prepare_session_options(discovery, magnet);
+    let session = librqbit::Session::new_with_opts(setup_dir.to_path_buf(), options)
+        .await
+        .map_err(|e| Error::TorrentFailed {
+            detail: format!("torrent session failed: {e:#}"),
+        })?;
+    persist_bound_listen_port(port_path.as_deref(), &session);
+    tracing::info!(
+        mode = discovery.mode().as_str(),
+        listen = ?session.listen_addr(),
+        "embedded torrent discovery configuration"
+    );
+    Ok(session)
 }
 
 fn selected_file_ids(media: &SelectedMedia) -> Vec<usize> {

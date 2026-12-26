@@ -51,21 +51,16 @@ fn collect_files(dir: &Path) -> Vec<PathBuf> {
 #[cfg(feature = "embedded-torrent")]
 mod torrent_tests {
     use super::*;
+    use std::collections::HashSet;
+    use std::io::{Read as _, Write as _};
     use std::net::{SocketAddr, TcpListener};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    use super::super::torrent::TestInitialPeers;
+    use crate::embedded::{DiscoveryMode, TorrentDiscoveryConfig};
     use crate::error::Error;
 
     const PIECE_LENGTH: u32 = 16 * 1024;
-
-    fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .expect("bind probe port")
-            .local_addr()
-            .expect("probe addr")
-            .port()
-    }
 
     struct Seeder {
         runtime: tokio::runtime::Runtime,
@@ -77,6 +72,10 @@ mod torrent_tests {
 
     impl Seeder {
         fn start(root: &Path, source: &Path) -> Self {
+            Self::start_with_trackers(root, source, &[])
+        }
+
+        fn start_with_trackers(root: &Path, source: &Path, trackers: &[String]) -> Self {
             let output_folder = if source.is_dir() {
                 source.to_path_buf()
             } else {
@@ -92,34 +91,33 @@ mod torrent_tests {
                     source,
                     librqbit::CreateTorrentOptions {
                         piece_length: Some(PIECE_LENGTH),
+                        trackers: trackers.to_vec(),
                         ..Default::default()
                     },
+                    &librqbit::spawn_utils::BlockingSpawner::new(1),
                 )
                 .await
                 .expect("create torrent");
                 let torrent_bytes = created.as_bytes().expect("torrent bytes");
                 let infohash = created.info_hash().as_string();
-                let mut session = None;
-                for _ in 0..16 {
-                    let port = free_port();
-                    if let Ok(opened) = librqbit::Session::new_with_opts(
-                        root.join("seeder-session"),
-                        librqbit::SessionOptions {
-                            persistence: None,
-                            disable_dht: true,
-                            disable_dht_persistence: true,
-                            listen_port_range: Some(port..port.saturating_add(1)),
-                            enable_upnp_port_forwarding: false,
+                let session = librqbit::Session::new_with_opts(
+                    root.join("seeder-session"),
+                    librqbit::SessionOptions {
+                        dht: None,
+                        disable_trackers: trackers.is_empty(),
+                        disable_local_service_discovery: true,
+                        ipv4_only: true,
+                        listen: Some(librqbit::ListenerOptions {
+                            mode: librqbit::ListenerMode::TcpOnly,
+                            listen_addr: SocketAddr::from(([0, 0, 0, 0], 0)),
+                            ipv4_only: true,
                             ..Default::default()
-                        },
-                    )
-                    .await
-                    {
-                        session = Some(opened);
-                        break;
-                    }
-                }
-                let session = session.expect("seeder session could bind a free port");
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("seeder session");
                 let handle = session
                     .add_torrent(
                         librqbit::AddTorrent::TorrentFileBytes(torrent_bytes),
@@ -137,10 +135,8 @@ mod torrent_tests {
                     .wait_until_initialized()
                     .await
                     .expect("seeder initialized");
-                let addr = SocketAddr::from((
-                    [127, 0, 0, 1],
-                    session.tcp_listen_port().expect("seeder listen port"),
-                ));
+                let bound = session.listen_addr().expect("seeder listen addr");
+                let addr = SocketAddr::from(([127, 0, 0, 1], bound.port()));
                 let magnet = format!("magnet:?xt=urn:btih:{infohash}");
                 (session, handle, addr, magnet)
             });
@@ -166,6 +162,8 @@ mod torrent_tests {
             season: None,
             episode: None,
             file_hint: None,
+            initial_peers: None,
+            discovery: TorrentDiscoveryConfig::local(),
             vpn_iface: None,
             vpn_policy: VpnPolicy::AllowAbsent,
             download_limit_bps: None,
@@ -187,11 +185,11 @@ mod torrent_tests {
 
         let seeder = Seeder::start(root.path(), &content);
         let output_dir = root.path().join("download");
-        let _hook = TestInitialPeers::set(vec![seeder.addr], true);
         let options = TorrentDownloadOptions {
             output_dir: &output_dir,
             season: Some(1),
             episode: Some(1),
+            initial_peers: Some(std::slice::from_ref(&seeder.addr)),
             ..download_options(&output_dir)
         };
         let handle: TorrentDownloadHandle =
@@ -239,8 +237,10 @@ mod torrent_tests {
 
         let seeder = Seeder::start(root.path(), &source_file);
         let output_dir = root.path().join("download");
-        let _hook = TestInitialPeers::set(vec![seeder.addr], true);
-        let options = download_options(&output_dir);
+        let options = TorrentDownloadOptions {
+            initial_peers: Some(std::slice::from_ref(&seeder.addr)),
+            ..download_options(&output_dir)
+        };
         let handle = start_torrent_download(&seeder.magnet, &options).expect("start download");
         let (progress, _) = wait_for_progress(
             || handle.progress(),
@@ -255,6 +255,8 @@ mod torrent_tests {
         assert_eq!(progress.state, DownloadState::Completed, "{progress:?}");
         let expected = output_dir.join("Movie.mkv");
         assert_eq!(progress.file_path.as_deref(), Some(expected.as_path()));
+        assert_eq!(progress.file_index, Some(0));
+        assert_eq!(progress.file_len, Some(video.len() as u64));
         assert_eq!(std::fs::read(&expected).expect("read video"), video);
         assert_eq!(collect_files(&output_dir), vec![expected]);
         seeder.stop();
@@ -271,10 +273,10 @@ mod torrent_tests {
 
         let seeder = Seeder::start(root.path(), &source_file);
         let output_dir = root.path().join("download");
-        let _hook = TestInitialPeers::set(vec![seeder.addr], true);
         let options = TorrentDownloadOptions {
             output_dir: &output_dir,
             download_limit_bps: Some(32 * 1024),
+            initial_peers: Some(std::slice::from_ref(&seeder.addr)),
             ..download_options(&output_dir)
         };
         let handle = start_torrent_download(&seeder.magnet, &options).expect("start download");
@@ -325,10 +327,10 @@ mod torrent_tests {
 
         let seeder = Seeder::start(root.path(), &source_file);
         let output_dir = root.path().join("download");
-        let _hook = TestInitialPeers::set(vec![seeder.addr], true);
         let options = TorrentDownloadOptions {
             output_dir: &output_dir,
             download_limit_bps: Some(32 * 1024),
+            initial_peers: Some(std::slice::from_ref(&seeder.addr)),
             ..download_options(&output_dir)
         };
         let handle = start_torrent_download(&seeder.magnet, &options).expect("start download");
@@ -355,9 +357,11 @@ mod torrent_tests {
         let output_dir = root.path().join("download");
         let listener = TcpListener::bind("127.0.0.1:0").expect("blocked peer listener");
         let addr = listener.local_addr().expect("blocked peer addr");
-        let _hook = TestInitialPeers::set(vec![addr], true);
         let magnet = "magnet:?xt=urn:btih:0000000000000000000000000000000000000000";
-        let options = download_options(&output_dir);
+        let options = TorrentDownloadOptions {
+            initial_peers: Some(std::slice::from_ref(&addr)),
+            ..download_options(&output_dir)
+        };
         let handle = start_torrent_download(magnet, &options).expect("start download");
         assert_eq!(handle.progress().state, DownloadState::Resolving);
         std::thread::sleep(Duration::from_millis(100));
@@ -370,6 +374,368 @@ mod torrent_tests {
         );
         assert_eq!(handle.progress().state, DownloadState::Cancelled);
         drop(listener);
+    }
+
+    struct LocalTracker {
+        addr: SocketAddr,
+        peers: Arc<std::sync::Mutex<HashSet<SocketAddr>>>,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl LocalTracker {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("tracker bind");
+            listener.set_nonblocking(true).expect("nonblocking tracker");
+            let addr = listener.local_addr().expect("tracker addr");
+            let peers: Arc<std::sync::Mutex<HashSet<SocketAddr>>> =
+                Arc::new(std::sync::Mutex::new(HashSet::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let peers_thread = Arc::clone(&peers);
+            let stop_thread = Arc::clone(&stop);
+            let thread = std::thread::Builder::new()
+                .name("playr-test-tracker".to_string())
+                .spawn(move || {
+                    while !stop_thread.load(Ordering::Relaxed) {
+                        match listener.accept() {
+                            Ok((mut stream, _)) => {
+                                let _ = stream
+                                    .set_read_timeout(Some(Duration::from_millis(500)));
+                                let mut buf = [0u8; 8192];
+                                let Ok(read) = stream.read(&mut buf) else {
+                                    continue;
+                                };
+                                let request = String::from_utf8_lossy(&buf[..read]);
+                                let Some(target) =
+                                    request.lines().next().and_then(|line| line.split_whitespace().nth(1))
+                                else {
+                                    continue;
+                                };
+                                let Some(query) = target.split_once('?').map(|(_, query)| query)
+                                else {
+                                    continue;
+                                };
+                                for pair in query.split('&') {
+                                    let Some((key, value)) = pair.split_once('=') else {
+                                        continue;
+                                    };
+                                    if key != "port" {
+                                        continue;
+                                    }
+                                    let Ok(port) = value.parse::<u16>() else {
+                                        continue;
+                                    };
+                                    if port != 0 {
+                                        peers_thread
+                                            .lock()
+                                            .expect("tracker peers")
+                                            .insert(SocketAddr::from(([127, 0, 0, 1], port)));
+                                    }
+                                }
+                                let mut compact = Vec::new();
+                                {
+                                    let mut ordered: Vec<_> = peers_thread
+                                        .lock()
+                                        .expect("tracker peers")
+                                        .iter()
+                                        .copied()
+                                        .collect();
+                                    ordered.sort();
+                                    for peer in ordered {
+                                        if let SocketAddr::V4(v4) = peer {
+                                            compact.extend_from_slice(&v4.ip().octets());
+                                            compact.extend_from_slice(&v4.port().to_be_bytes());
+                                        }
+                                    }
+                                }
+                                let mut body = Vec::new();
+                                body.extend_from_slice(b"d8:intervali1e5:peers");
+                                body.extend_from_slice(compact.len().to_string().as_bytes());
+                                body.push(b':');
+                                body.extend_from_slice(&compact);
+                                body.push(b'e');
+                                let head = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = stream.write_all(head.as_bytes());
+                                let _ = stream.write_all(&body);
+                                let _ = stream.flush();
+                                let _ = stream.shutdown(std::net::Shutdown::Both);
+                            }
+                            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                })
+                .expect("spawn tracker");
+            Self {
+                addr,
+                peers,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        fn url(&self) -> String {
+            format!("http://{}/announce", self.addr)
+        }
+
+        fn wait_for_port(&self, port: u16, timeout: Duration) -> bool {
+            let peer = SocketAddr::from(([127, 0, 0, 1], port));
+            let deadline = Instant::now() + timeout;
+            while Instant::now() < deadline {
+                if self.peers.lock().expect("tracker peers").contains(&peer) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        }
+    }
+
+    impl Drop for LocalTracker {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    #[test]
+    fn stop_and_cancel_during_initialize_have_distinct_partial_cleanup() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let source_dir = root.path().join("seed");
+        std::fs::create_dir_all(&source_dir).expect("seed dir");
+        let source_file = source_dir.join("Movie.mkv");
+        std::fs::write(&source_file, vec![0x44_u8; 64 * 1024]).expect("write video");
+        let seeder = Seeder::start(root.path(), &source_file);
+
+        for (label, cancel) in [("stop", false), ("cancel", true)] {
+            let output_dir = root.path().join(format!("download-{label}"));
+            std::fs::create_dir_all(&output_dir).expect("output dir");
+            let expected = output_dir.join("Movie.mkv");
+            let partial = vec![0x11_u8; 512];
+            std::fs::write(&expected, &partial).expect("seed partial output");
+
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            crate::embedded::download_test_hook::set(&output_dir, move || {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+            });
+            let options = TorrentDownloadOptions {
+                output_dir: &output_dir,
+                initial_peers: Some(std::slice::from_ref(&seeder.addr)),
+                ..download_options(&output_dir)
+            };
+            let handle = start_torrent_download(&seeder.magnet, &options).expect("start download");
+            entered_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("download must reach torrent initialization hook");
+            if cancel {
+                handle.request_cancel_for_test();
+            } else {
+                handle.request_stop_for_test();
+            }
+            release_tx.send(()).expect("release initialization hook");
+            if cancel {
+                handle.cancel();
+                assert!(
+                    !expected.exists(),
+                    "explicit user cancel must delete partial output"
+                );
+            } else {
+                drop(handle);
+                let preserved = std::fs::read(&expected).expect("preserved partial output");
+                assert!(
+                    preserved.starts_with(&partial),
+                    "stop/drop must preserve partial output for resume/recheck"
+                );
+            }
+        }
+        seeder.stop();
+    }
+
+    #[test]
+    fn local_mode_downloads_via_loopback_tracker_and_seeder() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let source_dir = root.path().join("seed");
+        std::fs::create_dir_all(&source_dir).expect("seed dir");
+        let source_file = source_dir.join("Tracked.mkv");
+        let video = vec![0x56_u8; 48 * 1024];
+        std::fs::write(&source_file, &video).expect("write video");
+
+        let tracker = LocalTracker::start();
+        let seeder = Seeder::start_with_trackers(root.path(), &source_file, &[tracker.url()]);
+        assert!(
+            tracker.wait_for_port(seeder.addr.port(), Duration::from_secs(5)),
+            "seeder must announce to the loopback tracker"
+        );
+        let output_dir = root.path().join("downloaded");
+        let state_dir = root.path().join("state");
+        let magnet = format!(
+            "{}&tr={}",
+            seeder.magnet,
+            crate::search::percent_encode(&tracker.url(), false)
+        );
+        let options = TorrentDownloadOptions {
+            output_dir: &output_dir,
+            discovery: TorrentDiscoveryConfig::for_mode(
+                DiscoveryMode::Local,
+                Some(state_dir.clone()),
+            ),
+            initial_peers: None,
+            ..download_options(&output_dir)
+        };
+        let handle = start_torrent_download(&magnet, &options).expect("start tracker download");
+        let (progress, _) = wait_for_progress(
+            || handle.progress(),
+            Duration::from_secs(20),
+            |progress| {
+                matches!(
+                    progress.state,
+                    DownloadState::Completed | DownloadState::Failed | DownloadState::Cancelled
+                )
+            },
+        );
+        assert_eq!(progress.state, DownloadState::Completed, "{progress:?}");
+        let expected = output_dir.join("Tracked.mkv");
+        assert_eq!(progress.file_path.as_deref(), Some(expected.as_path()));
+        assert_eq!(progress.file_index, Some(0));
+        assert_eq!(progress.file_len, Some(video.len() as u64));
+        assert_eq!(std::fs::read(&expected).expect("read video"), video);
+        assert_eq!(collect_files(&output_dir), vec![expected]);
+        assert!(
+            !state_dir.exists()
+                || std::fs::read_dir(&state_dir)
+                    .expect("state")
+                    .next()
+                    .is_none(),
+            "local tracker mode must not write DHT or listen-port state"
+        );
+        drop(handle);
+        seeder.stop();
+        drop(tracker);
+    }
+
+    #[test]
+    fn torrent_download_drop_preserves_partial_data_and_resume_rechecks() {
+        use crate::embedded::{DiscoveryMode, TorrentDiscoveryConfig};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let source_dir = root.path().join("seed");
+        std::fs::create_dir_all(&source_dir).expect("seed dir");
+        let source_file = source_dir.join("Resumed.mkv");
+        let video = vec![0x37_u8; 192 * 1024];
+        std::fs::write(&source_file, &video).expect("write video");
+
+        let seeder = Seeder::start(root.path(), &source_file);
+        let output_dir = root.path().join("download");
+        let state_dir = root.path().join("state");
+        let discovery =
+            TorrentDiscoveryConfig::for_mode(DiscoveryMode::Local, Some(state_dir.clone()));
+        let options = TorrentDownloadOptions {
+            output_dir: &output_dir,
+            discovery,
+            download_limit_bps: Some(24 * 1024),
+            initial_peers: Some(std::slice::from_ref(&seeder.addr)),
+            ..download_options(&output_dir)
+        };
+        let handle = start_torrent_download(&seeder.magnet, &options).expect("start download");
+        wait_for_progress(
+            || handle.progress(),
+            Duration::from_secs(10),
+            |progress| progress.state == DownloadState::Downloading && progress.progress_bytes > 0,
+        );
+        let before_drop = handle.progress();
+        assert!(
+            before_drop.progress_bytes < u64::try_from(video.len()).expect("video len"),
+            "drop must happen mid-transfer: {before_drop:?}"
+        );
+        let expected = output_dir.join("Resumed.mkv");
+        assert!(
+            expected.is_file(),
+            "partial output file should exist before drop"
+        );
+        drop(handle);
+        assert!(
+            expected.is_file(),
+            "dropping a handle must preserve partial data for resume"
+        );
+        assert!(
+            !state_dir.exists()
+                || std::fs::read_dir(&state_dir)
+                    .expect("state")
+                    .next()
+                    .is_none(),
+            "local mode must not create state files"
+        );
+
+        let resume_options = TorrentDownloadOptions {
+            output_dir: &output_dir,
+            download_limit_bps: None,
+            ..options
+        };
+        let resumed =
+            start_torrent_download(&seeder.magnet, &resume_options).expect("restart download");
+        let (progress, _) = wait_for_progress(
+            || resumed.progress(),
+            Duration::from_secs(15),
+            |progress| {
+                matches!(
+                    progress.state,
+                    DownloadState::Completed | DownloadState::Failed | DownloadState::Cancelled
+                )
+            },
+        );
+        assert_eq!(progress.state, DownloadState::Completed, "{progress:?}");
+        assert_eq!(std::fs::read(&expected).expect("read video"), video);
+        assert_eq!(collect_files(&output_dir), vec![expected.clone()]);
+        resumed.cancel();
+        seeder.stop();
+    }
+
+    #[test]
+    fn verified_completion_gating_rejects_missing_truncated_and_unreported_files() {
+        use super::super::torrent::completion_error;
+        use super::super::verified_file_len;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let path = root.path().join("Movie.mkv");
+        assert_eq!(verified_file_len(&path, Some(10)), None);
+        assert!(
+            completion_error(&path, 10, None)
+                .is_some_and(|error| error.contains("could not inspect")),
+            "missing file is rejected"
+        );
+        std::fs::write(&path, vec![0x11_u8; 10]).expect("write file");
+        assert_eq!(verified_file_len(&path, Some(10)), Some(10));
+        assert_eq!(verified_file_len(&path, Some(11)), None);
+        assert_eq!(completion_error(&path, 10, Some(10)), None);
+        assert!(
+            completion_error(&path, 10, None).is_none(),
+            "filesystem length verifies when progress metadata is absent"
+        );
+        std::fs::write(&path, vec![0x11_u8; 4]).expect("truncate file");
+        assert_eq!(verified_file_len(&path, Some(10)), None);
+        assert!(
+            completion_error(&path, 10, Some(4))
+                .is_some_and(|error| error.contains("reported 4 of 10")),
+            "torrent progress below file length is rejected"
+        );
+        assert!(
+            completion_error(&path, 10, None)
+                .is_some_and(|error| error.contains("expected 10 bytes, found 4")),
+            "filesystem length mismatch is rejected"
+        );
+        let dir_path = root.path().join("dir");
+        std::fs::create_dir(&dir_path).expect("dir");
+        assert_eq!(verified_file_len(&dir_path, None), None);
+        assert!(completion_error(&dir_path, 10, None).is_some());
     }
 
     #[test]
@@ -395,6 +761,8 @@ fn torrent_download_is_disabled_without_embedded_feature() {
         season: None,
         episode: None,
         file_hint: None,
+        initial_peers: None,
+        discovery: crate::embedded::TorrentDiscoveryConfig::local(),
         vpn_iface: None,
         vpn_policy: VpnPolicy::AllowAbsent,
         download_limit_bps: None,

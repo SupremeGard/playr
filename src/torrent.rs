@@ -6,21 +6,11 @@ use crate::media::Height;
 use crate::search::{Hit, HitSource, get_text, number, percent_encode};
 use crate::util::normalize;
 
+pub(crate) mod discovery;
 mod size_filter;
+pub(crate) mod trackers;
 
 const YTS_API: &str = "https://yts.pw/api/v2/list_movies.json";
-const TRACKERS: &[&str] = &[
-    "udp://tracker.opentrackr.org:1337/announce",
-    "udp://tracker.torrent.eu.org:451/announce",
-    "udp://tracker.dler.org:6969/announce",
-    "udp://open.stealth.si:80/announce",
-    "udp://open.demonii.com:1337/announce",
-    "udp://open.dstud.io:6969/announce",
-    "udp://tracker.srv00.com:6969/announce",
-    "https://tracker.moeblog.cn:443/announce",
-    "https://tracker.zhuqiy.com:443/announce",
-    "https://tracker.pmman.tech:443/announce",
-];
 
 pub(crate) fn search_all(query: &str, limit: usize, quality: Option<Height>) -> Vec<Hit> {
     let mut hits = match search_yts(query, limit) {
@@ -44,7 +34,7 @@ pub(crate) fn magnet_from_hash(hash: &str, display_name: &str) -> String {
         hash.to_ascii_lowercase(),
         percent_encode(display_name, false)
     );
-    for tracker in TRACKERS {
+    for tracker in trackers::fallback_trackers() {
         magnet.push_str("&tr=");
         magnet.push_str(&percent_encode(tracker, false));
     }

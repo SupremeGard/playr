@@ -12,6 +12,7 @@ use super::sanitize::{
     sanitize_player_volume, sanitize_subtitle_delay_secs, sanitize_subtitle_size,
     valid_quality_cap,
 };
+use playr::backend::download::DiscoveryMode;
 use playr::backend::history;
 use playr::backend::media::Height;
 
@@ -50,6 +51,7 @@ pub(crate) struct UserSettings {
     pub artwork_cache_cap_mib: u32,
     pub shortcuts: ShortcutSettings,
     pub accessibility: AccessibilitySettings,
+    pub torrent_discovery: DiscoveryMode,
 }
 
 impl Default for UserSettings {
@@ -84,6 +86,7 @@ impl Default for UserSettings {
             artwork_cache_cap_mib: DEFAULT_ARTWORK_CACHE_CAP_MIB,
             shortcuts: ShortcutSettings::default(),
             accessibility: AccessibilitySettings::default(),
+            torrent_discovery: DiscoveryMode::Public,
         }
     }
 }
@@ -127,6 +130,7 @@ impl UserSettings {
             artwork_cache_cap_mib: sanitize_artwork_cache_cap_mib(self.artwork_cache_cap_mib),
             shortcuts: self.shortcuts.sanitized(),
             accessibility: self.accessibility.sanitized(),
+            torrent_discovery: self.torrent_discovery,
         }
     }
 

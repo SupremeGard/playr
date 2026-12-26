@@ -235,6 +235,7 @@ pub(crate) struct PageHandlers {
     pub(crate) toggle_hash_duplicates: pages::library::RescanHandler,
     pub(crate) hash_duplicate_action: pages::library::RescanHandler,
     pub(crate) toggle_hash_setting: pages::settings::SettingsHandler,
+    pub(crate) toggle_torrent_discovery: pages::settings::SettingsHandler,
     pub(crate) set_watchlist_tab: pages::watchlist::SetTabHandler,
     pub(crate) toggle_explore_filters: pages::explore::ToggleFiltersHandler,
     pub(crate) select_page: components::sidebar::SelectHandler,

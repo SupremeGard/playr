@@ -24,13 +24,13 @@ CI (`.github/workflows/supply-chain.yml`) runs `cargo deny --workspace
 schedule so new RustSec advisories surface between code pushes. The
 policy in `deny.toml`:
 
-- **Advisories**: vulnerabilities and yanked versions fail. The two
-  exceptions still matching the baseline lockfile (quick-xml 0.37.5
-  via pinned librqbit =8.1.1, RUSTSEC-2026-0194 and -0195) are listed
-  individually with a reason, an issue link, and an expiry date
-  (2027-06-16); on expiry they fail again until fixed or
-  re-justified. No blanket ignores. RUSTSEC-2026-0592 (url) is fixed
-  by updating url to 2.5.9 instead of keeping an ignore.
+- **Advisories**: vulnerabilities and yanked versions fail. librqbit
+  =9.0.1 brings quick-xml >= 0.41 via librqbit-upnp (RUSTSEC-2026-0194 and
+  -0195 fixed) and url is 2.5.9 (RUSTSEC-2026-0592 fixed). One narrow,
+  dated exception remains: RUSTSEC-2026-0293 (ringbuf 0.4.8 via
+  librqbit-utp 0.7.0, which requires ^0.4.7 so fixed >=0.5.2 cannot be
+  selected; upstream agerasev/ringbuf#60; expiry 2027-06-16). No blanket
+  ignores.
 - **Licenses**: allow-list only, everything else denied by default.
   The list is the set actually present in the baseline lockfile
   (MIT, Apache-2.0 incl. the LLVM-exception form, BSD-2/3-Clause,
@@ -42,7 +42,7 @@ policy in `deny.toml`:
   rationale in `Cargo.toml`: `cargo tree --duplicates` shows duplicates
   from transitive pins, proc-macros, dev-dependencies, and platform
   stacks, not direct dependencies. At root default the families include
-  `base64`, `bincode`, `getrandom`/`rand`, `generic-array`/`cpufeatures`,
+  `base64`, `getrandom`/`rand`, `generic-array`/`cpufeatures`,
   `hashbrown`, `syn`, `thiserror`, and `untrusted`; `--workspace
   --all-features` adds GPUI/WebView families such as `bitflags`, `serde`,
   and ICU/font crates; Windows targets add `windows-link`/`windows-sys`.
@@ -59,16 +59,16 @@ dependencies in `[workspace.dependencies]`, exact pins in `[dependencies]`,
 shared package metadata in `[workspace.package]`) and in
 `crates/playr-vistora/Cargo.toml`; in short:
 
-- `librqbit = "=8.1.1"` — the 9.x line and its newest transitive pins
-  declare rustc above the floor in force when chosen. 8.1.1 keeps TLS on
-  rustls with the `ring` provider and no OpenSSL. With the default
-  `embedded-torrent` feature, `librqbit-sha1-wrapper` still links
+- `librqbit = "=9.0.1"` — upgraded from 8.1.1 for public discovery and
+  session lifecycle APIs (persistent DHT config, TCP+uTP listener mode,
+  UPnP forwarding, custom trackers, LSD control) and the quick-xml >=
+  0.41 fix through librqbit-upnp (RUSTSEC-2026-0194 and -0195 fixed).
+  TLS stays on rustls with the `ring` provider and no OpenSSL; with the
+  default `embedded-torrent` feature, `librqbit-sha1-wrapper` still links
   `aws-lc-rs`/`aws-lc-sys` for SHA-1, so the binary contains both ring
   (the single TLS provider installed in `main`) and `aws-lc-sys`;
   `--no-default-features` omits librqbit and `aws-lc-sys` while TLS stays
-  on ring. The lock additionally pins a few transitive versions to the
-  newest releases compatible with that original floor; `url` was raised to
-  2.5.9 under the current MSRV 1.100 for RUSTSEC-2026-0592 (issue #118).
+  on ring. `url` remains 2.5.9 (RUSTSEC-2026-0592, issue #118).
 - `gpui-kit = "=0.13.0"`, `gpui-webview = "=0.13.0"`, and
   `wry = "=0.57.4"` — pre-release GPUI/WebView stack in the
   `playr-vistora` member manifest; the GPUI pair stays version-aligned

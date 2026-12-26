@@ -82,6 +82,7 @@ impl CachedMedia {
             added_at,
             progress: None,
             resume_position_secs: None,
+            torrent_file_index: None,
             available: true,
         }
     }

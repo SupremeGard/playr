@@ -23,14 +23,6 @@ fn write_executable_script(path: &Path, body: &str) {
     );
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind to probe a free port")
-        .local_addr()
-        .expect("probe listener addr")
-        .port()
-}
-
 fn marked(marker: &str, len: usize) -> String {
     let mut text = marker.to_string();
     while text.len() < len {
@@ -115,7 +107,7 @@ fn run_case(
         keep: true,
         start_secs: None,
         initial_peers: Some(&initial_peers),
-        disable_dht: true,
+        discovery: crate::embedded::TorrentDiscoveryConfig::local(),
         download_limit_bps: None,
         upload_limit_bps: None,
         vpn_iface: None,
@@ -177,20 +169,25 @@ fn start_seeder(root: &Path, content_dir: &Path) -> SeederHarness {
                 piece_length: Some(16_384),
                 ..Default::default()
             },
+            &librqbit::spawn_utils::BlockingSpawner::new(1),
         )
         .await
         .expect("create torrent");
         let torrent_bytes = created.as_bytes().expect("torrent bytes");
         let infohash = created.info_hash().as_string();
-        let port = free_port();
         let session = librqbit::Session::new_with_opts(
             root.join("seeder-session"),
             librqbit::SessionOptions {
-                persistence: None,
-                disable_dht: true,
-                disable_dht_persistence: true,
-                listen_port_range: Some(port..port.saturating_add(1)),
-                enable_upnp_port_forwarding: false,
+                dht: None,
+                disable_trackers: true,
+                disable_local_service_discovery: true,
+                ipv4_only: true,
+                listen: Some(librqbit::ListenerOptions {
+                    mode: librqbit::ListenerMode::TcpOnly,
+                    listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                    ipv4_only: true,
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         )
@@ -213,10 +210,7 @@ fn start_seeder(root: &Path, content_dir: &Path) -> SeederHarness {
             .wait_until_initialized()
             .await
             .expect("seeder initialized");
-        let addr = SocketAddr::from((
-            [127, 0, 0, 1],
-            session.tcp_listen_port().expect("seeder listen port"),
-        ));
+        let addr = session.listen_addr().expect("seeder listen addr");
         let magnet = format!("magnet:?xt=urn:btih:{infohash}");
         (session, handle, addr, magnet, infohash)
     });
@@ -367,7 +361,7 @@ fn loopback_range_server_requires_token_serves_ranges_and_close_stops_workers() 
         keep: false,
         start_secs: None,
         initial_peers: Some(&initial_peers),
-        disable_dht: true,
+        discovery: crate::embedded::TorrentDiscoveryConfig::local(),
         download_limit_bps: None,
         upload_limit_bps: None,
         vpn_iface: None,

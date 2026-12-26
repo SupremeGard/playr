@@ -36,6 +36,11 @@ fn payload_label(payload: &PersistPayload) -> String {
             .collect::<Vec<_>>()
             .join(","),
         PersistPayload::Watchlist(_) | PersistPayload::Ratings(_) => String::new(),
+        PersistPayload::ViewingResume(updates) => updates
+            .iter()
+            .map(|update| update.key.infohash().to_string())
+            .collect::<Vec<_>>()
+            .join(","),
     }
 }
 

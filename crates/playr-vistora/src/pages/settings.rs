@@ -8,7 +8,7 @@ use gpui_kit::{
 
 use crate::components::sidebar::SelectHandler;
 use crate::services::diagnostics_service::Diagnostics;
-use crate::services::settings_service::UserSettings;
+use crate::services::settings_service::{DiscoveryMode, UserSettings};
 use crate::state::player_shortcuts::ShortcutEditingState;
 mod accessibility;
 mod confirmations;
@@ -33,6 +33,7 @@ pub(crate) type SettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) settings: &'a UserSettings,
+    pub(crate) effective_torrent_discovery: DiscoveryMode,
     pub(crate) player_input: &'a Entity<InputState>,
     pub(crate) subtitle_input: &'a Entity<InputState>,
     pub(crate) library_input: &'a Entity<InputState>,
@@ -52,6 +53,7 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) on_cycle_autoplay_countdown: SettingsHandler,
     pub(crate) on_playback_settings: PlaybackSettingsHandlers,
     pub(crate) on_toggle_hash_duplicates: SettingsHandler,
+    pub(crate) on_toggle_torrent_discovery: SettingsHandler,
     pub(crate) on_cycle_subtitle_size: SettingsHandler,
     pub(crate) on_subtitle_delay_down: SettingsHandler,
     pub(crate) on_subtitle_delay_up: SettingsHandler,
@@ -90,6 +92,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
     let on_cycle_autoplay_countdown = inputs.on_cycle_autoplay_countdown.clone();
     let on_playback_settings = inputs.on_playback_settings.clone();
     let on_toggle_hash_duplicates = inputs.on_toggle_hash_duplicates.clone();
+    let on_toggle_torrent_discovery = inputs.on_toggle_torrent_discovery.clone();
     let on_cycle_subtitle_size = inputs.on_cycle_subtitle_size.clone();
     let on_subtitle_delay_down = inputs.on_subtitle_delay_down.clone();
     let on_subtitle_delay_up = inputs.on_subtitle_delay_up.clone();
@@ -163,7 +166,13 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
             cx,
         ))
         .child(general::discovery_panel(tmdb_input, tmdb_anchor, cx))
-        .child(general::network_panel(ytdlp_input, vpn_input, cx))
+        .child(general::network_panel(
+            inputs.effective_torrent_discovery,
+            ytdlp_input,
+            vpn_input,
+            on_toggle_torrent_discovery,
+            cx,
+        ))
         .child(general::save_button(on_save))
         .child(general::security_header(cx))
         .child(general::adult_blocking_row(cx));

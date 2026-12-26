@@ -44,6 +44,7 @@ fn serve_title_on_thread(
         vpn_policy: request.vpn_policy,
         allow_adult: context.allow_adult,
         subtitles: &subtitles,
+        discovery: request.discovery.clone(),
     };
     let mut progress = AttemptProgress::default();
     let preferred_attempted = request.preferred_magnet.is_some();

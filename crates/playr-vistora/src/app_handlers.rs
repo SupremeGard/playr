@@ -29,6 +29,10 @@ impl VistoraView {
         (on_select, on_notifications, handlers)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "page handler wiring passes every UI action in one place"
+    )]
     fn build_page_handlers(
         entity: &Entity<Self>,
         explore_query: &Entity<InputState>,
@@ -48,8 +52,12 @@ impl VistoraView {
         ) = Self::build_filter_handlers(entity, explore_query, preset_name_input);
         let (on_recent_search, on_clear_search_recents) =
             Self::build_search_handlers(entity, search_input);
-        let (on_save_settings, on_toggle_hash_setting, on_cycle_quality) =
-            Self::build_settings_save_handlers(entity);
+        let (
+            on_save_settings,
+            on_toggle_hash_setting,
+            on_cycle_quality,
+            on_toggle_torrent_discovery,
+        ) = Self::build_settings_save_handlers(entity);
         let (
             on_rescan_library,
             on_cancel_library_scan,
@@ -124,6 +132,7 @@ impl VistoraView {
             toggle_hash_duplicates: on_toggle_hash_duplicates,
             hash_duplicate_action: on_hash_duplicate_action,
             toggle_hash_setting: on_toggle_hash_setting,
+            toggle_torrent_discovery: on_toggle_torrent_discovery,
             set_watchlist_tab: on_set_watchlist_tab,
             toggle_explore_filters: on_toggle_explore_filters,
             select_page: on_select,

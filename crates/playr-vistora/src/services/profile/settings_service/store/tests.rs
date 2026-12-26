@@ -43,6 +43,7 @@ fn populated() -> UserSettings {
         filter_presets: Vec::new(),
         hash_duplicates: true,
         artwork_cache_cap_mib: 1024,
+        torrent_discovery: playr::backend::download::DiscoveryMode::Public,
         shortcuts: ShortcutSettings::for_preset(ShortcutPreset::Vlc),
         accessibility: AccessibilitySettings {
             text_scale_percent: 150,

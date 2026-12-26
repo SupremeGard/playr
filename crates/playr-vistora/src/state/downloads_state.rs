@@ -196,7 +196,7 @@ mod tests {
 
     #[test]
     fn status_badges_and_terminal_predicate_cover_all_variants() {
-        assert_eq!(DownloadStatus::Resolving.badge_label(), "Resolving");
+        assert_eq!(DownloadStatus::Resolving.badge_label(), "Finding peers…");
         assert_eq!(
             DownloadStatus::Downloading {
                 progress_bytes: 0,

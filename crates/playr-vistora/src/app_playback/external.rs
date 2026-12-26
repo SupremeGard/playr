@@ -6,6 +6,7 @@ use super::super::app::VistoraView;
 use super::super::components::states::LoadState;
 use super::super::services::MediaRef;
 use super::super::services::history_service;
+use super::super::services::now_unix_secs;
 use super::super::services::playback_service::{self, PlayRequest, PlaybackEvent, PlaybackOutcome};
 
 impl VistoraView {
@@ -37,6 +38,18 @@ impl VistoraView {
             facts: facts.facts,
         });
         self.record_history_play(entry, cx);
+        if let Some(key) = facts.torrent_resume {
+            self.record_viewing_resume(
+                history_service::ViewingResumeUpdate {
+                    key,
+                    position_secs: facts.position,
+                    duration_secs: facts.facts.duration_secs,
+                    completed: facts.facts.completed,
+                    updated_at: now_unix_secs().unwrap_or(0),
+                },
+                cx,
+            );
+        }
     }
 
     pub(crate) fn play_external(&mut self, media: &MediaRef, cx: &mut Context<Self>) {

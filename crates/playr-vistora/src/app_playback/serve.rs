@@ -10,6 +10,7 @@ use super::super::services::playback_decision::{PlaybackMode, SourceAssessment, 
 use super::super::services::playback_service;
 use super::super::services::range_proxy;
 use super::super::services::remux_service;
+use super::super::services::settings_service;
 use super::super::services::stream_format_service::{self, EmbedPlan};
 use super::super::state::player_ui_state::PlayerUiState;
 use super::embedded_remote::PendingServedSession;
@@ -71,6 +72,10 @@ impl VistoraView {
         request
             .subtitle_lang
             .clone_from(&self.settings_ctl.settings.subtitle_lang);
+        request.discovery = settings_service::effective_torrent_discovery_config(
+            self.profile_ctx(),
+            self.settings_ctl.settings.torrent_discovery,
+        );
         self.begin_serve(media, cx, status, move |cancel, tx| {
             let callback_cancel = cancel.clone();
             playback_service::serve_title(request, cancel, move |outcome| {

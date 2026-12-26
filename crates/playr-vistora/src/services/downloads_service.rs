@@ -10,7 +10,7 @@ use super::{
     MediaKind, MediaRef, ProfileContext, display_title, episode_label, guarded_profile_path,
     load_json_from, metadata_resolution, playback_service, save_json_array_to,
 };
-use playr::backend::download::VpnPolicy;
+use playr::backend::download::{TorrentDiscoveryConfig, VpnPolicy, verified_file_len};
 
 pub(crate) use playr::backend::download::{DownloadProgress, DownloadState as EngineDownloadState};
 pub(crate) use playr::backend::download::{
@@ -109,7 +109,7 @@ impl DownloadStatus {
     #[must_use]
     pub(crate) const fn badge_label(&self) -> &'static str {
         match self {
-            Self::Resolving => "Resolving",
+            Self::Resolving => "Finding peers…",
             Self::Downloading { .. } => "Downloading",
             Self::Paused { .. } => "Paused",
             Self::Completed { .. } => "Completed",
@@ -118,8 +118,17 @@ impl DownloadStatus {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn from_progress(progress: &DownloadProgress) -> Option<Self> {
+        Self::from_progress_with_expected(progress, None)
+    }
+
+    #[must_use]
+    pub(crate) fn from_progress_with_expected(
+        progress: &DownloadProgress,
+        expected_len: Option<u64>,
+    ) -> Option<Self> {
         match progress.state {
             EngineDownloadState::Resolving => Some(Self::Resolving),
             EngineDownloadState::Downloading => Some(Self::Downloading {
@@ -136,7 +145,7 @@ impl DownloadStatus {
                 || Self::Failed {
                     message: "Download completed without an output file".to_string(),
                 },
-                |path| Self::Completed { path: path.clone() },
+                |path| verified_completion_status(path, progress.file_len.or(expected_len)),
             )),
             EngineDownloadState::Failed => Some(Self::Failed {
                 message: progress
@@ -148,6 +157,77 @@ impl DownloadStatus {
             EngineDownloadState::Cancelled => None,
         }
     }
+}
+
+#[must_use]
+pub(crate) fn verified_completion_status(path: &Path, expected_len: Option<u64>) -> DownloadStatus {
+    if verified_file_len(path, expected_len).is_some() {
+        return DownloadStatus::Completed {
+            path: path.to_path_buf(),
+        };
+    }
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => DownloadStatus::Failed {
+            message: expected_len.map_or_else(
+                || "File could not be verified; Retry to recheck".to_string(),
+                |expected| {
+                    format!(
+                        "File incomplete ({} of {} bytes); Retry to recheck",
+                        metadata.len(),
+                        expected
+                    )
+                },
+            ),
+        },
+        Ok(_) => DownloadStatus::Failed {
+            message: "Completed path is not a file; Retry to recheck".to_string(),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => DownloadStatus::Failed {
+            message: "File missing".to_string(),
+        },
+        Err(_) => DownloadStatus::Failed {
+            message: "File could not be read; Retry to recheck".to_string(),
+        },
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct TorrentSessionMeta {
+    pub(crate) infohash: Option<String>,
+    pub(crate) file_index: Option<u32>,
+    pub(crate) file_len: Option<u64>,
+    pub(crate) resume_on_load: bool,
+}
+
+impl TorrentSessionMeta {
+    #[must_use]
+    pub(crate) fn infohash_from_magnet(magnet: &str) -> Option<String> {
+        playr::backend::embedded::parse_magnet(magnet)
+            .ok()
+            .and_then(|parsed| normalize_infohash(&parsed.infohash))
+    }
+
+    pub(crate) const fn apply_progress(&mut self, progress: &DownloadProgress) {
+        if let Some(index) = progress.file_index {
+            self.file_index = Some(index);
+        }
+        if let Some(len) = progress.file_len {
+            self.file_len = Some(len);
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn resume_identity(&self) -> Option<(&str, u32)> {
+        let infohash = self.infohash.as_deref()?;
+        let file_index = self.file_index?;
+        Some((infohash, file_index))
+    }
+}
+
+fn normalize_infohash(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (trimmed.len() == 40 && trimmed.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| trimmed.to_ascii_lowercase())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +242,7 @@ pub(crate) struct DownloadEntry {
     pub(crate) poster_path: Option<PathBuf>,
     pub(crate) folder: PathBuf,
     pub(crate) status: DownloadStatus,
+    pub(crate) session: TorrentSessionMeta,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +286,7 @@ pub(crate) struct TorrentStartRequest<'a> {
     pub(crate) episode: Option<u32>,
     pub(crate) file_hint: Option<&'a str>,
     pub(crate) vpn_iface: Option<&'a str>,
+    pub(crate) discovery: TorrentDiscoveryConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -279,11 +361,6 @@ pub(crate) fn existing_download_root() -> Option<PathBuf> {
     std::fs::metadata(&root)
         .is_ok_and(|metadata| metadata.is_dir())
         .then_some(root)
-}
-
-#[must_use]
-pub(crate) fn file_exists(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 #[must_use]
@@ -444,6 +521,8 @@ pub(crate) fn start_torrent(
         season: request.season,
         episode: request.episode,
         file_hint: request.file_hint,
+        initial_peers: None,
+        discovery: request.discovery.clone(),
         vpn_iface: request.vpn_iface,
         vpn_policy: VpnPolicy::Required,
         download_limit_bps: None,
@@ -823,6 +902,15 @@ fn origin_from_json(value: &Value) -> Option<DownloadOrigin> {
     }
 }
 
+fn pending_outcome(progress_bytes: u64, total_bytes: u64, paused: bool) -> Value {
+    let mut object = Map::new();
+    object.insert("state".to_string(), Value::String("pending".to_string()));
+    object.insert("progress_bytes".to_string(), Value::from(progress_bytes));
+    object.insert("total_bytes".to_string(), Value::from(total_bytes));
+    object.insert("paused".to_string(), Value::Bool(paused));
+    Value::Object(object)
+}
+
 fn outcome_to_json(status: &DownloadStatus) -> Value {
     match status {
         DownloadStatus::Completed { path } => {
@@ -840,14 +928,29 @@ fn outcome_to_json(status: &DownloadStatus) -> Value {
             object.insert("message".to_string(), Value::String(message.clone()));
             Value::Object(object)
         }
-        DownloadStatus::Resolving
-        | DownloadStatus::Downloading { .. }
-        | DownloadStatus::Paused { .. }
-        | DownloadStatus::Cancelling => Value::Null,
+        DownloadStatus::Resolving => pending_outcome(0, 0, false),
+        DownloadStatus::Downloading {
+            progress_bytes,
+            total_bytes,
+            ..
+        } => pending_outcome(*progress_bytes, *total_bytes, false),
+        DownloadStatus::Paused {
+            progress_bytes,
+            total_bytes,
+        } => pending_outcome(*progress_bytes, *total_bytes, true),
+        DownloadStatus::Cancelling => pending_outcome(0, 0, true),
     }
 }
 
-fn outcome_from_json(value: Option<&Value>) -> Option<DownloadStatus> {
+fn pending_resume_on_load(value: Option<&Value>) -> bool {
+    let Some(object) = value.and_then(Value::as_object) else {
+        return false;
+    };
+    object.get("state").and_then(Value::as_str) == Some("pending")
+        && object.get("paused").and_then(Value::as_bool) == Some(false)
+}
+
+fn outcome_from_json(value: Option<&Value>, expected_len: Option<u64>) -> Option<DownloadStatus> {
     let Some(value) = value.filter(|value| !value.is_null()) else {
         return Some(DownloadStatus::Paused {
             progress_bytes: 0,
@@ -862,13 +965,7 @@ fn outcome_from_json(value: Option<&Value>) -> Option<DownloadStatus> {
                 .and_then(Value::as_str)
                 .filter(|path| !path.is_empty())
                 .map(PathBuf::from)?;
-            if file_exists(&path) {
-                Some(DownloadStatus::Completed { path })
-            } else {
-                Some(DownloadStatus::Failed {
-                    message: "File missing".to_string(),
-                })
-            }
+            Some(verified_completion_status(&path, expected_len))
         }
         "failed" => Some(DownloadStatus::Failed {
             message: object
@@ -879,8 +976,14 @@ fn outcome_from_json(value: Option<&Value>) -> Option<DownloadStatus> {
                 .to_string(),
         }),
         "pending" => Some(DownloadStatus::Paused {
-            progress_bytes: 0,
-            total_bytes: 0,
+            progress_bytes: object
+                .get("progress_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            total_bytes: object
+                .get("total_bytes")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
         }),
         _ => None,
     }
@@ -920,6 +1023,15 @@ fn entry_to_json(entry: &DownloadEntry) -> Value {
         "folder".to_string(),
         Value::String(entry.folder.to_string_lossy().into_owned()),
     );
+    if let Some(infohash) = &entry.session.infohash {
+        object.insert("infohash".to_string(), Value::String(infohash.clone()));
+    }
+    if let Some(file_index) = entry.session.file_index {
+        object.insert("file_index".to_string(), Value::from(file_index));
+    }
+    if let Some(file_len) = entry.session.file_len {
+        object.insert("file_len".to_string(), Value::from(file_len));
+    }
     object.insert("outcome".to_string(), outcome_to_json(&entry.status));
     Value::Object(object)
 }
@@ -940,6 +1052,10 @@ fn optional_u32(object: &Map<String, Value>, key: &str) -> Option<u32> {
         .and_then(|value| u32::try_from(value).ok())
 }
 
+fn optional_u64(object: &Map<String, Value>, key: &str) -> Option<u64> {
+    object.get(key).and_then(Value::as_u64)
+}
+
 fn entry_from_json(value: &Value) -> Option<DownloadEntry> {
     let object = value.as_object()?;
     let id = optional_label(object, "id")?;
@@ -948,7 +1064,19 @@ fn entry_from_json(value: &Value) -> Option<DownloadEntry> {
     let kind = DownloadKind::from_key(object.get("kind")?.as_str()?)?;
     let poster_path = optional_label(object, "poster_path").map(PathBuf::from);
     let folder = optional_label(object, "folder").map(PathBuf::from)?;
-    let status = outcome_from_json(object.get("outcome"))?;
+    let mut infohash = optional_label(object, "infohash").and_then(|raw| normalize_infohash(&raw));
+    if infohash.is_none()
+        && let DownloadOrigin::Magnet { magnet } = &origin
+    {
+        infohash = TorrentSessionMeta::infohash_from_magnet(magnet);
+    }
+    let session = TorrentSessionMeta {
+        infohash,
+        file_index: optional_u32(object, "file_index"),
+        file_len: optional_u64(object, "file_len"),
+        resume_on_load: pending_resume_on_load(object.get("outcome")),
+    };
+    let status = outcome_from_json(object.get("outcome"), session.file_len)?;
     Some(DownloadEntry {
         id,
         title,
@@ -960,6 +1088,7 @@ fn entry_from_json(value: &Value) -> Option<DownloadEntry> {
         poster_path,
         folder,
         status,
+        session,
     })
 }
 
@@ -1014,6 +1143,7 @@ mod tests {
             poster_path: Some(PathBuf::from("/tmp/poster.jpg")),
             folder: PathBuf::from(format!("/tmp/downloads/{id}")),
             status,
+            session: TorrentSessionMeta::default(),
         }
     }
 
@@ -1226,6 +1356,8 @@ mod tests {
             download_bps: 0,
             upload_bps: 0,
             peers: None,
+            file_index: None,
+            file_len: None,
             file_path: None,
             error: None,
         };
@@ -1257,13 +1389,23 @@ mod tests {
             })
         );
         progress.state = EngineDownloadState::Completed;
-        progress.file_path = Some(PathBuf::from("/tmp/Movie.mkv"));
+        let temp = tempfile::tempdir().expect("tempdir");
+        let completed_path = temp.path().join("Movie.mkv");
+        fs::write(&completed_path, b"video").expect("write completed");
+        progress.file_path = Some(completed_path.clone());
+        progress.file_len = Some(5);
         assert_eq!(
             DownloadStatus::from_progress(&progress),
             Some(DownloadStatus::Completed {
-                path: PathBuf::from("/tmp/Movie.mkv")
+                path: completed_path.clone()
             })
         );
+        progress.file_len = Some(6);
+        assert!(matches!(
+            DownloadStatus::from_progress(&progress),
+            Some(DownloadStatus::Failed { .. })
+        ));
+        progress.file_len = Some(5);
         progress.file_path = None;
         assert!(matches!(
             DownloadStatus::from_progress(&progress),
@@ -1353,10 +1495,14 @@ mod tests {
         assert_eq!(
             loaded[2].status,
             DownloadStatus::Paused {
-                progress_bytes: 0,
-                total_bytes: 0,
+                progress_bytes: 5,
+                total_bytes: 10,
             },
-            "in-flight status becomes a resumable paused entry"
+            "in-flight status becomes a resumable paused entry with persisted progress"
+        );
+        assert!(
+            loaded[2].session.resume_on_load,
+            "active pending entry is marked for recheck/resume on load"
         );
         assert_eq!(loaded[0].season, Some(1));
         assert_eq!(loaded[0].episode_label.as_deref(), Some("S01E02"));
@@ -1429,5 +1575,146 @@ mod tests {
             .join("bob")
             .join(DOWNLOADS_FILE);
         assert_eq!(ctx.path(DOWNLOADS_FILE), expected);
+    }
+    #[test]
+    fn pending_entries_round_trip_metadata_and_paused_state() {
+        let state_home = tempfile::tempdir().expect("state home");
+        let _guard = StateHomeGuard::set(state_home.path());
+        let ctx = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let active = DownloadEntry {
+            session: TorrentSessionMeta {
+                infohash: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
+                file_index: Some(3),
+                file_len: Some(4096),
+                resume_on_load: true,
+            },
+            status: DownloadStatus::Downloading {
+                progress_bytes: 1024,
+                total_bytes: 4096,
+                download_bps: 100,
+                peers: Some(2),
+            },
+            ..sample_entry("active01", DownloadStatus::Resolving)
+        };
+        let paused = DownloadEntry {
+            session: TorrentSessionMeta {
+                infohash: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
+                file_index: Some(3),
+                file_len: Some(4096),
+                resume_on_load: false,
+            },
+            status: DownloadStatus::Paused {
+                progress_bytes: 2048,
+                total_bytes: 4096,
+            },
+            ..sample_entry("paused02", DownloadStatus::Resolving)
+        };
+        save(&ctx, &[active, paused]).expect("save pending entries");
+        let loaded = load(&ctx);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(
+            loaded[0].status,
+            DownloadStatus::Paused {
+                progress_bytes: 1024,
+                total_bytes: 4096,
+            }
+        );
+        assert!(
+            loaded[0].session.resume_on_load,
+            "active entry auto-resumes"
+        );
+        assert_eq!(
+            loaded[0].session.infohash.as_deref(),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
+        assert_eq!(loaded[0].session.file_index, Some(3));
+        assert_eq!(loaded[0].session.file_len, Some(4096));
+        assert_eq!(
+            loaded[1].status,
+            DownloadStatus::Paused {
+                progress_bytes: 2048,
+                total_bytes: 4096,
+            }
+        );
+        assert!(
+            !loaded[1].session.resume_on_load,
+            "explicitly paused entry stays paused after restart"
+        );
+    }
+
+    #[test]
+    fn completed_entries_are_verified_against_persisted_length() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state_home = tempfile::tempdir().expect("state home");
+        let _guard = StateHomeGuard::set(state_home.path());
+        let ctx = ProfileContext::from_validated_slug(Some("alice".to_string()));
+        let path = dir.path().join("Movie.mkv");
+        fs::write(&path, b"video").expect("write completed");
+        let entry = DownloadEntry {
+            session: TorrentSessionMeta {
+                file_len: Some(5),
+                ..TorrentSessionMeta::default()
+            },
+            ..sample_entry("done0001", DownloadStatus::Completed { path: path.clone() })
+        };
+        save(&ctx, &[entry]).expect("save completed");
+        let loaded = load(&ctx);
+        assert_eq!(
+            loaded[0].status,
+            DownloadStatus::Completed { path: path.clone() }
+        );
+
+        fs::write(&path, b"vid").expect("truncate completed file");
+        let loaded = load(&ctx);
+        match &loaded[0].status {
+            DownloadStatus::Failed { message } => {
+                assert!(message.contains("File incomplete"), "{message}");
+                assert!(message.contains("3 of 5 bytes"), "{message}");
+                assert!(message.contains("Retry to recheck"), "{message}");
+            }
+            other => panic!("truncated completed file must fail verification: {other:?}"),
+        }
+
+        fs::remove_file(&path).expect("remove completed file");
+        let loaded = load(&ctx);
+        assert_eq!(
+            loaded[0].status,
+            DownloadStatus::Failed {
+                message: "File missing".to_string()
+            }
+        );
+
+        let legacy = DownloadEntry {
+            session: TorrentSessionMeta::default(),
+            ..sample_entry("legacy01", DownloadStatus::Completed { path: path.clone() })
+        };
+        save(&ctx, &[legacy]).expect("save legacy completed");
+        fs::write(&path, b"short").expect("write legacy file");
+        assert!(matches!(
+            load(&ctx)[0].status,
+            DownloadStatus::Completed { .. }
+        ));
+    }
+
+    #[test]
+    fn torrent_session_meta_extracts_and_validates_resume_identity() {
+        let magnet = format!("magnet:?xt=urn:btih:{}&dn=Movie", "A".repeat(40));
+        let infohash = TorrentSessionMeta::infohash_from_magnet(&magnet).expect("infohash");
+        assert_eq!(infohash, "a".repeat(40));
+        let meta = TorrentSessionMeta {
+            infohash: Some(infohash),
+            file_index: Some(2),
+            ..TorrentSessionMeta::default()
+        };
+        assert_eq!(
+            meta.resume_identity(),
+            Some((meta.infohash.as_deref().expect("hash"), 2))
+        );
+        assert_eq!(TorrentSessionMeta::default().resume_identity(), None);
+        assert_eq!(normalize_infohash("not-a-hash"), None);
+        assert_eq!(
+            normalize_infohash("A".repeat(40).as_str()),
+            Some("a".repeat(40))
+        );
     }
 }

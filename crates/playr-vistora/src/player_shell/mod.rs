@@ -152,6 +152,7 @@ pub(crate) struct SessionFacts {
     pub(crate) subtitle_pref: Option<history_service::SubtitlePref>,
     pub(crate) position: u64,
     pub(crate) facts: history_service::PlayFacts,
+    pub(crate) torrent_resume: Option<history_service::TorrentResumeKey>,
 }
 
 pub(crate) const fn serve_generation_is_current(captured: u64, current: u64) -> bool {

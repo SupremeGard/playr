@@ -106,6 +106,33 @@ pub(super) async fn await_metadata<T, E>(
     await_metadata_cancellable(deadline, future, map_error, || false).await
 }
 
+pub(super) const METADATA_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MetadataPoll {
+    Cancelled,
+    TimedOut,
+    Wait(std::time::Duration),
+}
+
+pub(super) fn metadata_poll(
+    now: std::time::Instant,
+    deadline: std::time::Instant,
+    cancelled: bool,
+) -> MetadataPoll {
+    if cancelled {
+        return MetadataPoll::Cancelled;
+    }
+    if now >= deadline {
+        return MetadataPoll::TimedOut;
+    }
+    MetadataPoll::Wait(
+        deadline
+            .saturating_duration_since(now)
+            .min(METADATA_POLL_INTERVAL),
+    )
+}
+
 pub(super) async fn await_metadata_cancellable<T, E>(
     deadline: std::time::Instant,
     future: impl std::future::Future<Output = std::result::Result<T, E>>,
@@ -117,16 +144,11 @@ pub(super) async fn await_metadata_cancellable<T, E>(
     }
     let mut future = std::pin::pin!(future);
     loop {
-        if is_cancelled() {
-            return Err(cancelled_error());
-        }
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return Err(Error::TorrentMetadataTimeout);
-        }
-        let chunk = deadline
-            .saturating_duration_since(now)
-            .min(std::time::Duration::from_millis(25));
+        let chunk = match metadata_poll(std::time::Instant::now(), deadline, is_cancelled()) {
+            MetadataPoll::Cancelled => return Err(cancelled_error()),
+            MetadataPoll::TimedOut => return Err(Error::TorrentMetadataTimeout),
+            MetadataPoll::Wait(chunk) => chunk,
+        };
         match tokio::time::timeout(chunk, future.as_mut()).await {
             Ok(Ok(value)) => return Ok(value),
             Ok(Err(error)) => {

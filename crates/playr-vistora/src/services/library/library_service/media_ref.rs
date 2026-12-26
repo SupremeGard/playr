@@ -159,6 +159,7 @@ pub(super) fn media_ref_for(path: &Path) -> MediaRef {
         added_at: modified_at(path),
         progress: None,
         resume_position_secs: None,
+        torrent_file_index: None,
         available: true,
     }
 }

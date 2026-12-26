@@ -26,6 +26,8 @@ mod start;
 use super::range::RangeServer;
 #[cfg(feature = "embedded-torrent")]
 use super::vpn::VpnWatch;
+#[cfg(all(feature = "embedded-torrent", test))]
+pub(crate) use start::download::test_hook as download_test_hook;
 #[cfg(all(feature = "embedded-torrent", any(feature = "frontend-api", test)))]
 pub(crate) use start::download::{
     DownloadSetup, DownloadSetupOptions, create_download_runtime, create_download_session,
@@ -56,7 +58,7 @@ pub use options::{MagnetServeOptions, ServedMagnet};
 pub(crate) const SUBTITLE_TIMEOUT_SECS: u64 = 30;
 
 #[cfg(feature = "embedded-torrent")]
-pub(crate) const METADATA_TIMEOUT_SECS: u64 = 120;
+pub(crate) const METADATA_TIMEOUT_SECS: u64 = 300;
 
 #[cfg(feature = "embedded-torrent")]
 const MAX_SUBTITLE_BYTES: u64 = 16 * 1024 * 1024;
@@ -130,7 +132,7 @@ pub(crate) fn play_magnet(
 }
 
 #[cfg(feature = "embedded-torrent")]
-const fn magnet_play_options<'a>(opts: &MagnetServeOptions<'a>) -> MagnetPlayOptions<'a> {
+fn magnet_play_options<'a>(opts: &MagnetServeOptions<'a>) -> MagnetPlayOptions<'a> {
     MagnetPlayOptions {
         player_args: &[],
         audio: Audio::WithVideo,
@@ -142,7 +144,7 @@ const fn magnet_play_options<'a>(opts: &MagnetServeOptions<'a>) -> MagnetPlayOpt
         keep: opts.keep,
         start_secs: None,
         initial_peers: None,
-        disable_dht: false,
+        discovery: opts.discovery.clone(),
         download_limit_bps: None,
         upload_limit_bps: None,
         vpn_iface: opts.vpn_iface,
@@ -280,7 +282,8 @@ impl EmbeddedSession {
             total_bytes: stats.total_bytes,
             uploaded_bytes: stats.uploaded_bytes,
             finished: stats.finished,
-            live_peers: live.map(|live| live.snapshot.peer_stats.live),
+            live_peers: live
+                .map(|live| usize::try_from(live.snapshot.peer_stats.live).unwrap_or(usize::MAX)),
             down_mbps: live.map(|live| live.download_speed.mbps),
             up_mbps: live.map(|live| live.upload_speed.mbps),
         })

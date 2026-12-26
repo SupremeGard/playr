@@ -31,6 +31,7 @@ fn series_ref() -> MediaRef {
         added_at: None,
         progress: None,
         resume_position_secs: None,
+        torrent_file_index: None,
         available: true,
         kind: MediaKind::Series,
         external_ids: ExternalIds {

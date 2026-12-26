@@ -4,6 +4,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::{App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _, div};
 
 use crate::services::diagnostics_service::{Diagnostics, adult_blocking_status};
+use crate::services::settings_service::DiscoveryMode;
 use crate::services::settings_service::UserSettings;
 
 use super::SettingsHandler;
@@ -12,7 +13,7 @@ use super::section;
 
 pub(super) const LIBRARY_HELP: &str = "Library folders are separated by “;” and override PLAYR_LIBRARY while set. Content hashing for duplicate candidates is off by default; when turned on, the Library duplicates view can hash same-size candidate files by SHA-256 in the background (never during playback) to verify exact duplicates. Hashing is grouping only \u{2014} no file is ever deleted, moved, or changed.";
 pub(super) const DISCOVERY_HELP: &str = "The TMDB API key (free at themoviedb.org) enables trending rows, ratings, cast and poster enrichment; it is stored in plaintext in vistora-settings.json — the TMDB_API_KEY environment variable works too, and a saved key here wins over it.";
-pub(super) const NETWORK_HELP: &str = "A custom yt-dlp binary disables the managed-copy fallback. VPN interface: adapter name or part of it, matched case-insensitively with spaces and punctuation ignored (exact, or a prefix/suffix of 3+ characters); blank auto-detects tun*/wg* and known desktop VPN adapters (Surfshark/Nord/Mullvad/…, plus Tailscale). Torrent traffic is gated on active-route verification: a matching tunnel must be Up and be your default route for active egress traffic; a VPN tunnel that is Up but not your default route is refused.";
+pub(super) const NETWORK_HELP: &str = "A custom yt-dlp binary disables the managed-copy fallback. VPN interface: adapter name or part of it, matched case-insensitively with spaces and punctuation ignored (exact, or a prefix/suffix of 3+ characters); blank auto-detects tun*/wg* and known desktop VPN adapters (Surfshark/Nord/Mullvad/…, plus Tailscale). Torrent traffic is gated on active-route verification: a matching tunnel must be Up and be your default route for active egress traffic; a VPN tunnel that is Up but not your default route is refused. Torrent discovery defaults to Public (fallback public trackers, DHT, LSD, UPnP, and TCP+uTP); Local only binds loopback, drops public trackers/DHT/UPnP and DHT state, and uses only explicit loopback peers or loopback trackers.";
 pub(super) const SECURITY_HELP: &str = "Adult blocking is always on and cannot be turned off here: adult/porn content is blocked in search, library, history and playback, even when a search asks for it. Only the machine admin can override it via the PLAYR_MODERATION_ADMIN=1 environment variable (for support use); the blocked-source list lives in blocked-sources.txt next to the settings file and is admin-edited. Suspicious titles can be flagged for admin review with “Report adult content” on the details page.";
 pub(super) const DIAGNOSTICS_HELP: &str = "Player detection probes via `sh` on Windows, so “not detected” there can be a false negative; magnet playback stays behind the embedded engine's VPN gate, which verifies every active IPv4/IPv6 egress route uses one matching Up VPN interface rather than interface presence alone (Linux checks the main `/proc` route tables, Windows queries adapters and active routes, and unverified platforms fail closed). VPN probe, query, or parse failures are reported as route check failures instead of a missing VPN. The WebView row reports this session's last integrated-player build outcome (no probe build is attempted for diagnostics) and the torrent row shows live engine stats while a torrent is serving. `playr doctor` prints the core tool and VPN-route checks in the terminal.";
 
@@ -132,9 +133,19 @@ pub(super) fn discovery_panel(
         ))
 }
 
+#[must_use]
+pub(super) const fn torrent_discovery_label(mode: DiscoveryMode) -> &'static str {
+    match mode {
+        DiscoveryMode::Public => "Public",
+        DiscoveryMode::Local => "Local only",
+    }
+}
+
 pub(super) fn network_panel(
+    effective_torrent_discovery: DiscoveryMode,
     ytdlp_input: &Entity<InputState>,
     vpn_input: &Entity<InputState>,
+    on_toggle_torrent_discovery: SettingsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
     section::retained_panel(cx)
@@ -145,6 +156,13 @@ pub(super) fn network_panel(
         ))
         .child(section::edit_row("yt-dlp binary", ytdlp_input, cx))
         .child(section::edit_row("VPN interface", vpn_input, cx))
+        .child(section::cycle_row(
+            "settings-torrent-discovery",
+            "Torrent discovery",
+            torrent_discovery_label(effective_torrent_discovery).to_string(),
+            on_toggle_torrent_discovery,
+            cx,
+        ))
 }
 
 pub(super) fn save_button(on_save: SettingsHandler) -> impl IntoElement {
@@ -214,6 +232,44 @@ mod tests {
             verdict_cache_entries: 0,
             watchlist_file: "watchlist.json".to_string(),
         }
+    }
+
+    #[test]
+    fn torrent_discovery_labels_name_public_and_local_only_modes() {
+        assert_eq!(torrent_discovery_label(DiscoveryMode::Public), "Public");
+        assert_eq!(torrent_discovery_label(DiscoveryMode::Local), "Local only");
+        assert!(NETWORK_HELP.contains("Torrent discovery defaults to Public"));
+        assert!(NETWORK_HELP.contains("Local only"));
+    }
+
+    #[test]
+    fn torrent_discovery_label_matches_effective_policy() {
+        use crate::services::settings_service::effective_discovery_mode;
+
+        assert_eq!(
+            torrent_discovery_label(effective_discovery_mode(
+                DiscoveryMode::Local,
+                Some("public"),
+                false
+            )),
+            "Local only"
+        );
+        assert_eq!(
+            torrent_discovery_label(effective_discovery_mode(
+                DiscoveryMode::Public,
+                Some("local"),
+                false
+            )),
+            "Local only"
+        );
+        assert_eq!(
+            torrent_discovery_label(effective_discovery_mode(
+                DiscoveryMode::Public,
+                Some("public"),
+                false
+            )),
+            "Public"
+        );
     }
 
     #[test]

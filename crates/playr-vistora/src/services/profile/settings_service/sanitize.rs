@@ -143,6 +143,37 @@ mod tests {
     }
 
     #[test]
+    fn torrent_discovery_defaults_public_and_roundtrips_local() {
+        use playr::backend::download::DiscoveryMode;
+
+        assert_eq!(
+            UserSettings::default().torrent_discovery,
+            DiscoveryMode::Public
+        );
+        assert_eq!(
+            from_json_value(&json!({})).torrent_discovery,
+            DiscoveryMode::Public
+        );
+        let local = UserSettings {
+            torrent_discovery: DiscoveryMode::Local,
+            ..UserSettings::default()
+        };
+        assert_eq!(to_json_value(&local)["torrent_discovery"], "local");
+        assert_eq!(from_json_value(&to_json_value(&local)), local);
+        assert_eq!(
+            from_json_value(&json!({"torrent_discovery": "LOCAL"})).torrent_discovery,
+            DiscoveryMode::Local
+        );
+        for bad in [json!("auto"), json!(true), json!(42), json!(null)] {
+            assert_eq!(
+                from_json_value(&json!({"torrent_discovery": bad})).torrent_discovery,
+                DiscoveryMode::Public,
+                "bad input {bad} must fall back to public"
+            );
+        }
+    }
+
+    #[test]
     fn artwork_cache_cap_defaults_clamps_and_roundtrips() {
         assert_eq!(UserSettings::default().artwork_cache_cap_mib, 512);
         assert_eq!(from_json_value(&json!({})).artwork_cache_cap_mib, 512);

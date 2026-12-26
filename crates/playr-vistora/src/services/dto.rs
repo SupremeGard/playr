@@ -172,6 +172,7 @@ pub(crate) struct MediaRef {
     pub added_at: Option<SystemTime>,
     pub progress: Option<f32>,
     pub resume_position_secs: Option<u64>,
+    pub torrent_file_index: Option<u32>,
     pub available: bool,
 }
 
@@ -200,6 +201,7 @@ impl Default for MediaRef {
             added_at: None,
             progress: None,
             resume_position_secs: None,
+            torrent_file_index: None,
             available: true,
         }
     }
@@ -252,6 +254,7 @@ impl MediaRef {
             added_at: None,
             progress: None,
             resume_position_secs: None,
+            torrent_file_index: None,
             available: true,
         }
     }

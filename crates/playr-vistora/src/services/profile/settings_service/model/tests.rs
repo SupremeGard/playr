@@ -40,6 +40,7 @@ fn populated() -> UserSettings {
         hash_duplicates: true,
         artwork_cache_cap_mib: 1024,
         shortcuts: ShortcutSettings::for_preset(ShortcutPreset::Mpv),
+        torrent_discovery: playr::backend::download::DiscoveryMode::Public,
         accessibility: AccessibilitySettings {
             text_scale_percent: 130,
             high_contrast: true,

@@ -1,6 +1,7 @@
 use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,14 +14,6 @@ use crate::media_limit::TestRemoteVideoLimit;
 const PIECE_LENGTH: u32 = 16 * 1024;
 
 static LOOPBACK_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind to probe a free port")
-        .local_addr()
-        .expect("probe listener addr")
-        .port()
-}
 
 fn unique_marker(label: &str) -> String {
     let nanos = std::time::SystemTime::now()
@@ -67,20 +60,25 @@ impl Seeder {
                     piece_length: Some(PIECE_LENGTH),
                     ..Default::default()
                 },
+                &librqbit::spawn_utils::BlockingSpawner::new(1),
             )
             .await
             .expect("create torrent");
             let torrent_bytes = created.as_bytes().expect("torrent bytes");
             let infohash = created.info_hash().as_string();
-            let port = free_port();
             let session = librqbit::Session::new_with_opts(
                 root.join("seeder-session"),
                 librqbit::SessionOptions {
-                    persistence: None,
-                    disable_dht: true,
-                    disable_dht_persistence: true,
-                    listen_port_range: Some(port..port.saturating_add(1)),
-                    enable_upnp_port_forwarding: false,
+                    dht: None,
+                    disable_trackers: true,
+                    disable_local_service_discovery: true,
+                    ipv4_only: true,
+                    listen: Some(librqbit::ListenerOptions {
+                        mode: librqbit::ListenerMode::TcpOnly,
+                        listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+                        ipv4_only: true,
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 },
             )
@@ -103,10 +101,7 @@ impl Seeder {
                 .wait_until_initialized()
                 .await
                 .expect("seeder initialized");
-            let addr = SocketAddr::from((
-                [127, 0, 0, 1],
-                session.tcp_listen_port().expect("seeder listen port"),
-            ));
+            let addr = session.listen_addr().expect("seeder listen addr");
             let magnet = format!("magnet:?xt=urn:btih:{infohash}");
             (session, handle, addr, magnet, infohash)
         });
@@ -152,7 +147,7 @@ fn remove_session_dirs(infohash: &str) {
     }
 }
 
-const fn loopback_options(
+fn loopback_options(
     initial_peers: Option<&[SocketAddr]>,
     season: Option<u32>,
     episode: Option<u32>,
@@ -169,7 +164,7 @@ const fn loopback_options(
         keep,
         start_secs: None,
         initial_peers,
-        disable_dht: true,
+        discovery: crate::embedded::TorrentDiscoveryConfig::local(),
         download_limit_bps: None,
         upload_limit_bps: None,
         vpn_iface: None,
@@ -715,5 +710,111 @@ fn loopback_range_budget_caps_concurrent_connections() {
     );
 
     session.close();
+    seeder.stop();
+}
+
+struct PeerTracker {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PeerTracker {
+    fn start(peer: SocketAddr) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("tracker bind");
+        listener.set_nonblocking(true).expect("nonblocking tracker");
+        let addr = listener.local_addr().expect("tracker addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("playr-test-peer-tracker".to_string())
+            .spawn(move || {
+                let SocketAddr::V4(peer_v4) = peer else {
+                    return;
+                };
+                let mut compact = Vec::with_capacity(6);
+                compact.extend_from_slice(&peer_v4.ip().octets());
+                compact.extend_from_slice(&peer_v4.port().to_be_bytes());
+                let mut body = Vec::new();
+                body.extend_from_slice(b"d8:intervali1e5:peers");
+                body.extend_from_slice(compact.len().to_string().as_bytes());
+                body.push(b':');
+                body.extend_from_slice(&compact);
+                body.push(b'e');
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                while !stop_thread.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                            let mut buf = [0u8; 2048];
+                            let _ = stream.read(&mut buf);
+                            let _ = stream.write_all(head.as_bytes());
+                            let _ = stream.write_all(&body);
+                            let _ = stream.flush();
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+            .expect("spawn peer tracker");
+        Self {
+            addr,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}/announce", self.addr)
+    }
+}
+
+impl Drop for PeerTracker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[test]
+fn loopback_metadata_resolves_via_local_tracker_and_streams() {
+    let _serial = LOOPBACK_TEST_LOCK.lock().expect("loopback test lock");
+    let root = tempfile::tempdir().expect("tempdir");
+    let content_dir = root.path().join("content");
+    std::fs::create_dir_all(&content_dir).expect("content dir");
+    let video = marked_bytes(&unique_marker("TRACKED-STREAM-VIDEO"), 8 * 1024);
+    std::fs::write(content_dir.join("Tracked.Movie.mkv"), &video).expect("write video");
+
+    let seeder = Seeder::start(root.path(), &content_dir);
+    remove_session_dirs(&seeder.infohash);
+    let tracker = PeerTracker::start(seeder.addr);
+    let magnet = format!(
+        "{}&tr={}",
+        seeder.magnet,
+        crate::search::percent_encode(&tracker.url(), false)
+    );
+    let options = loopback_options(None, None, None, true);
+    let cap = TestRemoteVideoLimit::set(u64::try_from(video.len()).expect("video len"));
+    let session = start_embedded(&magnet, &seeder.infohash, &options, false, None)
+        .expect("tracker-backed loopback session");
+    drop(cap);
+    let dir = session.dir.clone();
+    let served = fetch_full_via_range(session.url(), video.len());
+    assert_eq!(
+        served, video,
+        "tracker-resolved stream bytes must match seed"
+    );
+    session.close();
+    let _ = std::fs::remove_dir_all(&dir);
+    drop(tracker);
     seeder.stop();
 }

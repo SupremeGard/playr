@@ -9,12 +9,24 @@ pub(crate) mod subtitle;
 mod subtitle_pick;
 mod vpn;
 
+#[cfg(any(feature = "embedded-torrent", test))]
+mod discovery;
+
+pub use crate::torrent::discovery::{DiscoveryMode, TorrentDiscoveryConfig};
+#[cfg(feature = "embedded-torrent")]
+pub(crate) use discovery::{effective_trackers, probe_magnet};
+#[cfg(feature = "embedded-torrent")]
+pub(crate) use discovery::{
+    filter_initial_peers, persist_bound_listen_port, prepare_session_options,
+};
 pub use magnet::{ParsedMagnet, parse_magnet};
 #[cfg(any(feature = "embedded-torrent", test))]
 pub(crate) use pick::TorrentFile;
 pub use session::MagnetServeOptions;
 #[cfg(not(feature = "frontend-api"))]
 pub(crate) use session::ServedMagnet;
+#[cfg(all(feature = "embedded-torrent", test))]
+pub(crate) use session::download_test_hook;
 #[cfg(all(feature = "embedded-torrent", any(feature = "frontend-api", test)))]
 pub(crate) use session::{
     DownloadSetup, DownloadSetupOptions, create_download_runtime, create_download_session,

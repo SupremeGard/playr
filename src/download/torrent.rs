@@ -1,15 +1,14 @@
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 #[cfg(feature = "embedded-torrent")]
-use std::net::SocketAddr;
-#[cfg(feature = "embedded-torrent")]
 use std::path::PathBuf;
 #[cfg(feature = "embedded-torrent")]
 use std::time::{Duration, Instant};
 
-use crate::embedded::VpnPolicy;
+use crate::embedded::{TorrentDiscoveryConfig, VpnPolicy};
 use crate::error::{Error, Result};
 
 #[cfg(feature = "embedded-torrent")]
@@ -17,7 +16,7 @@ use super::DownloadState;
 use super::{DownloadProgress, DownloadShared};
 
 /// Options for downloading a magnet link with the embedded torrent engine.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct TorrentDownloadOptions<'a> {
     /// Dedicated directory that receives the downloaded video.
     pub output_dir: &'a Path,
@@ -27,6 +26,11 @@ pub struct TorrentDownloadOptions<'a> {
     pub episode: Option<u32>,
     /// File-name hint used to select a video file.
     pub file_hint: Option<&'a str>,
+    /// Initial peers for explicit local-mode transfers; public sessions add
+    /// trackers and DHT discovery instead.
+    pub initial_peers: Option<&'a [SocketAddr]>,
+    /// Discovery configuration (public trackers/DHT/UPnP or local-only).
+    pub discovery: TorrentDiscoveryConfig,
     /// Required VPN interface name.
     pub vpn_iface: Option<&'a str>,
     /// VPN enforcement policy.
@@ -55,6 +59,16 @@ impl TorrentDownloadHandle {
         self.shared.set_paused(true);
     }
 
+    #[cfg(test)]
+    pub(super) fn request_cancel_for_test(&self) {
+        self.shared.request_cancel();
+    }
+
+    #[cfg(test)]
+    pub(super) fn request_stop_for_test(&self) {
+        self.shared.request_stop();
+    }
+
     /// Resume a paused torrent transfer.
     pub fn resume(&self) {
         self.shared.set_paused(false);
@@ -62,11 +76,11 @@ impl TorrentDownloadHandle {
 
     /// Cancel the download, remove partial files, and wait for cleanup.
     pub fn cancel(&self) {
-        self.cancel_and_join();
+        self.shared.request_cancel();
+        self.join_worker();
     }
 
-    fn cancel_and_join(&self) {
-        self.shared.request_cancel();
+    fn join_worker(&self) {
         let worker = self
             .worker
             .lock()
@@ -80,7 +94,15 @@ impl TorrentDownloadHandle {
 
 impl Drop for TorrentDownloadHandle {
     fn drop(&mut self) {
-        self.cancel_and_join();
+        if let Some(worker) = self
+            .worker
+            .lock()
+            .expect("torrent download worker lock poisoned")
+            .take()
+        {
+            self.shared.request_stop();
+            let _ = worker.join();
+        }
     }
 }
 
@@ -117,7 +139,6 @@ pub fn start_torrent_download(
             path: opts.output_dir.to_path_buf(),
             source,
         })?;
-        let hook = WorkerSetupHook::current();
         let worker_name = format!(
             "playr-torrent-download-{}",
             parsed.infohash.get(..8).unwrap_or(parsed.infohash.as_str())
@@ -133,8 +154,8 @@ pub fn start_torrent_download(
             vpn_policy: opts.vpn_policy,
             download_limit_bps: opts.download_limit_bps,
             upload_limit_bps: opts.upload_limit_bps,
-            initial_peers: hook.initial_peers,
-            disable_dht: hook.disable_dht,
+            initial_peers: opts.initial_peers.map(<[SocketAddr]>::to_vec),
+            discovery: opts.discovery.clone(),
         };
         let shared = Arc::new(DownloadShared::new());
         let worker_shared = Arc::clone(&shared);
@@ -162,7 +183,7 @@ struct TorrentWorkerParams {
     download_limit_bps: Option<u32>,
     upload_limit_bps: Option<u32>,
     initial_peers: Option<Vec<SocketAddr>>,
-    disable_dht: bool,
+    discovery: TorrentDiscoveryConfig,
 }
 
 #[cfg(feature = "embedded-torrent")]
@@ -178,76 +199,6 @@ struct TorrentDirs<'a> {
 }
 
 #[cfg(feature = "embedded-torrent")]
-struct WorkerSetupHook {
-    initial_peers: Option<Vec<SocketAddr>>,
-    disable_dht: bool,
-}
-
-#[cfg(all(feature = "embedded-torrent", not(test)))]
-impl WorkerSetupHook {
-    const fn current() -> Self {
-        Self {
-            initial_peers: None,
-            disable_dht: false,
-        }
-    }
-}
-
-#[cfg(all(feature = "embedded-torrent", test))]
-#[derive(Clone)]
-struct TestHookState {
-    peers: Vec<SocketAddr>,
-    disable_dht: bool,
-}
-
-#[cfg(all(feature = "embedded-torrent", test))]
-std::thread_local! {
-    static TEST_INITIAL_PEERS: std::cell::RefCell<Option<TestHookState>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(all(feature = "embedded-torrent", test))]
-impl WorkerSetupHook {
-    fn current() -> Self {
-        TEST_INITIAL_PEERS.with(|cell| {
-            cell.borrow().as_ref().map_or(
-                Self {
-                    initial_peers: None,
-                    disable_dht: false,
-                },
-                |state| Self {
-                    initial_peers: Some(state.peers.clone()),
-                    disable_dht: state.disable_dht,
-                },
-            )
-        })
-    }
-}
-
-#[cfg(all(feature = "embedded-torrent", test))]
-pub(super) struct TestInitialPeers {
-    previous: Option<TestHookState>,
-}
-
-#[cfg(all(feature = "embedded-torrent", test))]
-impl TestInitialPeers {
-    pub(super) fn set(peers: Vec<SocketAddr>, disable_dht: bool) -> Self {
-        let previous = TEST_INITIAL_PEERS
-            .with(|cell| cell.replace(Some(TestHookState { peers, disable_dht })));
-        Self { previous }
-    }
-}
-
-#[cfg(all(feature = "embedded-torrent", test))]
-impl Drop for TestInitialPeers {
-    fn drop(&mut self) {
-        TEST_INITIAL_PEERS.with(|cell| {
-            cell.replace(self.previous.take());
-        });
-    }
-}
-
-#[cfg(feature = "embedded-torrent")]
 fn run_worker(shared: &DownloadShared, params: TorrentWorkerParams) {
     let (runtime, handle, session_dir) =
         match crate::embedded::create_download_runtime(&params.infohash) {
@@ -259,7 +210,8 @@ fn run_worker(shared: &DownloadShared, params: TorrentWorkerParams) {
         };
     let session = match handle.block_on(crate::embedded::create_download_session(
         &session_dir,
-        params.disable_dht,
+        &params.discovery,
+        &params.magnet,
     )) {
         Ok(session) => session,
         Err(error) => {
@@ -277,7 +229,7 @@ fn run_worker(shared: &DownloadShared, params: TorrentWorkerParams) {
             episode: params.episode,
             file_hint: params.file_hint.as_deref(),
             initial_peers: params.initial_peers.as_deref(),
-            disable_dht: params.disable_dht,
+            discovery: params.discovery.clone(),
             download_limit_bps: params.download_limit_bps,
             upload_limit_bps: params.upload_limit_bps,
         };
@@ -285,6 +237,7 @@ fn run_worker(shared: &DownloadShared, params: TorrentWorkerParams) {
             &session,
             &options,
             || shared.is_cancelled(),
+            || shared.is_stopped(),
         ))
     };
     let setup = match setup {
@@ -294,7 +247,7 @@ fn run_worker(shared: &DownloadShared, params: TorrentWorkerParams) {
             if shared.is_cancelled() {
                 let _ = std::fs::create_dir_all(&params.output_dir);
                 shared.finish_cancelled();
-            } else {
+            } else if !shared.is_stopped() {
                 shared.fail_error(&error);
             }
             return;
@@ -311,6 +264,10 @@ fn run_worker(shared: &DownloadShared, params: TorrentWorkerParams) {
                 session_dir: &session_dir,
             },
         );
+        return;
+    }
+    if shared.is_stopped() {
+        stop_preserving_data(runtime, session, setup.torrent, &session_dir);
         return;
     }
     monitor_torrent(
@@ -375,6 +332,7 @@ fn monitor_torrent(
     let crate::embedded::DownloadSetup {
         torrent,
         file_path,
+        file_index,
         file_len,
         unselected_paths,
     } = setup;
@@ -397,6 +355,10 @@ fn monitor_torrent(
                     session_dir,
                 },
             );
+            return;
+        }
+        if shared.is_stopped() {
+            stop_preserving_data(runtime, session, torrent, session_dir);
             return;
         }
         if !matches!(params.vpn_policy, VpnPolicy::AllowAbsent)
@@ -434,17 +396,28 @@ fn monitor_torrent(
             shared.fail(format!("torrent failed: {detail}"));
             return;
         }
-        update_torrent_progress(shared, &stats, file_len, applied_pause, &mut rates);
+        update_torrent_progress(
+            shared,
+            &stats,
+            file_index,
+            file_len,
+            applied_pause,
+            &mut rates,
+        );
         if stats.finished {
+            let reported_have = usize::try_from(file_index)
+                .ok()
+                .and_then(|index| stats.file_progress.get(index))
+                .copied();
             stop_and_release(runtime, session, Some(torrent), session_dir, false);
-            cleanup_unselected_placeholders(&output_dir, &unselected_paths);
-            if file_path.is_file() {
-                shared.complete(file_path);
-            } else {
-                shared.fail(format!(
-                    "torrent completed but the video file is missing at {}",
-                    file_path.display()
-                ));
+            match completion_error(&file_path, file_len, reported_have) {
+                None => {
+                    cleanup_unselected_placeholders(&output_dir, &unselected_paths);
+                    shared.complete(file_path);
+                }
+                Some(detail) => shared.fail(format!(
+                    "torrent completed but the video file failed verification: {detail}"
+                )),
             }
             return;
         }
@@ -456,6 +429,7 @@ fn monitor_torrent(
 fn update_torrent_progress(
     shared: &DownloadShared,
     stats: &librqbit::TorrentStats,
+    file_index: u32,
     file_len: u64,
     applied_pause: bool,
     rates: &mut RateTracker,
@@ -467,7 +441,7 @@ fn update_torrent_progress(
         stats
             .live
             .as_ref()
-            .map(|live| live.snapshot.peer_stats.live)
+            .map(|live| usize::try_from(live.snapshot.peer_stats.live).unwrap_or(usize::MAX))
     };
     let total_bytes = if stats.total_bytes == 0 {
         file_len
@@ -486,6 +460,8 @@ fn update_torrent_progress(
         progress.download_bps = download_bps;
         progress.upload_bps = upload_bps;
         progress.peers = peers;
+        progress.file_index = Some(file_index);
+        progress.file_len = Some(file_len);
         progress.file_path = None;
         progress.error = None;
     });
@@ -521,6 +497,42 @@ fn delta_bps(delta_bytes: u64, elapsed: Duration) -> u64 {
     let nanos = elapsed.as_nanos().max(1);
     let bps = u128::from(delta_bytes).saturating_mul(1_000_000_000) / nanos;
     u64::try_from(bps).unwrap_or(u64::MAX)
+}
+
+#[cfg(feature = "embedded-torrent")]
+pub(super) fn completion_error(
+    path: &Path,
+    expected_len: u64,
+    reported_have: Option<u64>,
+) -> Option<String> {
+    if let Some(have) = reported_have
+        && have < expected_len
+    {
+        return Some(format!(
+            "torrent reported {have} of {expected_len} bytes for the selected file"
+        ));
+    }
+    if crate::download::verified_file_len(path, Some(expected_len)).is_some() {
+        return None;
+    }
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Some(format!(
+            "expected {expected_len} bytes, found {} bytes",
+            metadata.len()
+        )),
+        Ok(_) => Some("output path is not a regular file".to_string()),
+        Err(error) => Some(format!("could not inspect output file: {error}")),
+    }
+}
+
+#[cfg(feature = "embedded-torrent")]
+fn stop_preserving_data(
+    runtime: tokio::runtime::Runtime,
+    session: Arc<librqbit::Session>,
+    torrent: Arc<librqbit::ManagedTorrent>,
+    session_dir: &Path,
+) {
+    stop_and_release(runtime, session, Some(torrent), session_dir, false);
 }
 
 #[cfg(feature = "embedded-torrent")]

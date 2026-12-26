@@ -22,8 +22,9 @@ pub mod download {
     pub use crate::download::{
         DownloadProgress, DownloadState, LinkDownloadHandle, LinkDownloadOptions,
         TorrentDownloadHandle, TorrentDownloadOptions, VpnPolicy, start_link_download,
-        start_torrent_download,
+        start_torrent_download, verified_file_len,
     };
+    pub use crate::embedded::{DiscoveryMode, TorrentDiscoveryConfig};
 }
 
 /// Core embedded-torrent API.
@@ -34,13 +35,14 @@ pub mod embedded {
     pub const fn torrent_compiled_in() -> bool {
         cfg!(feature = "embedded-torrent")
     }
+    pub use crate::embedded::{
+        DiscoveryMode, MagnetServeOptions, SERVED_VPN_RECHECK_INTERVAL, TorrentDiscoveryConfig,
+        VpnGateStatus, VpnPolicy, list_interfaces, parse_magnet, vpn_gate_status, vpn_present,
+        wait_served_vpn,
+    };
     #[cfg(feature = "frontend-api")]
     pub use crate::embedded::{
         LiveTorrentStats, ServeSubtitleOptions, ServedMagnet, serve_magnet_subtitled,
-    };
-    pub use crate::embedded::{
-        MagnetServeOptions, SERVED_VPN_RECHECK_INTERVAL, VpnGateStatus, VpnPolicy, list_interfaces,
-        parse_magnet, vpn_gate_status, vpn_present, wait_served_vpn,
     };
 }
 

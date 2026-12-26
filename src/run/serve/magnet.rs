@@ -127,7 +127,9 @@ pub(in crate::run) fn magnet(
                 keep: cli.keep,
                 start_secs,
                 initial_peers: None,
-                disable_dht: false,
+                discovery: crate::embedded::TorrentDiscoveryConfig::public_in(
+                    crate::history::state_dir_for_profile_slug(cli.profile.as_deref()),
+                ),
                 download_limit_bps: None,
                 upload_limit_bps: None,
                 vpn_iface: cli.vpn_iface.as_deref(),
@@ -194,6 +196,9 @@ pub(super) fn serve_magnet_run(
             keep: cli.keep,
             vpn_iface: cli.vpn_iface.as_deref(),
             vpn_policy: policy,
+            discovery: crate::embedded::TorrentDiscoveryConfig::public_in(
+                crate::history::state_dir_for_profile_slug(cli.profile.as_deref()),
+            ),
         },
     )?;
     close_after_serving(

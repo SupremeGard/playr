@@ -11,6 +11,7 @@ use super::super::app_helpers::grid_columns;
 use super::super::components::states::LoadState;
 use super::super::navigation::Page;
 use super::super::pages;
+use super::super::services::settings_service;
 use super::super::state::player_shortcuts::ShortcutHints;
 
 impl VistoraView {
@@ -43,6 +44,11 @@ impl VistoraView {
         pages::settings::render(
             &pages::settings::SettingsRenderInputs {
                 settings: &self.settings_ctl.settings,
+                effective_torrent_discovery: settings_service::effective_torrent_discovery_config(
+                    self.profile_ctx(),
+                    self.settings_ctl.settings.torrent_discovery,
+                )
+                .mode(),
                 player_input: &self.settings_ctl.settings_player,
                 subtitle_input: &self.settings_ctl.settings_subtitle,
                 library_input: &self.settings_ctl.settings_library,
@@ -62,6 +68,7 @@ impl VistoraView {
                 on_cycle_autoplay_countdown: handlers.cycle_autoplay_countdown.clone(),
                 on_playback_settings: handlers.playback_settings.clone(),
                 on_toggle_hash_duplicates: handlers.toggle_hash_setting.clone(),
+                on_toggle_torrent_discovery: handlers.toggle_torrent_discovery.clone(),
                 on_cycle_subtitle_size: handlers.cycle_subtitle_size.clone(),
                 on_subtitle_delay_down: handlers.subtitle_delay_down.clone(),
                 on_subtitle_delay_up: handlers.subtitle_delay_up.clone(),

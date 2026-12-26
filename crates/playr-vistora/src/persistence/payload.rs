@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use super::super::services::history_service::HistoryEntry;
+use super::super::services::history_service::{HistoryEntry, ViewingResumeUpdate};
 use super::super::services::profile::settings_service::UserSettings;
 use super::super::services::ratings_service::RatingChange;
 use super::super::services::watchlist_service::WatchlistChange;
@@ -13,6 +13,7 @@ pub(super) enum StateFile {
     Watchlist,
     Ratings,
     History,
+    ViewingResume,
 }
 
 impl StateFile {
@@ -24,6 +25,7 @@ impl StateFile {
             Self::Watchlist => "watchlist",
             Self::Ratings => "ratings",
             Self::History => "history",
+            Self::ViewingResume => "viewing resume",
         }
     }
 }
@@ -48,6 +50,7 @@ pub(crate) enum PersistPayload {
     Watchlist(Vec<WatchlistChange>),
     Ratings(Vec<RatingChange>),
     History(Vec<HistoryEntry>),
+    ViewingResume(Vec<ViewingResumeUpdate>),
 }
 
 impl PersistPayload {
@@ -59,6 +62,7 @@ impl PersistPayload {
             Self::Watchlist(_) => StateFile::Watchlist,
             Self::Ratings(_) => StateFile::Ratings,
             Self::History(_) => StateFile::History,
+            Self::ViewingResume(_) => StateFile::ViewingResume,
         }
     }
 
@@ -75,6 +79,10 @@ impl PersistPayload {
             (Self::History(mut older), Self::History(new)) => {
                 older.extend(new);
                 Self::History(older)
+            }
+            (Self::ViewingResume(mut older), Self::ViewingResume(new)) => {
+                older.extend(new);
+                Self::ViewingResume(older)
             }
             (_, newer) => newer,
         }

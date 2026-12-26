@@ -1,19 +1,24 @@
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use crate::embedded::pick::TorrentFile;
 use crate::error::{Error, Result};
+
+use crate::embedded::{effective_trackers, filter_initial_peers};
 
 use super::helpers::await_metadata_cancellable;
 use super::selection::TorrentDescription;
 use super::setup::{SetupInput, torrent_rate_limits};
 
 pub(super) fn add_options(input: &SetupInput<'_>) -> librqbit::AddTorrentOptions {
+    let mode = input.discovery.mode();
+    let trackers = effective_trackers(mode, &input.magnet);
+    let initial_peers = filter_initial_peers(mode, input.initial_peers.unwrap_or(&[]));
     librqbit::AddTorrentOptions {
         output_folder: Some(input.setup_dir.to_string_lossy().into_owned()),
         overwrite: true,
-        initial_peers: input.initial_peers.map(<[SocketAddr]>::to_vec),
+        initial_peers: (!initial_peers.is_empty()).then_some(initial_peers),
         ratelimits: torrent_rate_limits(input.download_limit_bps, input.upload_limit_bps),
+        trackers: (!trackers.is_empty()).then_some(trackers),
         ..Default::default()
     }
 }
@@ -33,7 +38,7 @@ pub(super) async fn probe_torrent_with_cancel(
     let response = await_metadata_cancellable(
         input.metadata_deadline,
         session.add_torrent(
-            librqbit::AddTorrent::from_url(input.magnet.clone()),
+            librqbit::AddTorrent::from_url(input.probe_magnet.clone()),
             Some(librqbit::AddTorrentOptions {
                 list_only: true,
                 ..add_options(input)
@@ -61,32 +66,14 @@ pub(super) fn describe_probe(
     let files = response
         .info
         .iter_file_details()
-        .map_err(|e| Error::TorrentFailed {
-            detail: format!("could not list torrent files: {e:#}"),
-        })?
         .enumerate()
-        .map(|(id, details)| {
-            let name = details
-                .filename
-                .to_pathbuf()
-                .map_err(|e| Error::TorrentFailed {
-                    detail: format!("could not read torrent file name: {e:#}"),
-                })?
-                .to_string_lossy()
-                .into_owned();
-            Ok(TorrentFile {
-                id,
-                name,
-                len: details.len,
-            })
+        .map(|(id, details)| TorrentFile {
+            id,
+            name: details.filename.to_pathbuf().to_string_lossy().into_owned(),
+            len: details.len,
         })
-        .collect::<Result<Vec<_>>>()?;
-    let internal_name = response
-        .info
-        .name
-        .as_ref()
-        .and_then(|name| std::str::from_utf8(name.as_ref()).ok())
-        .map(str::to_owned);
+        .collect::<Vec<_>>();
+    let internal_name = response.info.name().map(std::borrow::Cow::into_owned);
     let mut trackers = librqbit::Magnet::parse(&input.magnet)
         .map_err(|e| Error::TorrentFailed {
             detail: format!("could not read magnet trackers: {e:#}"),

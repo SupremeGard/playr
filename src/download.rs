@@ -6,7 +6,7 @@ mod parse;
 mod tests;
 mod torrent;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -48,10 +48,31 @@ pub struct DownloadProgress {
     pub upload_bps: u64,
     /// Connected peers, when the backend reports them.
     pub peers: Option<usize>,
+    /// Selected torrent file index once torrent metadata is resolved.
+    pub file_index: Option<u32>,
+    /// Expected byte length of the selected file once known.
+    pub file_len: Option<u64>,
     /// Final file path once the download completed.
     pub file_path: Option<PathBuf>,
     /// Failure detail when the state is [`DownloadState::Failed`].
     pub error: Option<String>,
+}
+
+/// Return the regular-file length when `path` matches `expected_len`.
+///
+/// A missing, directory, symlink-target-missing, or wrong-sized file returns
+/// `None`, so callers can gate completion on verified bytes on disk.
+#[must_use]
+pub fn verified_file_len(path: &Path, expected_len: Option<u64>) -> Option<u64> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let len = metadata.len();
+    if expected_len.is_some_and(|expected| expected != len) {
+        return None;
+    }
+    Some(len)
 }
 
 impl DownloadProgress {
@@ -63,6 +84,8 @@ impl DownloadProgress {
             download_bps: 0,
             upload_bps: 0,
             peers: None,
+            file_index: None,
+            file_len: None,
             file_path: None,
             error: None,
         }
@@ -81,6 +104,7 @@ pub(crate) fn bounded_error(text: &str) -> String {
 pub(crate) struct DownloadShared {
     progress: Mutex<DownloadProgress>,
     cancel: AtomicBool,
+    stop: AtomicBool,
     paused: AtomicBool,
 }
 
@@ -89,6 +113,7 @@ impl DownloadShared {
         Self {
             progress: Mutex::new(DownloadProgress::resolving()),
             cancel: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
             paused: AtomicBool::new(false),
         }
     }
@@ -106,6 +131,15 @@ impl DownloadShared {
 
     pub(crate) fn request_cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn request_stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "embedded-torrent")]
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
     }
 
     pub(crate) fn set_paused(&self, paused: bool) {

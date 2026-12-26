@@ -21,6 +21,11 @@ pub(crate) use paths::history_path;
 pub use paths::history_path_for_profile;
 pub use paths::resolve_state_home;
 pub(crate) use paths::{canonical_history_path, cli_history_path, default_history_path};
+
+#[must_use]
+pub(crate) fn state_dir_for_profile_slug(profile: Option<&str>) -> std::path::PathBuf {
+    paths::state_dir_for_profile(profile::parse_profile_value(profile).as_deref())
+}
 #[cfg(any(feature = "frontend-api", test))]
 pub use persistence::quarantine_corrupt;
 pub use persistence::{load, save};

@@ -138,6 +138,7 @@ impl SettingsFormState {
             ),
             shortcuts: self.settings.shortcuts.clone(),
             accessibility: self.settings.accessibility.clone(),
+            torrent_discovery: self.settings.torrent_discovery,
         }
         .normalized();
         (settings, cap_invalid)

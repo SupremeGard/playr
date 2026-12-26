@@ -16,6 +16,9 @@ pub(super) fn default_write(ctx: &ProfileContext, payload: &PersistPayload) -> R
         PersistPayload::Watchlist(changes) => watchlist_service::apply_changes(ctx, changes),
         PersistPayload::Ratings(changes) => ratings_service::apply_changes(ctx, changes),
         PersistPayload::History(entries) => history_service::apply_plays(ctx, entries),
+        PersistPayload::ViewingResume(updates) => {
+            history_service::apply_viewing_resume_updates(ctx, updates)
+        }
     }
 }
 

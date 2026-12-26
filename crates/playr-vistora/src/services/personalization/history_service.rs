@@ -12,11 +12,17 @@ use playr::backend::history::{self, HistoryKind};
 pub(crate) use playr::backend::history::{HistoryEntry, SubtitlePref};
 
 mod progress;
+mod viewing_resume;
 
 pub(crate) use progress::{
     completed_episode_coords, completed_watched_keys, format_position, hero_match,
     history_item_is_completed, is_in_progress, is_resumable_position, progress_fraction,
     resumable_position_secs,
+};
+pub(crate) use viewing_resume::{
+    TorrentResumeKey, ViewingResumeStore, ViewingResumeUpdate,
+    apply_updates as apply_viewing_resume_updates, load as load_viewing_resume,
+    resolve_viewing_resume,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +208,15 @@ pub(crate) fn resume_position_from_items(
 ) -> Option<u64> {
     let key = resume_label_key(episode_label);
     resume_positions_from_items(items, title).get(&key).copied()
+}
+
+#[must_use]
+pub(crate) fn media_torrent_resume_key(
+    media: &crate::services::MediaRef,
+) -> Option<TorrentResumeKey> {
+    let infohash = media.external_ids.infohash.as_deref()?;
+    let file_index = media.torrent_file_index?;
+    TorrentResumeKey::new(infohash, file_index)
 }
 
 fn resume_label_key(episode_label: Option<&str>) -> String {

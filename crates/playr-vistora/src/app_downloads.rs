@@ -7,10 +7,11 @@ use super::app::VistoraView;
 use super::pages::downloads::DownloadAction;
 use super::services::downloads_service::{
     self, ClassifiedDownload, DownloadInputKind, EngineDownloadState, LinkStartRequest,
-    MediaDownloadSource, TorrentStartRequest,
+    MediaDownloadSource, TorrentSessionMeta, TorrentStartRequest, verified_completion_status,
 };
 use super::services::playback_service;
-use super::services::{MediaKind, MediaRef};
+use super::services::settings_service;
+use super::services::{ExternalIds, MediaKind, MediaRef};
 use super::state::downloads_state::{
     ActiveDownload, DownloadEntry, DownloadKind, DownloadOrigin, DownloadStatus, can_cancel_status,
     can_pause_status, can_remove_status, can_resume_status, can_retry_status,
@@ -59,10 +60,49 @@ impl VistoraView {
                 }
                 view.downloads_ctl.download_root = root;
                 view.downloads_ctl.download_dir_label = label;
-                for entry in entries {
-                    if view.downloads_ctl.entry(&entry.id).is_none() {
+                let mut auto_resume = Vec::new();
+                let mut folder_missing = false;
+                for mut entry in entries {
+                    let inserted = view.downloads_ctl.entry(&entry.id).is_none();
+                    let should_resume = inserted
+                        && entry.session.resume_on_load
+                        && entry.kind == DownloadKind::Torrent;
+                    entry.session.resume_on_load = false;
+                    if should_resume {
+                        if entry.folder.is_dir() {
+                            auto_resume.push(entry.id.clone());
+                        } else {
+                            entry.status = DownloadStatus::Failed {
+                                message: "Download folder missing; Retry to recreate it"
+                                    .to_string(),
+                            };
+                            folder_missing = true;
+                        }
+                    }
+                    if inserted {
                         view.downloads_ctl.entries.push(entry);
                     }
+                }
+                let had_auto_resume = !auto_resume.is_empty();
+                let mut persist_after_load = folder_missing;
+                for id in auto_resume {
+                    let started = view.restart_download(&id, cx);
+                    if !started
+                        && let Some(entry) = view.downloads_ctl.entry_mut(&id)
+                        && !matches!(entry.status, DownloadStatus::Failed { .. })
+                    {
+                        entry.status = DownloadStatus::Failed {
+                            message: "Download could not resume automatically; Retry to try again"
+                                .to_string(),
+                        };
+                    }
+                    persist_after_load = true;
+                }
+                if had_auto_resume {
+                    view.ensure_download_poll(cx);
+                }
+                if persist_after_load {
+                    view.persist_downloads(cx);
                 }
                 cx.notify();
             });
@@ -250,6 +290,13 @@ impl VistoraView {
             .map_or(DownloadStatus::Resolving, |message| {
                 DownloadStatus::Failed { message }
             });
+        let session = match &origin {
+            DownloadOrigin::Magnet { magnet } => TorrentSessionMeta {
+                infohash: TorrentSessionMeta::infohash_from_magnet(magnet),
+                ..TorrentSessionMeta::default()
+            },
+            _ => TorrentSessionMeta::default(),
+        };
         let entry = DownloadEntry {
             id: id.clone(),
             title: title.clone(),
@@ -261,6 +308,7 @@ impl VistoraView {
             poster_path,
             folder,
             status,
+            session,
         };
         self.downloads_ctl.insert_entry(entry);
         if let Some(message) = folder_error {
@@ -376,9 +424,18 @@ impl VistoraView {
                     );
                     return;
                 };
+                let infohash = match &origin {
+                    DownloadOrigin::Magnet { magnet } => {
+                        TorrentSessionMeta::infohash_from_magnet(magnet)
+                    }
+                    _ => None,
+                };
                 if let Some(entry) = self.downloads_ctl.entry_mut(id) {
                     entry.origin = origin;
                     entry.kind = kind;
+                    if infohash.is_some() {
+                        entry.session.infohash = infohash;
+                    }
                 }
                 self.start_download_engine(id, cx);
                 self.ensure_download_poll(cx);
@@ -404,12 +461,19 @@ impl VistoraView {
     }
 
     fn start_download_engine(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if self.downloads_ctl.active.contains_key(id) {
+            return true;
+        }
         let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
             return false;
         };
         let quality_cap = self.settings_ctl.settings.quality_cap;
         let ytdlp_bin = self.settings_ctl.settings.ytdlp_bin.clone();
         let vpn_iface = self.settings_ctl.settings.vpn_iface.clone();
+        let discovery = settings_service::effective_torrent_discovery_config(
+            self.profile_ctx(),
+            self.settings_ctl.settings.torrent_discovery,
+        );
         let started = match (&entry.origin, entry.kind) {
             (DownloadOrigin::Magnet { magnet }, _) => {
                 downloads_service::start_torrent(&TorrentStartRequest {
@@ -419,6 +483,7 @@ impl VistoraView {
                     episode: entry.episode,
                     file_hint: None,
                     vpn_iface: vpn_iface.as_deref(),
+                    discovery,
                 })
                 .map(|handle| (ActiveDownload::Torrent(handle), DownloadKind::Torrent))
             }
@@ -485,6 +550,15 @@ impl VistoraView {
         if let Some(active) = self.downloads_ctl.active.get(id)
             && active.pause_torrent()
         {
+            let progress = active.progress();
+            if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+                entry.session.apply_progress(&progress);
+                entry.status = DownloadStatus::Paused {
+                    progress_bytes: progress.progress_bytes,
+                    total_bytes: progress.total_bytes,
+                };
+            }
+            self.persist_downloads(cx);
             self.ensure_download_poll(cx);
             cx.notify();
         }
@@ -625,11 +699,10 @@ impl VistoraView {
             return;
         };
         let path = path.clone();
-        if !downloads_service::file_exists(&path) {
+        let verified = verified_completion_status(&path, entry.session.file_len);
+        if !matches!(verified, DownloadStatus::Completed { .. }) {
             if let Some(entry) = self.downloads_ctl.entry_mut(id) {
-                entry.status = DownloadStatus::Failed {
-                    message: "File missing".to_string(),
-                };
+                entry.status = verified;
             }
             self.persist_downloads(cx);
             cx.notify();
@@ -640,6 +713,12 @@ impl VistoraView {
         } else {
             MediaKind::Movie
         };
+        let mut external_ids = ExternalIds::default();
+        let mut torrent_file_index = None;
+        if let Some((infohash, file_index)) = entry.session.resume_identity() {
+            external_ids.infohash = Some(infohash.to_string());
+            torrent_file_index = Some(file_index);
+        }
         let media = MediaRef {
             id: format!("download:{id}"),
             title: entry.title,
@@ -648,6 +727,8 @@ impl VistoraView {
             episode_label: entry.episode_label,
             play_target: Some(path.to_string_lossy().into_owned()),
             poster_path: entry.poster_path,
+            external_ids,
+            torrent_file_index,
             available: true,
             ..MediaRef::default()
         };
@@ -701,24 +782,46 @@ impl VistoraView {
                 persist = true;
                 continue;
             }
-            let Some(new_status) = DownloadStatus::from_progress(&progress) else {
+            let Some(entry_snapshot) = self.downloads_ctl.entry(&id).cloned() else {
+                self.downloads_ctl.active.remove(&id);
+                continue;
+            };
+            let expected_len = progress.file_len.or(entry_snapshot.session.file_len);
+            let Some(new_status) =
+                DownloadStatus::from_progress_with_expected(&progress, expected_len)
+            else {
                 continue;
             };
             let terminal = new_status.is_terminal();
-            let mut completed_entry = None;
-            if let Some(entry) = self.downloads_ctl.entry_mut(&id)
-                && entry.status != new_status
-            {
-                entry.status = new_status;
-                changed = true;
-                if matches!(entry.status, DownloadStatus::Completed { .. }) {
-                    completed_entry = Some(entry.title.clone());
+            let old_badge = entry_snapshot.status.badge_label();
+            let old_was_completed =
+                matches!(entry_snapshot.status, DownloadStatus::Completed { .. });
+            let mut session_changed = false;
+            let mut status_changed = false;
+            let mut newly_completed = None;
+            if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
+                let old_session = entry.session.clone();
+                entry.session.apply_progress(&progress);
+                session_changed = entry.session != old_session;
+                if entry.status != new_status {
+                    entry.status = new_status.clone();
+                    status_changed = true;
+                    if matches!(new_status, DownloadStatus::Completed { .. }) && !old_was_completed
+                    {
+                        newly_completed = Some(entry.title.clone());
+                    }
                 }
+            }
+            if session_changed || status_changed {
+                changed = true;
+            }
+            if session_changed || old_badge != new_status.badge_label() {
+                persist = true;
             }
             if terminal {
                 self.downloads_ctl.active.remove(&id);
                 persist = true;
-                if let Some(title) = completed_entry {
+                if let Some(title) = newly_completed {
                     completed_title = Some(title);
                 }
             }

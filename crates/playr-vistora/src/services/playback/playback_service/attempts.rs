@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use playr::backend::embedded::VpnPolicy;
+use playr::backend::embedded::{TorrentDiscoveryConfig, VpnPolicy};
 use playr::backend::media::is_local_host;
 
 use super::super::mp4_layout::{self, Mp4Layout};
@@ -107,16 +107,18 @@ pub(super) struct HitAttemptConfig<'a> {
     pub(super) vpn_policy: VpnPolicy,
     pub(super) allow_adult: bool,
     pub(super) subtitles: &'a playr::backend::embedded::ServeSubtitleOptions<'a>,
+    pub(super) discovery: TorrentDiscoveryConfig,
 }
 
 impl<'a> HitAttemptConfig<'a> {
-    pub(super) const fn magnet_options(&self) -> MagnetServeOptions<'a> {
+    pub(super) fn magnet_options(&self) -> MagnetServeOptions<'a> {
         MagnetServeOptions {
             vpn_iface: self.vpn_iface,
             vpn_policy: self.vpn_policy,
             season: self.season,
             episode: self.episode,
             subtitles: self.subtitles,
+            discovery: self.discovery.clone(),
         }
     }
 }

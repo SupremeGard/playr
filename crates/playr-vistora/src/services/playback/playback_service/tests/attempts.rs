@@ -396,6 +396,7 @@ fn attempt_config_maps_magnet_options_and_malformed_magnet_retries_before_vpn() 
         vpn_policy: VpnPolicy::Required,
         allow_adult: false,
         subtitles: &subtitles,
+        discovery: playr::backend::embedded::TorrentDiscoveryConfig::local(),
     };
     let defaults = config.magnet_options();
     assert_eq!((defaults.season, defaults.episode), (None, None));
@@ -432,6 +433,7 @@ fn malformed_magnet_is_retry_before_vpn_preflight() {
         season: None,
         episode: None,
         subtitles: &subtitles,
+        discovery: playr::backend::embedded::TorrentDiscoveryConfig::local(),
     };
     let result = start_served_magnet("not a magnet", &options);
     assert!(

@@ -320,6 +320,7 @@ impl PlayerShellState {
                 completed: self.player_completed.then_some(true),
                 watched_secs: watched_secs_since(self.player_session_started_at, now),
             },
+            torrent_resume: history_service::media_torrent_resume_key(media),
         })
     }
 

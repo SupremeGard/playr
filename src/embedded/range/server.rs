@@ -376,7 +376,7 @@ fn stream_body(mut writer: TcpStream, shared: &RangeShared, start: u64, length: 
     let budget = Arc::clone(&shared.budget);
     let file = shared.file;
     handle.block_on(async move {
-        let mut file_stream = match torrent.stream(file.id) {
+        let mut file_stream = match torrent.stream(file.id).await {
             Ok(stream) => stream,
             Err(e) => {
                 debug!(%e, "could not open torrent stream");

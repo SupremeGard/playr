@@ -21,6 +21,7 @@ use super::sanitize::{
     sanitize_autoplay_countdown_secs, sanitize_playback_speed, sanitize_player_volume,
     sanitize_subtitle_delay_secs, sanitize_subtitle_size, valid_quality_cap,
 };
+use playr::backend::download::DiscoveryMode;
 use playr::backend::history;
 
 pub(crate) fn load_for_boot(state_home: Option<&Path>) -> Result<UserSettings> {
@@ -170,6 +171,7 @@ pub(crate) fn to_json_value(settings: &UserSettings) -> Value {
         "artwork_cache_cap_mib": settings.artwork_cache_cap_mib,
         "shortcuts": settings.shortcuts.to_json_value(),
         "accessibility": settings.accessibility.to_json_value(),
+        "torrent_discovery": settings.torrent_discovery.as_str(),
     })
 }
 
@@ -330,7 +332,16 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
             ),
         shortcuts: ShortcutSettings::from_json_value(object.get("shortcuts")),
         accessibility: AccessibilitySettings::from_json_value(object.get("accessibility")),
+        torrent_discovery: parse_torrent_discovery(object),
     }
+}
+
+fn parse_torrent_discovery(object: &serde_json::Map<String, Value>) -> DiscoveryMode {
+    object
+        .get("torrent_discovery")
+        .and_then(Value::as_str)
+        .and_then(DiscoveryMode::parse)
+        .unwrap_or(DiscoveryMode::Public)
 }
 
 #[cfg(test)]

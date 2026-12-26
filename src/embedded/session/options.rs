@@ -7,6 +7,7 @@ pub(crate) const GUI_STREAM_DOWNLOAD_LIMIT_BPS: u32 = 16 * 1024 * 1024;
 pub(crate) const GUI_STREAM_UPLOAD_LIMIT_BPS: u32 = 1024 * 1024;
 
 use super::super::vpn::VpnPolicy;
+use crate::embedded::TorrentDiscoveryConfig;
 use crate::history::SubtitlePref;
 #[cfg(feature = "embedded-torrent")]
 use crate::player::Audio;
@@ -21,7 +22,7 @@ pub(crate) struct EmbeddedOutcome {
 }
 
 /// Options for serving a magnet through the embedded torrent engine.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct MagnetServeOptions<'a> {
     /// Season number to prefer.
     pub season: Option<u32>,
@@ -35,6 +36,8 @@ pub struct MagnetServeOptions<'a> {
     pub vpn_iface: Option<&'a str>,
     /// VPN enforcement policy.
     pub vpn_policy: VpnPolicy,
+    /// Discovery and persistent network-state configuration.
+    pub discovery: TorrentDiscoveryConfig,
 }
 
 /// Running served magnet handle.
@@ -145,7 +148,7 @@ pub struct ServeSubtitleOptions<'a> {
 }
 
 #[cfg(feature = "embedded-torrent")]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct MagnetPlayOptions<'a> {
     pub player_args: &'a [String],
     pub audio: Audio,
@@ -157,7 +160,7 @@ pub(crate) struct MagnetPlayOptions<'a> {
     pub keep: bool,
     pub start_secs: Option<u64>,
     pub initial_peers: Option<&'a [SocketAddr]>,
-    pub disable_dht: bool,
+    pub discovery: TorrentDiscoveryConfig,
     pub download_limit_bps: Option<u32>,
     pub upload_limit_bps: Option<u32>,
     pub vpn_iface: Option<&'a str>,

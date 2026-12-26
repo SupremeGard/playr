@@ -38,6 +38,7 @@ fn magnet_play_options_preserve_serve_fields_and_vpn_policy() {
         keep: true,
         vpn_iface: Some("wg0"),
         vpn_policy: VpnPolicy::AllowAbsent,
+        discovery: crate::embedded::TorrentDiscoveryConfig::public_in("/tmp/playr-test-state"),
     };
     let play = magnet_play_options(&opts);
     assert_eq!(play.player_args, &[] as &[String]);
@@ -50,7 +51,7 @@ fn magnet_play_options_preserve_serve_fields_and_vpn_policy() {
     assert!(play.keep);
     assert_eq!(play.start_secs, None);
     assert!(play.initial_peers.is_none());
-    assert!(!play.disable_dht);
+    assert_eq!(play.discovery, opts.discovery);
     assert_eq!(play.download_limit_bps, None);
     assert_eq!(play.upload_limit_bps, None);
     assert_eq!(play.vpn_iface, Some("wg0"));

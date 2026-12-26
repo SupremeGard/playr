@@ -548,7 +548,7 @@ fn display_file_name(path: &Path) -> String {
 #[must_use]
 pub(crate) fn status_text(status: &DownloadStatus) -> String {
     match status {
-        DownloadStatus::Resolving => "Looking for a source…".to_string(),
+        DownloadStatus::Resolving => "Finding peers…".to_string(),
         DownloadStatus::Downloading {
             progress_bytes,
             total_bytes,
@@ -622,9 +622,12 @@ mod tests {
 
     #[test]
     fn status_text_lines_cover_every_download_state() {
+        assert_eq!(status_text(&DownloadStatus::Resolving), "Finding peers…");
         assert_eq!(
-            status_text(&DownloadStatus::Resolving),
-            "Looking for a source…"
+            status_text(&DownloadStatus::Failed {
+                message: "torrent failed: metadata timed out after 5 minutes; check your connection, confirm seeders, then Retry".to_string(),
+            }),
+            "Failed · torrent failed: metadata timed out after 5 minutes; check your connection, confirm seeders, then Retry"
         );
         assert_eq!(
             status_text(&DownloadStatus::Downloading {
@@ -664,6 +667,32 @@ mod tests {
             "Failed · VPN is required"
         );
         assert_eq!(status_text(&DownloadStatus::Cancelling), "Stopping…");
+    }
+
+    #[test]
+    fn finding_peers_status_offers_cancel_action() {
+        use crate::state::downloads_state::DownloadOrigin;
+
+        let entry = DownloadEntry {
+            id: "resolve1".to_string(),
+            title: "Movie".to_string(),
+            origin: DownloadOrigin::Magnet {
+                magnet: format!("magnet:?xt=urn:btih:{}", "a".repeat(40)),
+            },
+            kind: DownloadKind::Torrent,
+            season: None,
+            episode: None,
+            episode_label: None,
+            poster_path: None,
+            folder: PathBuf::from("/tmp/downloads/resolve1"),
+            status: DownloadStatus::Resolving,
+            session: crate::services::downloads_service::TorrentSessionMeta::default(),
+        };
+        assert_eq!(entry.status.badge_label(), "Finding peers…");
+        assert_eq!(
+            status_actions(&entry),
+            vec![DownloadAction::Cancel("resolve1".to_string())]
+        );
     }
 
     #[test]

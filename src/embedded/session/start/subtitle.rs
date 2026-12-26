@@ -62,7 +62,7 @@ async fn download_subtitle(
         );
         return None;
     }
-    let mut stream = match torrent.stream(subtitle.id) {
+    let mut stream = match torrent.stream(subtitle.id).await {
         Ok(stream) => stream,
         Err(error) => {
             debug!(%error, file = %subtitle.name, "could not open subtitle stream; playing without it");

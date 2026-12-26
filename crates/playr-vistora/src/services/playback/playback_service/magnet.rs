@@ -1,4 +1,4 @@
-use playr::backend::embedded::VpnPolicy;
+use playr::backend::embedded::{TorrentDiscoveryConfig, VpnPolicy};
 
 use super::requests::{LiveStatsCell, ServeCloseHandle, ServeFailure, ServeOutcome, ServeRoute};
 
@@ -14,6 +14,7 @@ pub(super) struct MagnetServeOptions<'a> {
     pub(super) season: Option<u32>,
     pub(super) episode: Option<u32>,
     pub(super) subtitles: &'a playr::backend::embedded::ServeSubtitleOptions<'a>,
+    pub(super) discovery: TorrentDiscoveryConfig,
 }
 
 pub(super) fn start_served_magnet(
@@ -32,6 +33,7 @@ pub(super) fn start_served_magnet(
             keep: false,
             vpn_iface: options.vpn_iface,
             vpn_policy: options.vpn_policy,
+            discovery: options.discovery.clone(),
         },
         options.subtitles,
     )

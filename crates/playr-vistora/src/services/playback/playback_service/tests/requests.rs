@@ -384,3 +384,22 @@ fn playback_outcome_maps_other_errors_to_failed_even_when_text_matches_player_mi
         PlaybackOutcome::Failed(rendered)
     );
 }
+
+#[test]
+fn serve_title_request_new_uses_effective_discovery_for_direct_callers() {
+    use playr::backend::embedded::DiscoveryMode;
+
+    let request = ServeTitleRequest::new("Sintel", "Sintel");
+    assert_eq!(
+        request.discovery.mode(),
+        DiscoveryMode::Local,
+        "test builds force local discovery for direct callers"
+    );
+    assert_eq!(request.discovery.state_dir(), None);
+    let media = MediaRef {
+        title: "Sintel".to_string(),
+        ..MediaRef::default()
+    };
+    let resolved = super::super::serve_title_request_for_media(&media);
+    assert_eq!(resolved.discovery.mode(), DiscoveryMode::Local);
+}

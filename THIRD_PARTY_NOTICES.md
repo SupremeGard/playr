@@ -39,7 +39,7 @@ The `playr-vistora` crate also depends on the workspace crate `playr` 1.9.0 unde
 | fs4 | 1.1.1 | MIT OR Apache-2.0 | |
 | getrandom | 0.4.4 | MIT OR Apache-2.0 | |
 | libc | 0.2.191 | MIT OR Apache-2.0 | |
-| librqbit | 8.1.1 | Apache-2.0 | optional, enabled by default `embedded-torrent` feature |
+| librqbit | 9.0.1 | Apache-2.0 | optional, enabled by default `embedded-torrent` feature |
 | rustls | 0.23.49 | Apache-2.0 OR ISC OR MIT | |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 | |
@@ -132,6 +132,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | async-trait | 0.1.92 | MIT OR Apache-2.0 |
 | atk | 0.18.2 | MIT |
 | atk-sys | 0.18.2 | MIT |
+| atoi | 3.1.1 | MIT |
 | atomic | 0.5.3 | Apache-2.0/MIT |
 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT |
 | atspi | 0.29.0 | Apache-2.0 OR MIT |
@@ -143,15 +144,15 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | avif-serialize | 0.8.9 | BSD-3-Clause |
 | aws-lc-rs | 1.19.0 | ISC AND (Apache-2.0 OR ISC) |
 | aws-lc-sys | 0.47.0 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) |
-| backoff | 0.4.0 | MIT/Apache-2.0 |
+| axum | 0.8.9 | MIT |
+| axum-core | 0.5.6 | MIT |
+| axum-extra | 0.12.6 | MIT |
+| backon | 1.7.0 | Apache-2.0 |
 | backtrace | 0.3.77 | MIT OR Apache-2.0 |
 | base62 | 2.2.6 | MIT |
 | base64 | 0.22.1 | MIT OR Apache-2.0 |
 | base64 | 0.23.1 | MIT OR Apache-2.0 |
 | base64ct | 1.8.3 | Apache-2.0 OR MIT |
-| bincode | 1.3.3 | MIT |
-| bincode | 2.0.1 | MIT |
-| bincode_derive | 2.0.1 | MIT |
 | bit-set | 0.10.0 | Apache-2.0 OR MIT |
 | bit-set | 0.11.1 | Apache-2.0 OR MIT |
 | bit-vec | 0.10.2 | Apache-2.0 OR MIT |
@@ -193,6 +194,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 |
 | cfg_aliases | 0.2.2 | MIT |
 | chacha20 | 0.10.2 | MIT OR Apache-2.0 |
+| chardetng | 1.0.0 | Apache-2.0 OR MIT |
 | chrono | 0.4.46 | MIT OR Apache-2.0 |
 | ciborium | 0.2.2 | Apache-2.0 |
 | ciborium-io | 0.2.2 | Apache-2.0 |
@@ -275,6 +277,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | dlib | 0.5.3 | MIT |
 | document-features | 0.2.12 | MIT OR Apache-2.0 |
 | dom_query | 0.30.0 | MIT |
+| dontfrag | 1.0.2 | MIT OR Apache-2.0 |
 | downcast-rs | 1.2.1 | MIT/Apache-2.0 |
 | dpi | 0.1.2 | Apache-2.0 AND MIT |
 | dtoa | 1.0.11 | MIT OR Apache-2.0 |
@@ -366,6 +369,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | glob | 0.3.4 | MIT OR Apache-2.0 |
 | globset | 0.4.22 | Unlicense OR MIT |
 | globwalk | 0.8.1 | MIT |
+| gloo-timers | 0.4.1 | MIT OR Apache-2.0 |
 | glow | 0.17.0 | MIT OR Apache-2.0 OR Zlib |
 | glutin_wgl_sys | 0.6.1 | Apache-2.0 |
 | gobject-sys | 0.18.0 | MIT |
@@ -434,6 +438,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | http-body | 1.1.0 | MIT |
 | http-body-util | 0.1.5 | MIT |
 | httparse | 1.10.1 | MIT OR Apache-2.0 |
+| httpdate | 1.0.3 | MIT OR Apache-2.0 |
 | hybrid-array | 0.4.16 | MIT OR Apache-2.0 |
 | hyper | 1.13.1 | MIT |
 | hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT |
@@ -482,6 +487,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | itertools | 0.11.0 | MIT OR Apache-2.0 |
 | itertools | 0.13.0 | MIT OR Apache-2.0 |
 | itertools | 0.14.0 | MIT OR Apache-2.0 |
+| itertools | 0.15.0 | MIT OR Apache-2.0 |
 | itoa | 1.0.19 | MIT OR Apache-2.0 |
 | javascriptcore-rs | 1.1.2 | MIT |
 | javascriptcore-rs-sys | 1.1.1 | MIT |
@@ -496,6 +502,8 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | jiff-tzdb-platform | 0.1.3 | Unlicense OR MIT |
 | jiff-tzdb-platform | 1.0.0 | Unlicense OR MIT |
 | jni | 0.21.1 | MIT/Apache-2.0 |
+| jni | 0.22.4 | MIT OR Apache-2.0 |
+| jni-macros | 0.22.4 | MIT OR Apache-2.0 |
 | jni-sys | 0.3.1 | MIT OR Apache-2.0 |
 | jni-sys | 0.4.1 | MIT OR Apache-2.0 |
 | jni-sys-macros | 0.4.1 | MIT OR Apache-2.0 |
@@ -514,16 +522,19 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | libloading | 0.8.9 | ISC |
 | libm | 0.2.16 | MIT |
 | libredox | 0.1.25 | MIT |
-| librqbit | 8.1.1 | Apache-2.0 |
-| librqbit-bencode | 3.1.0 | Apache-2.0 |
-| librqbit-buffers | 4.2.0 | Apache-2.0 |
-| librqbit-clone-to-owned | 3.0.1 | Apache-2.0 |
-| librqbit-core | 5.0.0 | Apache-2.0 |
-| librqbit-dht | 5.3.1 | Apache-2.0 |
-| librqbit-peer-protocol | 4.3.0 | Apache-2.0 |
-| librqbit-sha1-wrapper | 4.1.0 | Apache-2.0 |
-| librqbit-tracker-comms | 3.0.0 | Apache-2.0 |
-| librqbit-upnp | 1.0.0 | Apache-2.0 |
+| librqbit | 9.0.1 | Apache-2.0 |
+| librqbit-bencode | 9.1.0 | Apache-2.0 |
+| librqbit-buffers | 9.1.0 | Apache-2.0 |
+| librqbit-clone-to-owned | 9.1.0 | Apache-2.0 |
+| librqbit-core | 9.1.0 | Apache-2.0 |
+| librqbit-dht | 9.1.0 | Apache-2.0 |
+| librqbit-dualstack-sockets | 0.7.0 | Apache-2.0 |
+| librqbit-lsd | 9.1.0 | Apache-2.0 |
+| librqbit-peer-protocol | 9.1.0 | Apache-2.0 |
+| librqbit-sha1-wrapper | 9.1.0 | Apache-2.0 |
+| librqbit-tracker-comms | 9.1.0 | Apache-2.0 |
+| librqbit-upnp | 9.1.0 | Apache-2.0 |
+| librqbit-utp | 0.7.0 | Apache-2.0 |
 | linebender_resource_handle | 0.1.1 | Apache-2.0 OR MIT |
 | link-section | 0.19.4 | Apache-2.0 OR MIT |
 | linktime-proc-macro | 0.2.3 | Apache-2.0 OR MIT |
@@ -547,11 +558,13 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | markup5ever | 0.40.0 | MIT OR Apache-2.0 |
 | markup5ever_rcdom | 0.3.0 | MIT OR Apache-2.0 |
 | matchers | 0.2.0 | MIT |
+| matchit | 0.8.4 | MIT AND BSD-3-Clause |
 | maybe-rayon | 0.1.1 | MIT |
 | md-5 | 0.10.6 | MIT OR Apache-2.0 |
 | memchr | 2.8.4 | Unlicense OR MIT |
 | memmap2 | 0.9.12 | MIT OR Apache-2.0 |
 | memoffset | 0.9.1 | MIT |
+| metrics | 0.24.6 | MIT |
 | mime | 0.3.18 | MIT OR Apache-2.0 |
 | mime_guess | 2.0.5 | MIT |
 | miniz_oxide | 0.8.9 | MIT OR Zlib OR Apache-2.0 |
@@ -567,6 +580,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 |
 | network-interface | 2.0.5 | MIT OR Apache-2.0 |
 | new_debug_unreachable | 1.0.6 | MIT |
+| nix | 0.30.1 | MIT |
 | no_std_io2 | 0.9.4 | Apache-2.0 OR MIT |
 | nohash-hasher | 0.2.0 | Apache-2.0 OR MIT |
 | nom | 8.0.0 | MIT |
@@ -708,7 +722,6 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | quanta | 0.12.6 | MIT |
 | quick-error | 1.2.3 | MIT/Apache-2.0 |
 | quick-error | 2.0.1 | MIT/Apache-2.0 |
-| quick-xml | 0.37.5 | MIT |
 | quick-xml | 0.41.0 | MIT |
 | quinn | 0.11.12 | MIT OR Apache-2.0 |
 | quinn-proto | 0.11.19 | MIT OR Apache-2.0 |
@@ -729,6 +742,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | rand_xorshift | 0.5.0 | MIT OR Apache-2.0 |
 | range-alloc | 0.1.5 | MIT OR Apache-2.0 |
 | rangemap | 1.9.0 | MIT/Apache-2.0 |
+| rapidhash | 4.5.1 | MIT OR Apache-2.0 |
 | rav1e | 0.8.1 | BSD-2-Clause |
 | ravif | 0.12.0 | BSD-3-Clause |
 | raw-cpuid | 11.6.0 | MIT |
@@ -747,11 +761,12 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 |
 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 |
-| reqwest | 0.12.28 | MIT OR Apache-2.0 |
+| reqwest | 0.13.5 | MIT OR Apache-2.0 |
 | resvg | 0.49.0 | Apache-2.0 OR MIT |
 | rgb | 0.8.53 | MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
-| rlimit | 0.10.2 | MIT |
+| ringbuf | 0.4.8 | MIT/Apache-2.0 |
+| rlimit | 0.11.0 | MIT |
 | ropey | 2.0.0-beta.1 | MIT OR Apache-2.0 |
 | roxmltree | 0.21.3 | MIT OR Apache-2.0 |
 | rust-embed | 8.14.0 | MIT |
@@ -769,6 +784,8 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | rustls-native-certs | 0.8.5 | Apache-2.0 OR ISC OR MIT |
 | rustls-pemfile | 2.2.0 | Apache-2.0 OR ISC OR MIT |
 | rustls-pki-types | 1.16.0 | MIT OR Apache-2.0 |
+| rustls-platform-verifier | 0.7.1 | MIT OR Apache-2.0 |
+| rustls-platform-verifier-android | 0.2.0 | MIT OR Apache-2.0 |
 | rustls-webpki | 0.103.17 | ISC |
 | rustversion | 1.0.23 | MIT OR Apache-2.0 |
 | rusty-fork | 0.3.1 | MIT/Apache-2.0 |
@@ -793,7 +810,9 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | serde_core | 1.0.230 | MIT OR Apache-2.0 |
 | serde_derive | 1.0.230 | MIT OR Apache-2.0 |
 | serde_derive_internals | 0.30.0 | MIT OR Apache-2.0 |
+| serde_html_form | 0.2.8 | MIT |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 |
+| serde_path_to_error | 0.1.20 | MIT OR Apache-2.0 |
 | serde_repr | 0.1.21 | MIT OR Apache-2.0 |
 | serde_spanned | 0.6.9 | MIT OR Apache-2.0 |
 | serde_spanned | 1.1.3 | MIT OR Apache-2.0 |
@@ -810,6 +829,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | signal-hook | 0.4.6 | MIT OR Apache-2.0 |
 | signal-hook-registry | 1.4.9 | MIT OR Apache-2.0 |
 | simd-adler32 | 0.3.10 | MIT |
+| simd_cesu8 | 1.2.1 | Apache-2.0 OR MIT |
 | simd_helpers | 0.1.1 | MIT |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 |
 | similar | 2.7.0 | Apache-2.0 |
@@ -929,7 +949,6 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | unicode-width | 0.2.3 | MIT OR Apache-2.0 |
 | untrusted | 0.7.1 | ISC |
 | untrusted | 0.9.0 | ISC |
-| unty | 0.0.4 | MIT OR Apache-2.0 |
 | ureq | 3.6.0 | MIT OR Apache-2.0 |
 | ureq-proto | 0.7.2 | MIT OR Apache-2.0 |
 | url | 2.5.9 | MIT OR Apache-2.0 |
@@ -946,7 +965,6 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | valuable | 0.1.1 | MIT |
 | version-compare | 0.2.1 | MIT |
 | version_check | 0.9.5 | MIT/Apache-2.0 |
-| virtue | 0.0.18 | MIT |
 | vswhom | 0.1.0 | MIT |
 | vswhom-sys | 0.1.3 | MIT |
 | wait-timeout | 0.2.1 | MIT/Apache-2.0 |
@@ -961,6 +979,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | wasm-bindgen-macro-support | 0.2.130 | MIT OR Apache-2.0 |
 | wasm-bindgen-shared | 0.2.130 | MIT OR Apache-2.0 |
 | wasm-streams | 0.4.2 | MIT OR Apache-2.0 |
+| wasm-streams | 0.5.0 | MIT OR Apache-2.0 |
 | wasm_thread | 0.3.3 | Apache-2.0 OR MIT |
 | wayland-backend | 0.3.17 | MIT |
 | wayland-client | 0.31.15 | MIT |
@@ -975,6 +994,7 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | web_atoms | 0.3.0 | MIT OR Apache-2.0 |
 | webkit2gtk | 2.0.2 | MIT |
 | webkit2gtk-sys | 2.0.2 | MIT |
+| webpki-root-certs | 1.0.12 | CDLA-Permissive-2.0 |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 |
 | webview2-com | 0.39.1 | MIT |
 | webview2-com-macros | 0.8.1 | MIT |

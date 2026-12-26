@@ -6,7 +6,7 @@ use super::super::app::VistoraView;
 use super::super::app_helpers::toggle_autoplay_next_episode;
 use super::super::components;
 use super::super::pages;
-use super::super::services::settings_service;
+use super::super::services::settings_service::{self, DiscoveryMode};
 use super::super::state::player_ui_state::{
     SUBTITLE_OFFSET_STEP_SECS, SubtitleStyle, next_audio_channel_layout, next_audio_passthrough,
     next_repeat_mode, next_replay_gain_mode, next_seek_step_secs, next_subtitle_ass_override,
@@ -288,6 +288,7 @@ impl VistoraView {
         pages::settings::SettingsHandler,
         pages::settings::SettingsHandler,
         pages::settings::SettingsHandler,
+        pages::settings::SettingsHandler,
     ) {
         let on_save_settings: pages::settings::SettingsHandler = {
             let entity = entity.clone();
@@ -326,7 +327,28 @@ impl VistoraView {
                 });
             })
         };
-        (on_save_settings, on_toggle_hash_setting, on_cycle_quality)
+        let on_toggle_torrent_discovery: pages::settings::SettingsHandler = {
+            let entity = entity.clone();
+            Rc::new(move |_window, cx| {
+                entity.update(cx, |view, cx| {
+                    if view.profiles_ctl.writes_blocked() {
+                        return;
+                    }
+                    view.settings_ctl.settings.torrent_discovery =
+                        match view.settings_ctl.settings.torrent_discovery {
+                            DiscoveryMode::Public => DiscoveryMode::Local,
+                            DiscoveryMode::Local => DiscoveryMode::Public,
+                        };
+                    cx.notify();
+                });
+            })
+        };
+        (
+            on_save_settings,
+            on_toggle_hash_setting,
+            on_cycle_quality,
+            on_toggle_torrent_discovery,
+        )
     }
 
     pub(super) fn build_library_handlers(

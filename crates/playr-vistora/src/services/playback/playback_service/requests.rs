@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::services::{MediaKind, MediaRef};
-use playr::backend::embedded::VpnPolicy;
+use crate::services::{MediaKind, MediaRef, settings_service};
+use playr::backend::embedded::{DiscoveryMode, TorrentDiscoveryConfig, VpnPolicy};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PlayRequest {
@@ -143,6 +143,7 @@ pub(crate) struct ServeTitleRequest {
     pub subtitle_lang: Option<String>,
     pub subtitle_pick: Option<usize>,
     pub preferred_magnet: Option<String>,
+    pub discovery: TorrentDiscoveryConfig,
 }
 
 impl ServeTitleRequest {
@@ -161,6 +162,10 @@ impl ServeTitleRequest {
             subtitle_lang: None,
             subtitle_pick: None,
             preferred_magnet: None,
+            discovery: settings_service::effective_torrent_discovery_config(
+                None,
+                DiscoveryMode::Public,
+            ),
         }
     }
 }

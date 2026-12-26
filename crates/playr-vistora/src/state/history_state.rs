@@ -1,6 +1,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::super::services::history_service::{self, HistoryItem};
+use super::super::services::MediaRef;
+use super::super::services::history_service::{
+    self, HistoryItem, ViewingResumeStore, ViewingResumeUpdate,
+};
 use super::super::services::stats_service;
 use super::load_state::LoadState;
 
@@ -14,16 +17,18 @@ pub(crate) struct HistoryState {
     pub(crate) stats_cache: std::cell::RefCell<Option<StatsCache>>,
     pub(crate) watched_keys_cache: std::cell::RefCell<Option<WatchedKeysCache>>,
     pub(crate) history_state: LoadState,
+    pub(crate) viewing_resume: ViewingResumeStore,
 }
 
 impl HistoryState {
-    pub(crate) const fn new(history_state: LoadState) -> Self {
+    pub(crate) fn new(history_state: LoadState) -> Self {
         Self {
             history: Vec::new(),
             history_rev: 0,
             stats_cache: std::cell::RefCell::new(None),
             watched_keys_cache: std::cell::RefCell::new(None),
             history_state,
+            viewing_resume: ViewingResumeStore::default(),
         }
     }
 
@@ -31,6 +36,22 @@ impl HistoryState {
         self.history = items;
         self.history_rev = self.history_rev.wrapping_add(1);
         self.history_state = LoadState::Ready;
+    }
+
+    pub(crate) fn apply_loaded_viewing_resume(&mut self, store: ViewingResumeStore) {
+        self.viewing_resume.merge_loaded(store);
+    }
+
+    pub(crate) fn record_viewing_resume(&mut self, update: ViewingResumeUpdate) {
+        self.viewing_resume.apply(&update);
+    }
+
+    #[must_use]
+    pub(crate) fn resume_position_for_media(&self, media: &MediaRef) -> Option<u64> {
+        let key = history_service::media_torrent_resume_key(media);
+        history_service::resolve_viewing_resume(&self.viewing_resume, key.as_ref(), || {
+            self.resume_position(&media.title, media.episode_label.as_deref())
+        })
     }
 
     #[must_use]
@@ -172,6 +193,7 @@ mod tests {
             stats_cache: std::cell::RefCell::new(None),
             watched_keys_cache: std::cell::RefCell::new(None),
             history_state: super::LoadState::Loading,
+            viewing_resume: ViewingResumeStore::default(),
         };
 
         state.apply_loaded_history(vec![watchlist_enrichment_history(
@@ -201,6 +223,7 @@ mod tests {
             stats_cache: std::cell::RefCell::new(None),
             watched_keys_cache: std::cell::RefCell::new(None),
             history_state: super::LoadState::Ready,
+            viewing_resume: ViewingResumeStore::default(),
         };
 
         let first = state.stats_now();
@@ -270,6 +293,80 @@ mod tests {
     }
 
     #[test]
+    fn resume_position_for_media_prefers_torrent_identity_and_falls_back() {
+        let mut state = HistoryState::new(LoadState::Ready);
+        state.apply_loaded_history(vec![watchlist_enrichment_history(
+            "Download Film",
+            Some(300),
+            Some(3600),
+        )]);
+        let infohash = "a".repeat(40);
+        let key = history_service::TorrentResumeKey::new(&infohash, 2).expect("torrent key");
+        let media = MediaRef {
+            title: "Download Film".to_string(),
+            external_ids: crate::services::ExternalIds {
+                infohash: Some(infohash.clone()),
+                ..Default::default()
+            },
+            torrent_file_index: Some(2),
+            ..MediaRef::default()
+        };
+        assert_eq!(
+            state.resume_position_for_media(&media),
+            Some(300),
+            "torrent without an identity record falls back to existing history resume"
+        );
+        state.record_viewing_resume(history_service::ViewingResumeUpdate {
+            key: key.clone(),
+            position_secs: 540,
+            duration_secs: Some(3600),
+            completed: None,
+            updated_at: 10,
+        });
+        assert_eq!(
+            state.resume_position_for_media(&media),
+            Some(540),
+            "torrent-keyed resume wins over title history"
+        );
+        let moved_copy = MediaRef {
+            title: "Different Title".to_string(),
+            play_target: Some("/new/folder/Movie.mkv".to_string()),
+            external_ids: crate::services::ExternalIds {
+                infohash: Some("A".repeat(40)),
+                ..Default::default()
+            },
+            torrent_file_index: Some(2),
+            ..MediaRef::default()
+        };
+        assert_eq!(
+            state.resume_position_for_media(&moved_copy),
+            Some(540),
+            "identity survives a re-download to a new folder or title"
+        );
+        let local = MediaRef {
+            title: "Download Film".to_string(),
+            ..MediaRef::default()
+        };
+        assert_eq!(
+            state.resume_position_for_media(&local),
+            Some(300),
+            "local and stream resume keeps the history fallback"
+        );
+        state.record_viewing_resume(history_service::ViewingResumeUpdate {
+            key,
+            position_secs: 3600,
+            duration_secs: Some(3600),
+            completed: Some(true),
+            updated_at: 20,
+        });
+        assert_eq!(
+            state.resume_position_for_media(&media),
+            None,
+            "completed torrent record suppresses stale title fallback"
+        );
+    }
+
+    #[test]
     fn history_resume_position_excludes_completed_and_near_end_rows() {
         let mut state = HistoryState::new(LoadState::Ready);
         let done = HistoryItem {
@@ -309,6 +406,7 @@ mod tests {
             stats_cache: std::cell::RefCell::new(None),
             watched_keys_cache: std::cell::RefCell::new(None),
             history_state: super::LoadState::Ready,
+            viewing_resume: ViewingResumeStore::default(),
         };
 
         let first = state.watched_keys();
@@ -354,6 +452,7 @@ mod tests {
             stats_cache: std::cell::RefCell::new(None),
             watched_keys_cache: std::cell::RefCell::new(None),
             history_state: super::LoadState::Ready,
+            viewing_resume: ViewingResumeStore::default(),
         };
         assert_eq!(
             coords_first.completed_episode_coords(),

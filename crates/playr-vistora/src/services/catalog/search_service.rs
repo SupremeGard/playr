@@ -101,6 +101,7 @@ fn to_media_ref(hit: &Hit) -> MediaRef {
         added_at: None,
         progress: None,
         resume_position_secs: None,
+        torrent_file_index: None,
         available: true,
     }
 }

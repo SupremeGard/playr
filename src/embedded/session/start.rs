@@ -30,7 +30,7 @@ pub(super) fn start_embedded(
     include_subtitles: bool,
     player: Option<&Player>,
 ) -> Result<EmbeddedSession> {
-    let MagnetPlayOptions { keep, .. } = *opts;
+    let keep = opts.keep;
 
     ensure_preflight(opts, player)?;
     let vpn = VpnWatch::new(opts.vpn_iface, opts.vpn_policy);

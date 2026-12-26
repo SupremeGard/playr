@@ -278,10 +278,10 @@ pub enum Error {
         detail: String,
     },
 
-    /// No peer served the torrent metadata within the timeout: the
-    /// copy is almost certainly dead (stale seed counts are common).
+    /// No peer served the torrent metadata within the five-minute
+    /// resolution deadline.
     #[error(
-        "torrent failed: timed out waiting for torrent metadata (no peer served it; the copy may be dead)"
+        "torrent failed: metadata timed out after 5 minutes; check your connection, confirm seeders, then Retry"
     )]
     TorrentMetadataTimeout,
 

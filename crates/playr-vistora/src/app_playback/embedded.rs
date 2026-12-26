@@ -156,8 +156,7 @@ impl VistoraView {
 
     pub(super) fn loaded_resume_position(&self, media: &MediaRef) -> Option<u64> {
         self.profile_ctx()?;
-        self.history_ctl
-            .resume_position(&media.title, media.episode_label.as_deref())
+        self.history_ctl.resume_position_for_media(media)
     }
 
     pub(crate) fn close_player(&mut self, cx: &mut Context<Self>) {

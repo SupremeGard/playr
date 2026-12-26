@@ -11,7 +11,7 @@ use crate::pages::settings::ProfileAction;
 use crate::services::playback_service;
 use crate::services::profile::settings_service;
 use crate::services::profile_service::{self, Avatar};
-use crate::services::{MediaKind, MediaRef, history_service, watchlist_service};
+use crate::services::{ExternalIds, MediaKind, MediaRef, history_service, watchlist_service};
 use crate::state::player_ui_state::PlayerUiState;
 
 fn live_media() -> MediaRef {
@@ -93,6 +93,67 @@ fn quit_records_live_session_facts_and_volume_once(cx: &mut TestAppContext) {
     .expect("update_window failed");
     cx.run_until_parked();
     assert_recorded_once(&root);
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn quit_records_torrent_identity_resume_alongside_history(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let root = harness.state_root().to_path_buf();
+    let infohash = "b".repeat(40);
+    let media = MediaRef {
+        title: "Re-downloaded Film".to_string(),
+        kind: MediaKind::Movie,
+        play_target: Some("/tmp/new-folder/Movie.mkv".to_string()),
+        external_ids: ExternalIds {
+            infohash: Some(infohash.clone()),
+            ..Default::default()
+        },
+        torrent_file_index: Some(4),
+        available: true,
+        ..MediaRef::default()
+    };
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            install_live_served_session(view);
+            view.player_ctl.player_media = Some(media);
+            let quit = Quit;
+            view.on_quit(&quit, window, cx);
+        });
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+
+    let ctx = profile_ctx(&root);
+    let history = history_service::list_recent(&ctx);
+    assert_eq!(history.len(), 1, "history play recorded once");
+    assert_eq!(history[0].title, "Re-downloaded Film");
+    assert_eq!(history[0].position_secs, Some(125));
+    let key = history_service::TorrentResumeKey::new(&infohash, 4).expect("torrent key");
+    let persisted = history_service::load_viewing_resume(&ctx);
+    assert_eq!(
+        history_service::resolve_viewing_resume(&persisted, Some(&key), || None),
+        Some(125),
+        "torrent-identity resume survives persistence"
+    );
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        let moved = MediaRef {
+            title: "New Folder Title".to_string(),
+            play_target: Some("/another/download/folder/Movie.mkv".to_string()),
+            external_ids: ExternalIds {
+                infohash: Some(infohash.to_uppercase()),
+                ..Default::default()
+            },
+            torrent_file_index: Some(4),
+            ..MediaRef::default()
+        };
+        assert_eq!(
+            view.history_ctl.resume_position_for_media(&moved),
+            Some(125),
+            "re-downloaded file in a new folder restores the viewing position"
+        );
+    });
 }
 
 fn install_pending_or_failed_serve(view: &mut VistoraView) {
@@ -352,4 +413,102 @@ fn rapid_profile_switch_spawns_one_task_and_releases_after_failure(cx: &mut Test
         );
     });
     cx.run_until_parked();
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn failed_auto_resume_persists_failed_status_across_reloads(cx: &mut TestAppContext) {
+    use crate::services::downloads_service::{self, DownloadStatus};
+
+    let stale_folder = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let stale_for_seed = std::sync::Arc::clone(&stale_folder);
+    let harness = open_shell_with(cx, move |root| {
+        let playr = root.join("playr");
+        let stale = root.join("stale-folder");
+        std::fs::create_dir_all(&stale).expect("stale folder");
+        std::fs::write(stale.join("Movie.mkv"), b"partial").expect("write partial");
+        let missing = root.join("missing-folder");
+        *stale_for_seed.lock().expect("stale folder lock") = Some(stale.clone());
+        let downloads = serde_json::json!([
+            {
+                "id": "stale001",
+                "title": "Stale Magnet",
+                "origin": {"type": "magnet", "value": "magnet:?xt=urn:btih:bad"},
+                "kind": "torrent",
+                "season": null,
+                "episode": null,
+                "episode_label": null,
+                "poster_path": null,
+                "folder": stale.display().to_string(),
+                "infohash": "0123456789abcdef0123456789abcdef01234567",
+                "file_index": 0,
+                "file_len": 16,
+                "outcome": {
+                    "state": "pending",
+                    "progress_bytes": 4,
+                    "total_bytes": 16,
+                    "paused": false,
+                },
+            },
+            {
+                "id": "stale002",
+                "title": "Missing Folder Magnet",
+                "origin": {"type": "magnet", "value": "magnet:?xt=urn:btih:bad"},
+                "kind": "torrent",
+                "season": null,
+                "episode": null,
+                "episode_label": null,
+                "poster_path": null,
+                "folder": missing.display().to_string(),
+                "outcome": {
+                    "state": "pending",
+                    "progress_bytes": 0,
+                    "total_bytes": 0,
+                    "paused": false,
+                },
+            },
+        ]);
+        std::fs::write(
+            playr.join("vistora-downloads.json"),
+            serde_json::to_string(&downloads).expect("downloads json"),
+        )
+        .expect("write downloads");
+    });
+    let root = harness.state_root().to_path_buf();
+    cx.run_until_parked();
+    cx.run_until_parked();
+
+    let ctx = profile_ctx(&root);
+    let loaded = downloads_service::load(&ctx);
+    assert_eq!(loaded.len(), 2);
+    assert!(
+        matches!(
+            &loaded[0].status,
+            DownloadStatus::Failed { message } if message.contains("magnet")
+        ),
+        "invalid magnet auto-resume failure must persist: {:?}",
+        loaded[0].status
+    );
+    assert!(
+        matches!(
+            &loaded[1].status,
+            DownloadStatus::Failed { message } if message.contains("folder missing")
+        ),
+        "missing folder auto-resume failure must persist: {:?}",
+        loaded[1].status
+    );
+    assert!(
+        loaded.iter().all(|entry| !entry.session.resume_on_load),
+        "failed entries must not retry on the next launch"
+    );
+    if let Some(stale) = stale_folder.lock().expect("stale folder lock").clone() {
+        assert!(
+            stale.join("Movie.mkv").is_file(),
+            "failed auto-resume must not delete existing partial data"
+        );
+    }
+    let reloaded = downloads_service::load(&ctx);
+    assert!(reloaded.iter().all(|entry| {
+        matches!(entry.status, DownloadStatus::Failed { .. }) && !entry.session.resume_on_load
+    }));
 }
