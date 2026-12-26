@@ -14,8 +14,8 @@ use super::ffi::{
     Event, MPV_ERROR_AO_INIT_FAILED, MPV_ERROR_VO_INIT_FAILED, Mpv, NodeValue, RenderBuffer,
 };
 use super::observed::{
-    ObservedProperties, observed_video_rotation, parse_audio_device_list, parse_tracks,
-    rotation_from_track_list, rotation_from_video_params,
+    OBSERVED_PROPERTIES, ObservedProperties, observed_video_rotation, parse_audio_device_list,
+    parse_tracks, rotation_from_track_list, rotation_from_video_params,
 };
 use super::render::{
     DecodeMode, FrameFreshness, FrameMailbox, FrameUploadOutcome, HWDEC_ENV,
@@ -183,24 +183,29 @@ fn full_observations() -> NativeObservations {
         ]),
         media_info: Some(MediaInfo {
             container: Some("matroska,webm".to_string()),
+            file_size_bytes: Some(2_147_483_648),
             video_codec: Some("h264".to_string()),
             video_width: Some(1920),
             video_height: Some(1080),
             video_fps: Some(23.976),
+            video_fps_estimated: Some(23.976),
             video_bitrate_bps: Some(8_000_000),
             video_pixel_format: Some("yuv420p".to_string()),
             video_color_matrix: Some("bt709".to_string()),
             video_color_transfer: Some("bt709".to_string()),
             video_color_primaries: Some("bt709".to_string()),
             video_color_range: Some("tv".to_string()),
-            video_decoder: Some("vaapi".to_string()),
+            video_decoder: Some("h264".to_string()),
+            video_hwdec: Some("vaapi".to_string()),
             audio_codec: Some("aac".to_string()),
             audio_channels: Some(6),
+            audio_channel_layout: Some("5.1".to_string()),
             audio_sample_rate: Some(48_000),
             audio_bitrate_bps: Some(384_000),
             dropped_frames: Some(2),
             decoder_dropped_frames: Some(1),
             buffered_secs: Some(8.0),
+            cache_paused: Some(false),
             av_sync_secs: Some(-0.012),
         }),
     }
@@ -277,10 +282,15 @@ fn native_observations_map_into_player_snapshot_fields() {
     );
     let media = snapshot.media_info.as_ref().expect("media info parsed");
     assert_eq!(media.container.as_deref(), Some("matroska,webm"));
+    assert_eq!(media.file_size_bytes, Some(2_147_483_648));
     assert_eq!(media.video_codec.as_deref(), Some("h264"));
     assert_eq!(media.video_width, Some(1920));
+    assert_eq!(media.video_fps_estimated, Some(23.976));
     assert_eq!(media.audio_channels, Some(6));
-    assert_eq!(media.video_decoder.as_deref(), Some("vaapi"));
+    assert_eq!(media.audio_channel_layout.as_deref(), Some("5.1"));
+    assert_eq!(media.video_decoder.as_deref(), Some("h264"));
+    assert_eq!(media.video_hwdec.as_deref(), Some("vaapi"));
+    assert_eq!(media.cache_paused, Some(false));
 
     let mut paused_for_cache = full_observations();
     paused_for_cache.paused_for_cache = true;
@@ -652,6 +662,20 @@ fn native_backend_defaults_and_source_mismatch_are_safe() {
     let mut defaulted = NativeBackend::default();
     defaulted.detach_surface();
     assert!(!defaulted.is_mounted());
+}
+
+#[test]
+fn native_observation_payload_carries_inspector_fields() {
+    let payload: serde_json::Value = serde_json::from_str(&full_observations().payload_json())
+        .expect("native payload is valid JSON");
+    assert_eq!(payload["media"]["file_size_bytes"], 2_147_483_648_u64);
+    assert_eq!(payload["media"]["video_fps_estimated"], 23.976);
+    assert_eq!(payload["media"]["video_decoder"], "h264");
+    assert_eq!(payload["media"]["video_hwdec"], "vaapi");
+    assert_eq!(payload["media"]["audio_channel_layout"], "5.1");
+    assert_eq!(payload["media"]["cache_paused"], false);
+    assert!(OBSERVED_PROPERTIES.contains(&"file-size"));
+    assert!(OBSERVED_PROPERTIES.contains(&"estimated-vf-fps"));
 }
 
 #[test]
@@ -1629,6 +1653,23 @@ fn numeric_value(value: &NodeValue) -> Option<f64> {
         NodeValue::Int(number) => Some(*number as f64),
         _ => None,
     }
+}
+
+#[test]
+fn native_mpv_accepts_direct_video_decoder_and_video_params_observation() {
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
+    let mpv = create_mpv(DecodeMode::Software).expect("native mpv initializes without display");
+    mpv.observe_property_node(0, "current-tracks/video/decoder")
+        .expect("direct video decoder property path is observable");
+    mpv.observe_property_node(0, "video-params")
+        .expect("video-params property is observable");
+    assert_eq!(
+        mpv.get_property_node("current-tracks/video/decoder"),
+        None,
+        "decoder property is unavailable before media is loaded"
+    );
 }
 
 #[test]

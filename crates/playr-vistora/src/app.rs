@@ -139,6 +139,7 @@ impl VistoraView {
             .on_action(cx.listener(Self::on_player_cycle_speed))
             .on_action(cx.listener(Self::on_player_next_episode))
             .on_action(cx.listener(Self::on_player_prev_episode))
+            .on_action(cx.listener(Self::on_player_toggle_info))
             .on_action(cx.listener(Self::on_player_back))
             .on_key_down(cx.listener(Self::on_player_digit_key_down))
             .on_key_down(cx.listener(Self::on_player_speed_hold_key_down))

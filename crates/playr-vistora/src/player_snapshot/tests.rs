@@ -68,24 +68,29 @@ fn parse_player_snapshot_parses_rich_tracks_chapters_and_media_info() {
         ],
         "media": {
             "container": "matroska,webm",
+            "file_size_bytes": 8_589_934_592_u64,
             "video_codec": "hevc",
             "video_width": 3840,
             "video_height": 2160,
             "video_fps": 23.976,
+            "video_fps_estimated": 59.94,
             "video_bitrate_bps": 40_000_000,
             "video_pixel_format": "yuv420p10le",
             "video_color_matrix": "bt2020nc",
             "video_color_transfer": "smpte2084",
             "video_color_primaries": "bt2020",
             "video_color_range": "limited",
-            "video_decoder": "vaapi",
+            "video_decoder": "hevc",
+            "video_hwdec": "vaapi",
             "audio_codec": "eac3",
             "audio_channels": 6,
+            "audio_channel_layout": "5.1",
             "audio_sample_rate": 48_000,
             "audio_bitrate_bps": 640_000,
             "dropped_frames": 2,
             "decoder_dropped_frames": 1,
             "buffered_secs": 12.5,
+            "cache_paused": true,
             "av_sync_secs": 0.004,
         }
     }));
@@ -137,24 +142,29 @@ fn parse_player_snapshot_parses_rich_tracks_chapters_and_media_info() {
     );
     let media = snap.media_info.as_ref().expect("media info parsed");
     assert_eq!(media.container.as_deref(), Some("matroska,webm"));
+    assert_eq!(media.file_size_bytes, Some(8_589_934_592));
     assert_eq!(media.video_codec.as_deref(), Some("hevc"));
     assert_eq!(media.video_width, Some(3840));
     assert_eq!(media.video_height, Some(2160));
     assert_eq!(media.video_fps, Some(23.976));
+    assert_eq!(media.video_fps_estimated, Some(59.94));
     assert_eq!(media.video_bitrate_bps, Some(40_000_000));
     assert_eq!(media.video_pixel_format.as_deref(), Some("yuv420p10le"));
     assert_eq!(media.video_color_matrix.as_deref(), Some("bt2020nc"));
     assert_eq!(media.video_color_transfer.as_deref(), Some("smpte2084"));
     assert_eq!(media.video_color_primaries.as_deref(), Some("bt2020"));
     assert_eq!(media.video_color_range.as_deref(), Some("limited"));
-    assert_eq!(media.video_decoder.as_deref(), Some("vaapi"));
+    assert_eq!(media.video_decoder.as_deref(), Some("hevc"));
+    assert_eq!(media.video_hwdec.as_deref(), Some("vaapi"));
     assert_eq!(media.audio_codec.as_deref(), Some("eac3"));
     assert_eq!(media.audio_channels, Some(6));
+    assert_eq!(media.audio_channel_layout.as_deref(), Some("5.1"));
     assert_eq!(media.audio_sample_rate, Some(48_000));
     assert_eq!(media.audio_bitrate_bps, Some(640_000));
     assert_eq!(media.dropped_frames, Some(2));
     assert_eq!(media.decoder_dropped_frames, Some(1));
     assert_eq!(media.buffered_secs, Some(12.5));
+    assert_eq!(media.cache_paused, Some(true));
     assert_eq!(media.av_sync_secs, Some(0.004));
 }
 
@@ -870,4 +880,93 @@ fn reconcile_applies_audio_and_rate_to_ui_state() {
     let unknown = parse_player_snapshot(&serde_json::json!({ "ac": -1, "aa": -1 }));
     reconcile_player_snapshot_fields(&mut state, &unknown, &mut completed, &mut rate, true);
     assert_eq!(state.audio_track_count, -1);
+}
+
+#[test]
+fn reconcile_replaces_media_info_when_switching_sources_and_clears_unknown_fields() {
+    let mut ui = PlayerUiState {
+        media_info_available: true,
+        ..PlayerUiState::default()
+    };
+    let mut completed = false;
+    let mut rate = 1.0_f32;
+    let first = parse_player_snapshot(&serde_json::json!({
+        "st": 1,
+        "media": {
+            "container": "matroska,webm",
+            "file_size_bytes": 4_294_967_296_u64,
+            "video_codec": "hevc",
+            "video_fps_estimated": 23.976,
+            "video_hwdec": "vaapi",
+            "audio_codec": "eac3",
+            "audio_channel_layout": "5.1",
+            "dropped_frames": 4,
+            "buffered_secs": 12.5,
+            "cache_paused": true,
+            "av_sync_secs": -0.012,
+        }
+    }));
+    reconcile_player_snapshot_fields(&mut ui, &first, &mut completed, &mut rate, true);
+    assert_eq!(ui.media_info.container.as_deref(), Some("matroska,webm"));
+    assert_eq!(ui.media_info.file_size_bytes, Some(4_294_967_296));
+    assert_eq!(ui.media_info.cache_paused, Some(true));
+
+    let second = parse_player_snapshot(&serde_json::json!({
+        "st": 2,
+        "media": {
+            "container": "mp4",
+            "file_size_bytes": 1_048_576,
+            "video_codec": "h264",
+            "video_fps": 30.0,
+            "video_hwdec": "no",
+            "audio_codec": "aac",
+        }
+    }));
+    reconcile_player_snapshot_fields(&mut ui, &second, &mut completed, &mut rate, true);
+    assert_eq!(ui.media_info.container.as_deref(), Some("mp4"));
+    assert_eq!(ui.media_info.file_size_bytes, Some(1_048_576));
+    assert_eq!(ui.media_info.video_codec.as_deref(), Some("h264"));
+    assert_eq!(ui.media_info.video_fps, Some(30.0));
+    assert_eq!(ui.media_info.video_hwdec.as_deref(), Some("no"));
+    assert_eq!(ui.media_info.video_fps_estimated, None);
+    assert_eq!(ui.media_info.audio_codec.as_deref(), Some("aac"));
+    assert_eq!(ui.media_info.audio_channel_layout, None);
+    assert_eq!(ui.media_info.dropped_frames, None);
+    assert_eq!(ui.media_info.buffered_secs, None);
+    assert_eq!(ui.media_info.av_sync_secs, None);
+
+    let unavailable = parse_player_snapshot(&serde_json::json!({ "st": 3 }));
+    reconcile_player_snapshot_fields(&mut ui, &unavailable, &mut completed, &mut rate, true);
+    assert_eq!(
+        ui.media_info.container.as_deref(),
+        Some("mp4"),
+        "legacy snapshots without media preserve existing media info"
+    );
+
+    let cleared = parse_player_snapshot(&serde_json::json!({ "st": 4, "media": {} }));
+    reconcile_player_snapshot_fields(&mut ui, &cleared, &mut completed, &mut rate, true);
+    assert_eq!(ui.media_info, MediaInfo::default());
+}
+
+#[test]
+fn parse_player_snapshot_sanitizes_new_media_info_fields() {
+    let snap = parse_player_snapshot(&serde_json::json!({
+        "media": {
+            "file_size_bytes": 0,
+            "video_fps_estimated": -1.0,
+            "video_hwdec": "  vaapi\n ",
+            "audio_channel_layout": "\t",
+            "audio_bitrate_bps": 0,
+            "cache_paused": true,
+            "av_sync_secs": 0.006,
+        }
+    }));
+    let media = snap.media_info.as_ref().expect("media info parsed");
+    assert_eq!(media.file_size_bytes, None);
+    assert_eq!(media.video_fps_estimated, None);
+    assert_eq!(media.video_hwdec.as_deref(), Some("vaapi"));
+    assert_eq!(media.audio_channel_layout, None);
+    assert_eq!(media.audio_bitrate_bps, None);
+    assert_eq!(media.cache_paused, Some(true));
+    assert_eq!(media.av_sync_secs, Some(0.006));
 }

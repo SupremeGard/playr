@@ -6,6 +6,7 @@ mod audio;
 mod audio_effects;
 mod controls;
 mod drag;
+mod info;
 mod media;
 mod menu;
 mod state;

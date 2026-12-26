@@ -171,6 +171,82 @@ mod tests {
     }
 
     #[test]
+    fn player_shell_state_apply_snapshot_updates_media_info_live_and_on_file_switch() {
+        let mut state = player_shell_state_fixture();
+        state.ui = PlayerUiState {
+            media_info_available: true,
+            ..PlayerUiState::default()
+        };
+        let mut empty_polls = 0;
+        let mut had_error_note = false;
+        let apply = |state: &mut crate::player_shell::PlayerShellState,
+                     snapshot: &PlayerSnapshot,
+                     empty_polls: &mut u32,
+                     had_error_note: &mut bool| {
+            state.apply_player_snapshot(
+                snapshot,
+                SnapshotTracker {
+                    session: 0,
+                    empty_polls,
+                    had_error_note,
+                },
+                true,
+                true,
+            );
+        };
+        let first = crate::player_snapshot::parse_player_snapshot(&serde_json::json!({
+            "st": 1,
+            "t": 5.0,
+            "d": 60.0,
+            "media": {
+                "container": "matroska,webm",
+                "video_codec": "hevc",
+                "audio_codec": "eac3",
+                "dropped_frames": 0,
+                "buffered_secs": 12.0,
+            }
+        }));
+        apply(&mut state, &first, &mut empty_polls, &mut had_error_note);
+        assert_eq!(
+            state.ui.media_info.container.as_deref(),
+            Some("matroska,webm")
+        );
+        assert_eq!(state.ui.media_info.dropped_frames, Some(0));
+
+        let switching = crate::player_snapshot::parse_player_snapshot(&serde_json::json!({
+            "st": 2,
+            "t": 0.0,
+            "d": 90.0,
+            "media": {
+                "container": "mp4",
+                "video_codec": "h264",
+                "audio_codec": "aac",
+                "av_sync_secs": 0.005,
+            }
+        }));
+        apply(
+            &mut state,
+            &switching,
+            &mut empty_polls,
+            &mut had_error_note,
+        );
+        assert_eq!(state.ui.media_info.container.as_deref(), Some("mp4"));
+        assert_eq!(state.ui.media_info.video_codec.as_deref(), Some("h264"));
+        assert_eq!(state.ui.media_info.audio_codec.as_deref(), Some("aac"));
+        assert_eq!(state.ui.media_info.dropped_frames, None);
+        assert_eq!(state.ui.media_info.buffered_secs, None);
+        assert_eq!(state.ui.media_info.av_sync_secs, Some(0.005));
+
+        let cleared = state.reset_session(1.0);
+        assert!(cleared.is_none());
+        assert_eq!(
+            state.ui.media_info,
+            crate::state::player_ui_state::MediaInfo::default()
+        );
+        assert!(!state.ui.media_info_available);
+    }
+
+    #[test]
     fn player_shell_state_apply_snapshot_applies_position_and_duration_to_ui() {
         let mut state = player_shell_state_fixture();
         state.ui = PlayerUiState::default();

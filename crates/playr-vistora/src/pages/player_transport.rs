@@ -360,6 +360,23 @@ fn video_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> But
         })
 }
 
+fn info_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
+    let open = state.is_menu_open(PlayerMenu::Info);
+    let handler = on_command.clone();
+    Button::new("player-toggle-info")
+        .ghost()
+        .small()
+        .icon(IconName::Info)
+        .accessibility_label("Media information")
+        .selected(open)
+        .toggled(open)
+        .aria_expanded(open)
+        .disabled(!state.can_embed)
+        .on_click(move |_, window, cx| {
+            handler(PlayerCommand::ToggleInfo, window, cx);
+        })
+}
+
 fn options_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.is_menu_open(PlayerMenu::Options);
     let handler = on_command.clone();
@@ -431,6 +448,9 @@ pub(crate) fn right_controls(
         controls.push(video_toggle_button(state, on_command).into_any_element());
     }
     controls.push(options_toggle_button(state, on_command).into_any_element());
+    if state.media_info_available {
+        controls.push(info_toggle_button(state, on_command).into_any_element());
+    }
     if !state.chapters.is_empty() {
         controls.push(chapters_toggle_button(state, on_command).into_any_element());
     }

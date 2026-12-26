@@ -20,10 +20,11 @@ use crate::state::player_ui_state::{
     AUDIO_DELAY_STEP_SECS, AUDIO_EARLIER_LABEL, AUDIO_LATER_LABEL, AudioEffectControl,
     AudioEffectsCommand, AudioOutputDeviceSelection, CUSTOM_AUDIO_FILTERS_INVALID_NOTE,
     CUSTOM_VIDEO_FILTERS_INVALID_NOTE, EQ_DB_STEP, FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL,
-    PITCH_STEP_SEMITONES, PREAMP_DB_STEP, PlayerCommand, PlayerMenuAudioDevice,
-    PlayerMenuAudioEffects, PlayerMenuAudioTrack, PlayerMenuChapter, PlayerMenuKind,
-    PlayerMenuModel, PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack, PlayerMenuVideo,
-    STEREO_AMOUNT_STEP, SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_STEP_SECS,
+    INFO_EMPTY_MESSAGE, INFO_PANEL_TITLE, PITCH_STEP_SEMITONES, PREAMP_DB_STEP, PlayerCommand,
+    PlayerMenuAudioDevice, PlayerMenuAudioEffects, PlayerMenuAudioTrack, PlayerMenuChapter,
+    PlayerMenuInfo, PlayerMenuInfoRow, PlayerMenuKind, PlayerMenuModel,
+    PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack, PlayerMenuVideo, STEREO_AMOUNT_STEP,
+    SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_STEP_SECS,
     SUBTITLE_SEARCH_BACK_LABEL, SUBTITLE_SEARCH_CANCEL_LABEL, SUBTITLE_SEARCH_CLOSE_LABEL,
     SUBTITLE_SEARCH_IDLE_HINT, SUBTITLE_SEARCH_PANEL_LABEL, SUBTITLE_SEARCH_RETRY_LABEL,
     SUBTITLE_SEARCH_SETTINGS_LABEL, SUBTITLE_SEARCH_SUBMIT_LABEL, SubtitleSearchPhaseKind,
@@ -118,6 +119,13 @@ pub(crate) fn menu_elements(
                 cx,
             )
         }
+        PlayerMenuKind::Info => {
+            let info = model
+                .info
+                .as_ref()
+                .expect("info menu model includes media information");
+            info_panel(info, on_command, placement, cx)
+        }
     };
     vec![backdrop(on_command, placement.chrome_height), panel]
 }
@@ -159,6 +167,7 @@ fn panel_root(
         .id(id)
         .role(Role::Dialog)
         .aria_label(aria_label)
+        .focusable()
         .occlude()
         .absolute()
         .right(px(style::MENU_EDGE_PX))
@@ -3263,6 +3272,93 @@ fn audio_input_block(
                 .child(label),
         )
         .child(Input::new(input).id(id).aria_label(aria_label))
+        .into_any_element()
+}
+
+fn info_panel(
+    info: &PlayerMenuInfo,
+    on_command: &PlayerHandler,
+    placement: MenuPlacement,
+    cx: &App,
+) -> AnyElement {
+    let mut children = vec![panel_header(
+        HeaderSpec {
+            title: INFO_PANEL_TITLE,
+            icon: IconName::Info,
+            meta: None,
+            close_id: "player-info-close",
+            close_label: "Close media information",
+            on_command,
+        },
+        cx,
+    )];
+    if info.is_empty() {
+        children.push(info_empty_row(cx));
+    } else {
+        for group in &info.groups {
+            children.push(section_label(group.title, cx));
+            for row in &group.rows {
+                children.push(info_row(row, cx));
+            }
+        }
+    }
+    panel_root(
+        "player-info-panel",
+        INFO_PANEL_TITLE,
+        placement,
+        children,
+        cx,
+    )
+}
+
+fn info_row(row: &PlayerMenuInfoRow, cx: &App) -> AnyElement {
+    h_flex()
+        .id(format!("player-info-row-{}", row.id))
+        .role(Role::Label)
+        .aria_label(row.aria_label.clone())
+        .w_full()
+        .min_w_0()
+        .min_h(rems(style::MENU_INFO_ROW_MIN_HEIGHT_REMS))
+        .flex_shrink_0()
+        .items_start()
+        .gap(rems(style::MENU_INFO_ROW_GAP_REMS))
+        .px(rems(style::MENU_ROW_PADDING_REMS))
+        .py(rems(style::MENU_INFO_ROW_PADDING_Y_REMS))
+        .text_size(rems(style::MENU_VALUE_TEXT_REMS))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(cx.theme().muted_foreground)
+                .child(row.label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child(row.value.clone()),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+fn info_empty_row(cx: &App) -> AnyElement {
+    h_flex()
+        .id("player-info-empty")
+        .role(Role::Note)
+        .aria_label(INFO_EMPTY_MESSAGE)
+        .w_full()
+        .min_w_0()
+        .min_h(rems(style::MENU_INFO_ROW_MIN_HEIGHT_REMS))
+        .flex_shrink_0()
+        .items_center()
+        .px(rems(style::MENU_ROW_PADDING_REMS))
+        .py(rems(style::MENU_INFO_ROW_PADDING_Y_REMS))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+        .text_color(cx.theme().muted_foreground)
+        .child(INFO_EMPTY_MESSAGE)
+        .test_support()
         .into_any_element()
 }
 

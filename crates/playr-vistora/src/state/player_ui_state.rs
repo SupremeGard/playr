@@ -48,7 +48,10 @@ pub(crate) use chapters::ab_loop_target;
 pub(crate) use chapters::{ab_marker_after_set, current_chapter_index};
 #[cfg(test)]
 pub(crate) use chapters::{next_chapter_target, prev_chapter_target};
-pub(crate) use info::{MediaInfo, PlayerTrack, TrackId, TrackKind};
+pub(crate) use info::{
+    INFO_EMPTY_MESSAGE, INFO_PANEL_TITLE, MediaInfo, PlayerMenuInfo, PlayerMenuInfoRow,
+    PlayerTrack, TrackId, TrackKind,
+};
 #[cfg(test)]
 pub(crate) use media::format_audio_track_label;
 pub(crate) use media::{

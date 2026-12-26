@@ -442,6 +442,11 @@ impl VistoraView {
                 .backend
                 .capabilities()
                 .supports(super::super::player_backend::PlayerCapability::SubtitleSearch),
+            media_info_available: self
+                .player_ctl
+                .backend
+                .capabilities()
+                .supports(super::super::player_backend::PlayerCapability::MediaInfo),
             video_adjust_available: self
                 .player_ctl
                 .backend

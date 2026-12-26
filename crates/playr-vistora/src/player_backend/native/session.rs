@@ -1142,11 +1142,8 @@ impl NativeSession {
             .subtitle_url
             .as_deref()
             .and_then(subtitle_source_path);
-        self.properties.track_list = None;
-        self.properties.video_params = None;
-        self.properties.vid = None;
-        self.properties.width = None;
-        self.properties.height = None;
+        self.properties.clear_media_metadata();
+        self.properties.secondary_sid = None;
         self.applied_video_plan = None;
         self.apply_video_plan();
         self.applied_audio_plan = None;
@@ -1155,7 +1152,6 @@ impl NativeSession {
             "clear secondary subtitle",
             self.mpv.set_property_string("secondary-sid", "no"),
         );
-        self.properties.secondary_sid = None;
         let path = mpv_source_path(&source.url);
         if path.trim().is_empty() {
             self.load_error = Some(NativeFailure::media_load("empty media source"));

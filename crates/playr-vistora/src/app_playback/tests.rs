@@ -8,6 +8,8 @@ use crate::services::remux_service::CodecProbe;
 mod external;
 #[cfg(feature = "vistora-tests")]
 mod local_subtitles;
+#[cfg(feature = "vistora-tests")]
+mod media_info;
 
 #[test]
 fn loopback_http_sources_are_recognized_for_direct_crop_probing() {

@@ -7,7 +7,8 @@ use super::super::app::VistoraView;
 use super::super::app_helpers::{PlayerKeyAction, player_chrome_desired, player_key_action};
 use super::super::navigation::{
     Page, PlayerBack, PlayerCycleSpeed, PlayerFullscreen, PlayerMute, PlayerNextEpisode,
-    PlayerPrevEpisode, PlayerSeekBack, PlayerSeekForward, PlayerVolumeDown, PlayerVolumeUp, Quit,
+    PlayerPrevEpisode, PlayerSeekBack, PlayerSeekForward, PlayerToggleInfo, PlayerVolumeDown,
+    PlayerVolumeUp, Quit,
 };
 use super::super::player_shell::HoldInput;
 use super::super::state::player_ui_state::{PlayerCommand, percent_seek_target, volume_after_step};
@@ -111,6 +112,15 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         self.handle_player_command(PlayerCommand::PrevEpisode, window, cx);
+    }
+
+    pub(crate) fn on_player_toggle_info(
+        &mut self,
+        _: &PlayerToggleInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_player_command(PlayerCommand::ToggleInfo, window, cx);
     }
 
     pub(crate) fn on_player_digit_key_down(

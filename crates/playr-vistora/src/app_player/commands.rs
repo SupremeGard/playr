@@ -57,6 +57,7 @@ enum PrefsCommand {
     ToggleChapterList,
     ToggleOptions,
     ToggleTracks,
+    ToggleInfo,
     SetLoopA,
     SetLoopB,
     ClearLoop,
@@ -213,6 +214,7 @@ impl PlayerCommandGroup {
             PlayerCommand::ToggleChapterList => Self::Prefs(PrefsCommand::ToggleChapterList),
             PlayerCommand::ToggleOptions => Self::Prefs(PrefsCommand::ToggleOptions),
             PlayerCommand::ToggleTracks => Self::Prefs(PrefsCommand::ToggleTracks),
+            PlayerCommand::ToggleInfo => Self::Prefs(PrefsCommand::ToggleInfo),
             PlayerCommand::SetLoopA => Self::Prefs(PrefsCommand::SetLoopA),
             PlayerCommand::SetLoopB => Self::Prefs(PrefsCommand::SetLoopB),
             PlayerCommand::ClearLoop => Self::Prefs(PrefsCommand::ClearLoop),
@@ -653,6 +655,10 @@ impl VistoraView {
             PrefsCommand::ToggleTracks => {
                 self.reset_player_subtitle_search();
                 self.player_ctl.ui.toggle_menu(PlayerMenu::Tracks);
+            }
+            PrefsCommand::ToggleInfo => {
+                self.reset_player_subtitle_search();
+                self.player_ctl.ui.toggle_menu(PlayerMenu::Info);
             }
             PrefsCommand::SetLoopA | PrefsCommand::SetLoopB => {
                 let is_b = matches!(command, PrefsCommand::SetLoopB);

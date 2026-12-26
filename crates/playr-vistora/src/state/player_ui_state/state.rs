@@ -104,6 +104,7 @@ pub(crate) enum PlayerCommand {
     ToggleChapterList,
     ToggleOptions,
     ToggleTracks,
+    ToggleInfo,
     ToggleVideoAdjustments,
     CycleVideoAspect,
     CycleVideoCrop,
@@ -197,6 +198,8 @@ pub enum PlayerMenu {
     Video,
     /// Equalizer, audio effects, stereo mode, pitch, and custom audio filters.
     AudioEffects,
+    /// Container, codec, color, decoder, buffering, and A/V health rows.
+    Info,
 }
 
 /// Render state for the embedded player.
@@ -261,6 +264,8 @@ pub struct PlayerUiState {
     /// Whether this session's backend can run online subtitle search.
     pub subtitle_search_available: bool,
     pub(crate) subtitle_search: SubtitleSearchUi,
+    /// Whether this session's backend reports observed media information.
+    pub media_info_available: bool,
     /// Whether this session's backend can apply video adjustments.
     pub video_adjust_available: bool,
     pub(crate) video_filter_draft: String,
@@ -352,6 +357,7 @@ impl PlayerUiState {
             subtitle_search_note: None,
             subtitle_search_available: false,
             subtitle_search: SubtitleSearchUi::default(),
+            media_info_available: false,
             video_adjust_available: false,
             video_filter_draft: String::new(),
             video_note: None,
@@ -445,12 +451,13 @@ impl PlayerUiState {
                 | (Some(PlayerMenu::Chapters), PlayerMenu::Chapters)
                 | (Some(PlayerMenu::Video), PlayerMenu::Video)
                 | (Some(PlayerMenu::AudioEffects), PlayerMenu::AudioEffects)
+                | (Some(PlayerMenu::Info), PlayerMenu::Info)
         )
     }
 
     /// Toggle `menu`; switches from any other open menu, closes when
     /// already open, and is a no-op for an empty chapter list or when the
-    /// backend does not support video adjustments or audio effects.
+    /// backend does not support video adjustments, audio effects, or media info.
     pub const fn toggle_menu(&mut self, menu: PlayerMenu) {
         if matches!(menu, PlayerMenu::Chapters) && self.chapters.is_empty() {
             return;
@@ -459,6 +466,9 @@ impl PlayerUiState {
             return;
         }
         if matches!(menu, PlayerMenu::AudioEffects) && !self.audio_capabilities.effects {
+            return;
+        }
+        if matches!(menu, PlayerMenu::Info) && !self.media_info_available {
             return;
         }
         self.audio_device_picker_open = false;

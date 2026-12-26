@@ -30,13 +30,15 @@ pub(crate) const OBSERVED_PROPERTIES: &[&str] = &[
     "track-list",
     "chapter-list",
     "file-format",
+    "file-size",
     "container-fps",
+    "estimated-vf-fps",
     "video-codec",
     "audio-codec",
     "video-format",
     "video-params",
     "audio-params",
-    "current-tracks",
+    "current-tracks/video/decoder",
     "video-bitrate",
     "audio-bitrate",
     "hwdec-current",
@@ -275,13 +277,15 @@ pub(crate) struct ObservedProperties {
     pub(super) track_list: Option<NodeValue>,
     pub(super) chapter_list: Option<NodeValue>,
     pub(super) file_format: Option<String>,
+    pub(super) file_size: Option<u64>,
     pub(super) container_fps: Option<f64>,
+    pub(super) estimated_vf_fps: Option<f64>,
     pub(super) video_codec: Option<String>,
     pub(super) audio_codec: Option<String>,
     pub(super) video_format: Option<String>,
     pub(super) video_params: Option<NodeValue>,
     pub(super) audio_params: Option<NodeValue>,
-    pub(super) current_tracks: Option<NodeValue>,
+    pub(super) current_video_decoder: Option<String>,
     pub(super) video_bitrate: Option<u64>,
     pub(super) audio_bitrate: Option<u64>,
     pub(super) hwdec_current: Option<String>,
@@ -323,13 +327,17 @@ impl ObservedProperties {
             "track-list" => self.track_list = non_none(value),
             "chapter-list" => self.chapter_list = non_none(value),
             "file-format" => self.file_format = node_string(&value),
+            "file-size" => self.file_size = node_u64(&value),
             "container-fps" => self.container_fps = node_f64(&value),
+            "estimated-vf-fps" => self.estimated_vf_fps = node_f64(&value),
             "video-codec" => self.video_codec = node_string(&value),
             "audio-codec" => self.audio_codec = node_string(&value),
             "video-format" => self.video_format = node_string(&value),
             "video-params" => self.video_params = non_none(value),
             "audio-params" => self.audio_params = non_none(value),
-            "current-tracks" => self.current_tracks = non_none(value),
+            "current-tracks/video/decoder" => {
+                self.current_video_decoder = node_string(&value);
+            }
             "video-bitrate" => self.video_bitrate = node_u64(&value),
             "audio-bitrate" => self.audio_bitrate = node_u64(&value),
             "hwdec-current" => self.hwdec_current = node_string(&value),
@@ -357,23 +365,49 @@ impl ObservedProperties {
         }
     }
 
+    pub(super) fn clear_media_metadata(&mut self) {
+        self.track_list = None;
+        self.chapter_list = None;
+        self.vid = None;
+        self.width = None;
+        self.height = None;
+        self.file_format = None;
+        self.file_size = None;
+        self.container_fps = None;
+        self.estimated_vf_fps = None;
+        self.video_codec = None;
+        self.audio_codec = None;
+        self.video_format = None;
+        self.video_params = None;
+        self.audio_params = None;
+        self.current_video_decoder = None;
+        self.video_bitrate = None;
+        self.audio_bitrate = None;
+        self.hwdec_current = None;
+        self.avsync = None;
+        self.frame_drop_count = None;
+        self.decoder_frame_drop_count = None;
+        self.demuxer_cache_duration = None;
+        self.paused_for_cache = None;
+        self.colormatrix = None;
+        self.colormatrix_primaries = None;
+        self.colormatrix_gamma = None;
+        self.colormatrix_input_range = None;
+    }
+
     pub(super) fn media_info(&self, tracks: &[PlayerTrack]) -> MediaInfo {
         let video_track = first_video_track(tracks);
         let audio_track = tracks.iter().find(|track| track.kind == TrackKind::Audio);
         let video_params = map_entries(self.video_params.as_ref());
         let audio_params = map_entries(self.audio_params.as_ref());
-        let current_tracks = map_entries(self.current_tracks.as_ref());
-        let video_decoder = nested_string(current_tracks, "video", "decoder").or_else(|| {
-            self.hwdec_current
-                .clone()
-                .filter(|value| !value.eq_ignore_ascii_case("no"))
-        });
         let info = MediaInfo {
             container: self.file_format.clone(),
+            file_size_bytes: self.file_size,
             video_codec: self
                 .video_codec
                 .clone()
-                .or_else(|| video_track.and_then(|track| track.codec.clone())),
+                .or_else(|| video_track.and_then(|track| track.codec.clone()))
+                .or_else(|| self.video_format.clone()),
             video_width: self
                 .width
                 .and_then(positive_u32)
@@ -385,10 +419,9 @@ impl ObservedProperties {
             video_fps: self
                 .container_fps
                 .filter(|value| value.is_finite() && *value > 0.0),
+            video_fps_estimated: self.estimated_vf_fps,
             video_bitrate_bps: self.video_bitrate,
-            video_pixel_format: self
-                .video_format
-                .clone()
+            video_pixel_format: map_string_value(video_params, "hw-pixelformat")
                 .or_else(|| map_string_value(video_params, "pixelformat")),
             video_color_matrix: self.colormatrix.clone().or_else(|| {
                 map_string_value(video_params, "colormatrix")
@@ -406,7 +439,11 @@ impl ObservedProperties {
                 map_string_value(video_params, "colormatrix-input-range")
                     .or_else(|| map_string_value(video_params, "colorlevels"))
             }),
-            video_decoder,
+            video_decoder: self.current_video_decoder.clone(),
+            video_hwdec: self
+                .hwdec_current
+                .clone()
+                .filter(|value| !value.eq_ignore_ascii_case("no")),
             audio_codec: self
                 .audio_codec
                 .clone()
@@ -414,6 +451,8 @@ impl ObservedProperties {
             audio_channels: map_u64_value(audio_params, "channels")
                 .or_else(|| map_u64_value(audio_params, "channel-count"))
                 .and_then(|value| u32::try_from(value).ok()),
+            audio_channel_layout: map_string_value(audio_params, "channel-layout")
+                .or_else(|| map_string_value(audio_params, "channel_layout")),
             audio_sample_rate: map_u64_value(audio_params, "samplerate")
                 .or_else(|| map_u64_value(audio_params, "sample-rate"))
                 .and_then(|value| u32::try_from(value).ok()),
@@ -421,6 +460,7 @@ impl ObservedProperties {
             dropped_frames: self.frame_drop_count,
             decoder_dropped_frames: self.decoder_frame_drop_count,
             buffered_secs: self.demuxer_cache_duration,
+            cache_paused: self.paused_for_cache,
             av_sync_secs: self.avsync,
         };
         info.sanitized()
@@ -540,18 +580,6 @@ fn map_u64_value(entries: Option<&[(String, NodeValue)]>, key: &str) -> Option<u
     entries
         .and_then(|entries| map_value(entries, key))
         .and_then(node_u64)
-}
-
-fn nested_string(
-    entries: Option<&[(String, NodeValue)]>,
-    outer: &str,
-    inner: &str,
-) -> Option<String> {
-    let nested = entries.and_then(|entries| match map_value(entries, outer) {
-        Some(NodeValue::Map(nested)) => Some(nested.as_slice()),
-        _ => None,
-    });
-    map_string_value(nested, inner)
 }
 
 pub(super) const fn node_f64(value: &NodeValue) -> Option<f64> {
@@ -770,6 +798,7 @@ mod tests {
         properties.apply("time-pos", NodeValue::Float(12.5));
         properties.apply("duration", NodeValue::Float(100.0));
         properties.apply("pause", NodeValue::Flag(false));
+        properties.apply("paused-for-cache", NodeValue::Flag(true));
         properties.apply("volume", NodeValue::Float(80.0));
         properties.apply("mute", NodeValue::Flag(true));
         properties.apply("speed", NodeValue::Float(1.5));
@@ -779,10 +808,16 @@ mod tests {
         properties.apply("sid", NodeValue::Int(3));
         properties.apply("vid", NodeValue::Int(1));
         properties.apply("file-format", NodeValue::String("matroska".to_string()));
+        properties.apply("file-size", NodeValue::Int(12_345_678));
         properties.apply("container-fps", NodeValue::Float(23.976));
+        properties.apply("estimated-vf-fps", NodeValue::Float(59.94));
         properties.apply("video-codec", NodeValue::String("h264".to_string()));
         properties.apply("audio-codec", NodeValue::String("aac".to_string()));
-        properties.apply("video-format", NodeValue::String("yuv420p".to_string()));
+        properties.apply("video-format", NodeValue::String("h264".to_string()));
+        properties.apply(
+            "video-params",
+            map(&[("pixelformat", NodeValue::String("yuv420p".to_string()))]),
+        );
         properties.apply("video-bitrate", NodeValue::Int(8_000_000));
         properties.apply("audio-bitrate", NodeValue::Int(384_000));
         properties.apply("hwdec-current", NodeValue::String("vaapi".to_string()));
@@ -804,15 +839,13 @@ mod tests {
             "audio-params",
             map(&[
                 ("channels", NodeValue::Int(6)),
+                ("channel-layout", NodeValue::String("5.1".to_string())),
                 ("samplerate", NodeValue::Int(48_000)),
             ]),
         );
         properties.apply(
-            "current-tracks",
-            map(&[(
-                "video",
-                map(&[("decoder", NodeValue::String("h264".to_string()))]),
-            )]),
+            "current-tracks/video/decoder",
+            NodeValue::String("h264".to_string()),
         );
         properties.apply(
             "track-list",
@@ -860,21 +893,31 @@ mod tests {
         assert_eq!(info.video_codec.as_deref(), Some("h264"));
         assert_eq!(info.video_width, Some(1920));
         assert_eq!(info.video_height, Some(1080));
+        assert_eq!(info.file_size_bytes, Some(12_345_678));
         assert_eq!(info.video_fps, Some(23.976));
+        assert_eq!(info.video_fps_estimated, Some(59.94));
         assert_eq!(info.video_bitrate_bps, Some(8_000_000));
-        assert_eq!(info.video_pixel_format.as_deref(), Some("yuv420p"));
+        assert_eq!(
+            info.video_pixel_format.as_deref(),
+            Some("yuv420p"),
+            "color format comes from video-params pixelformat, not video-format codec"
+        );
+        assert_ne!(info.video_pixel_format.as_deref(), Some("h264"));
         assert_eq!(info.video_color_matrix.as_deref(), Some("bt709"));
         assert_eq!(info.video_color_transfer.as_deref(), Some("pq"));
         assert_eq!(info.video_color_primaries.as_deref(), Some("bt709"));
         assert_eq!(info.video_color_range.as_deref(), Some("limited"));
         assert_eq!(info.video_decoder.as_deref(), Some("h264"));
+        assert_eq!(info.video_hwdec.as_deref(), Some("vaapi"));
         assert_eq!(info.audio_codec.as_deref(), Some("aac"));
         assert_eq!(info.audio_channels, Some(6));
+        assert_eq!(info.audio_channel_layout.as_deref(), Some("5.1"));
         assert_eq!(info.audio_sample_rate, Some(48_000));
         assert_eq!(info.audio_bitrate_bps, Some(384_000));
         assert_eq!(info.dropped_frames, Some(3));
         assert_eq!(info.decoder_dropped_frames, Some(1));
         assert_eq!(info.buffered_secs, Some(9.5));
+        assert_eq!(info.cache_paused, Some(true));
         assert_eq!(info.av_sync_secs, Some(-0.012));
 
         properties.apply("file-format", NodeValue::None);
@@ -997,5 +1040,215 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn media_info_prefers_hw_pixel_format_for_vaapi_and_falls_back_to_software_format() {
+        let mut properties = ObservedProperties::default();
+        properties.apply("video-format", NodeValue::String("h264".to_string()));
+        properties.apply("hwdec-current", NodeValue::String("vaapi".to_string()));
+        properties.apply(
+            "video-params",
+            map(&[
+                ("pixelformat", NodeValue::String("vaapi".to_string())),
+                ("hw-pixelformat", NodeValue::String("nv12".to_string())),
+            ]),
+        );
+        let info = properties.media_info(&[]);
+        assert_eq!(
+            info.video_pixel_format.as_deref(),
+            Some("nv12"),
+            "VAAPI surfaces display the rendered hw-pixelformat, never vaapi or h264"
+        );
+        assert_eq!(
+            info.video_hwdec.as_deref(),
+            Some("vaapi"),
+            "hardware decode row still reports hwdec-current"
+        );
+
+        properties.apply(
+            "video-params",
+            map(&[("pixelformat", NodeValue::String("yuv420p".to_string()))]),
+        );
+        assert_eq!(
+            properties.media_info(&[]).video_pixel_format.as_deref(),
+            Some("yuv420p"),
+            "software decode reports pixelformat directly"
+        );
+
+        properties.apply(
+            "video-params",
+            map(&[("hw-pixelformat", NodeValue::String("p010".to_string()))]),
+        );
+        assert_eq!(
+            properties.media_info(&[]).video_pixel_format.as_deref(),
+            Some("p010"),
+            "hw-pixelformat alone still supplies color format"
+        );
+
+        properties.apply("video-params", NodeValue::None);
+        let info = properties.media_info(&[]);
+        assert_eq!(
+            info.video_pixel_format, None,
+            "absent video-params omits color format instead of reporting the video-format codec"
+        );
+        assert_eq!(
+            info.video_codec.as_deref(),
+            Some("h264"),
+            "video-format remains a codec fallback when no codec property or track codec exists"
+        );
+    }
+
+    #[test]
+    fn observed_property_cache_reads_direct_video_decoder_path_and_clears_it() {
+        assert!(OBSERVED_PROPERTIES.contains(&"current-tracks/video/decoder"));
+        assert!(!OBSERVED_PROPERTIES.contains(&"current-tracks"));
+        let mut properties = ObservedProperties::default();
+        properties.apply(
+            "current-tracks/video/decoder",
+            NodeValue::String("h264".to_string()),
+        );
+        let info = properties.media_info(&[]);
+        assert_eq!(
+            info.video_decoder.as_deref(),
+            Some("h264"),
+            "direct current-tracks/video/decoder path populates the decoder row"
+        );
+        assert!(
+            info.sanitized().video_decoder.is_some(),
+            "decoder survives sanitization into the snapshot model"
+        );
+
+        properties.clear_media_metadata();
+        assert_eq!(
+            properties.media_info(&[]).video_decoder,
+            None,
+            "decoder clears on source media metadata reset"
+        );
+        properties.apply("current-tracks/video/decoder", NodeValue::None);
+        assert_eq!(properties.media_info(&[]).video_decoder, None);
+        properties.apply(
+            "current-tracks/video/decoder",
+            NodeValue::String("hevc".to_string()),
+        );
+        assert_eq!(
+            properties.media_info(&[]).video_decoder.as_deref(),
+            Some("hevc")
+        );
+    }
+
+    #[test]
+    fn observed_property_cache_reports_separate_decoder_and_missing_fields_cleanly() {
+        let mut properties = ObservedProperties::default();
+        properties.apply("video-codec", NodeValue::String("hevc".to_string()));
+        properties.apply("audio-codec", NodeValue::String("opus".to_string()));
+        properties.apply("hwdec-current", NodeValue::String("no".to_string()));
+        properties.apply("estimated-vf-fps", NodeValue::Float(59.94));
+        properties.apply("container-fps", NodeValue::Float(0.0));
+        let tracks = vec![
+            PlayerTrack {
+                id: TrackId(1),
+                kind: TrackKind::Video,
+                codec: Some("hevc".to_string()),
+                width: Some(1920),
+                height: Some(1080),
+                ..PlayerTrack::default()
+            },
+            PlayerTrack {
+                id: TrackId(2),
+                kind: TrackKind::Audio,
+                codec: Some("opus".to_string()),
+                ..PlayerTrack::default()
+            },
+        ];
+        let info = properties.media_info(&tracks);
+        assert_eq!(info.container, None);
+        assert_eq!(info.file_size_bytes, None);
+        assert_eq!(info.video_codec.as_deref(), Some("hevc"));
+        assert_eq!(info.video_width, Some(1920));
+        assert_eq!(info.video_height, Some(1080));
+        assert_eq!(info.video_fps, None);
+        assert_eq!(info.video_fps_estimated, Some(59.94));
+        assert_eq!(info.video_decoder, None);
+        assert_eq!(info.video_hwdec, None);
+        assert_eq!(info.audio_codec.as_deref(), Some("opus"));
+        assert_eq!(info.audio_channels, None);
+        assert_eq!(info.audio_channel_layout, None);
+        assert_eq!(info.cache_paused, None);
+    }
+
+    #[test]
+    fn observed_property_cache_tracks_file_size_property_and_clears_it() {
+        assert!(OBSERVED_PROPERTIES.contains(&"file-size"));
+        let mut properties = ObservedProperties::default();
+        properties.apply("file-size", NodeValue::Int(4_096));
+        assert_eq!(properties.media_info(&[]).file_size_bytes, Some(4_096));
+        properties.apply("file-size", NodeValue::None);
+        assert_eq!(properties.media_info(&[]).file_size_bytes, None);
+        properties.apply("file-size", NodeValue::String("unknown".to_string()));
+        assert_eq!(properties.media_info(&[]).file_size_bytes, None);
+    }
+
+    #[test]
+    fn clear_media_metadata_drops_previous_source_values_before_new_observations() {
+        let mut properties = ObservedProperties::default();
+        properties.apply("file-format", NodeValue::String("matroska".to_string()));
+        properties.apply("file-size", NodeValue::Int(4_096));
+        properties.apply("estimated-vf-fps", NodeValue::Float(24.0));
+        properties.apply("video-codec", NodeValue::String("h264".to_string()));
+        properties.apply("audio-codec", NodeValue::String("aac".to_string()));
+        properties.apply("video-format", NodeValue::String("h264".to_string()));
+        properties.apply(
+            "current-tracks/video/decoder",
+            NodeValue::String("h264".to_string()),
+        );
+        properties.apply("video-bitrate", NodeValue::Int(8_000_000));
+        properties.apply("audio-bitrate", NodeValue::Int(384_000));
+        properties.apply("hwdec-current", NodeValue::String("vaapi".to_string()));
+        properties.apply("paused-for-cache", NodeValue::Flag(true));
+        properties.apply("avsync", NodeValue::Float(0.02));
+        properties.apply("frame-drop-count", NodeValue::Int(4));
+        properties.apply("decoder-frame-drop-count", NodeValue::Int(2));
+        properties.apply("demuxer-cache-duration", NodeValue::Float(12.0));
+        properties.apply("colormatrix", NodeValue::String("bt709".to_string()));
+
+        properties.clear_media_metadata();
+        let info = properties.media_info(&[]);
+        assert_eq!(info.container, None);
+        assert_eq!(info.file_size_bytes, None);
+        assert_eq!(info.video_codec, None);
+        assert_eq!(info.video_decoder, None);
+        assert_eq!(info.audio_codec, None);
+        assert_eq!(info.video_fps_estimated, None);
+        assert_eq!(info.video_bitrate_bps, None);
+        assert_eq!(info.audio_bitrate_bps, None);
+        assert_eq!(
+            info.video_hwdec, None,
+            "hwdec-current is per-decoder state and clears across source switches"
+        );
+        assert_eq!(info.cache_paused, None);
+        assert_eq!(info.av_sync_secs, None);
+        assert_eq!(info.dropped_frames, None);
+        assert_eq!(info.decoder_dropped_frames, None);
+        assert_eq!(info.buffered_secs, None);
+        assert_eq!(info.video_color_matrix, None);
+
+        properties.apply("file-format", NodeValue::String("mp4".to_string()));
+        properties.apply("file-size", NodeValue::Int(2_048));
+        properties.apply("video-codec", NodeValue::String("av1".to_string()));
+        properties.apply("container-fps", NodeValue::Float(30.0));
+        properties.apply("hwdec-current", NodeValue::String("cuda".to_string()));
+        properties.apply(
+            "current-tracks/video/decoder",
+            NodeValue::String("dav1d".to_string()),
+        );
+        let info = properties.media_info(&[]);
+        assert_eq!(info.container.as_deref(), Some("mp4"));
+        assert_eq!(info.file_size_bytes, Some(2_048));
+        assert_eq!(info.video_codec.as_deref(), Some("av1"));
+        assert_eq!(info.video_fps, Some(30.0));
+        assert_eq!(info.video_decoder.as_deref(), Some("dav1d"));
+        assert_eq!(info.video_hwdec.as_deref(), Some("cuda"));
+        assert_eq!(info.audio_codec, None);
     }
 }

@@ -233,8 +233,9 @@ mod tests {
         AspectRatio, AssOverride, AudioCapabilities, AudioEffectControl, AudioEffects,
         AudioEffectsCommand, CUSTOM_AUDIO_FILTERS_INVALID_NOTE, CUSTOM_VIDEO_FILTERS_INVALID_NOTE,
         ChapterUi, CropPreset, DeinterlaceMode, EQ_BAND_MAX_DB, FIND_SUBTITLES_LABEL, FlipMode,
-        PITCH_STEP_SEMITONES, PlayerMenu, PlayerPreferences, PlayerSessionOverrides, PlayerTrack,
-        RgbaColor, Rotation as VideoRotation, STEREO_AMOUNT_STEP, SUBTITLE_OFFSET_STEP_SECS,
+        INFO_EMPTY_MESSAGE, INFO_PANEL_TITLE, MediaInfo, PITCH_STEP_SEMITONES, PlayerMenu,
+        PlayerPreferences, PlayerSessionOverrides, PlayerTrack, RgbaColor,
+        Rotation as VideoRotation, STEREO_AMOUNT_STEP, SUBTITLE_OFFSET_STEP_SECS,
         SUBTITLE_SEARCH_EMPTY_MESSAGE, SubtitlePosition, SubtitleSearchPhase, SubtitleStyle,
         TrackId, TrackKind, VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP,
         VIDEO_HUE_STEP, VIDEO_PAN_STEP, VIDEO_SATURATION_STEP, VideoAdjustControl,
@@ -454,6 +455,7 @@ mod tests {
 
     struct MenuHarnessWindow {
         handle: WindowHandle<Root>,
+        view: Entity<MenuHarness>,
         chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
         commands: Rc<RefCell<Vec<PlayerCommand>>>,
     }
@@ -504,9 +506,10 @@ mod tests {
             Root::new(view, window, cx)
         });
         cx.run_until_parked();
-        assert!(view_slot.is_some(), "menu harness view was constructed");
+        let view = view_slot.expect("menu harness view was constructed");
         MenuHarnessWindow {
             handle,
+            view,
             chrome_bounds,
             commands,
         }
@@ -548,6 +551,10 @@ mod tests {
 
     fn scroll_video_to(window: &mut Window, cx: &mut App, id: &'static str) {
         scroll_panel_to(window, cx, "player-video-panel", id);
+    }
+
+    fn scroll_info_to(window: &mut Window, cx: &mut App, id: &str) {
+        scroll_panel_to(window, cx, "player-info-panel", id);
     }
 
     fn scroll_audio_effects_to(window: &mut Window, cx: &mut App, id: &str) {
@@ -3335,5 +3342,321 @@ mod tests {
             );
         })
         .expect("WebView fallback flow");
+    }
+
+    fn info_media_fixture() -> MediaInfo {
+        MediaInfo {
+            container: Some("matroska,webm".to_string()),
+            file_size_bytes: Some(4_294_967_296),
+            video_codec: Some("hevc".to_string()),
+            video_width: Some(3840),
+            video_height: Some(2160),
+            video_fps: Some(23.976),
+            video_bitrate_bps: Some(40_000_000),
+            video_pixel_format: Some("yuv420p10le".to_string()),
+            video_color_matrix: Some("bt2020nc".to_string()),
+            video_color_transfer: Some("smpte2084".to_string()),
+            video_color_primaries: Some("bt2020".to_string()),
+            video_color_range: Some("limited".to_string()),
+            video_decoder: Some("hevc".to_string()),
+            video_hwdec: Some("vaapi".to_string()),
+            audio_codec: Some("eac3".to_string()),
+            audio_channels: Some(6),
+            audio_channel_layout: Some("5.1".to_string()),
+            audio_sample_rate: Some(48_000),
+            audio_bitrate_bps: Some(640_000),
+            dropped_frames: Some(2),
+            decoder_dropped_frames: Some(1),
+            buffered_secs: Some(8.0),
+            cache_paused: Some(true),
+            av_sync_secs: Some(-0.012),
+            ..MediaInfo::default()
+        }
+    }
+
+    fn info_menu_state() -> PlayerUiState {
+        let mut state = PlayerUiState {
+            media_info_available: true,
+            media_info: info_media_fixture(),
+            ..PlayerUiState::new("GPUI Info")
+        };
+        state.toggle_menu(PlayerMenu::Info);
+        state
+    }
+
+    #[test]
+    fn gpui_info_panel_renders_grouped_rows_and_emits_close_command() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            info_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            for id in [
+                "player-menu-backdrop",
+                "player-info-panel",
+                "player-info-close",
+                "player-info-row-container",
+            ] {
+                assert_menu_id_visible(window, id);
+            }
+            assert_menu_id_absent(window, "player-tracks-panel");
+            assert_menu_id_absent(window, "player-video-panel");
+            assert_menu_label(window, "player-info-panel", INFO_PANEL_TITLE);
+            assert_menu_label(window, "player-info-close", "Close media information");
+            assert_eq!(
+                window.find("player-info-row-container").role(),
+                Some(Role::Label),
+                "info rows expose a label role"
+            );
+            assert_menu_label(
+                window,
+                "player-info-row-container",
+                "Container: matroska,webm",
+            );
+            assert_menu_label(window, "player-info-row-file_size", "File size: 4 GB");
+            assert_menu_label(window, "player-info-row-video_codec", "Video codec: hevc");
+            assert_menu_label(
+                window,
+                "player-info-row-resolution",
+                "Resolution: 3840 × 2160",
+            );
+            assert_menu_label(
+                window,
+                "player-info-row-frame_rate",
+                "Frame rate: 23.976 fps",
+            );
+
+            window.click("player-info-close", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::CloseMenu]
+            );
+
+            scroll_info_to(window, cx, "player-info-row-channel_layout");
+            assert_menu_label(
+                window,
+                "player-info-row-channel_layout",
+                "Channel layout: 5.1",
+            );
+            scroll_info_to(window, cx, "player-info-row-av_sync");
+            assert_menu_label(
+                window,
+                "player-info-row-dropped_frames",
+                "Dropped frames: 2 output · 1 decoder",
+            );
+            assert_menu_label(
+                window,
+                "player-info-row-buffered",
+                "Buffered: 8 s · waiting for cache",
+            );
+            assert_menu_label(window, "player-info-row-av_sync", "A/V sync: -12 ms");
+
+            window.click("player-menu-backdrop", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::CloseMenu, PlayerCommand::CloseMenu]
+            );
+        })
+        .expect("info panel rows flow");
+    }
+
+    #[test]
+    fn gpui_info_panel_focuses_close_and_scroll_container_in_narrow_viewport() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            info_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let viewport = window.viewport_size();
+            let chrome = harness
+                .chrome_bounds
+                .get()
+                .expect("chrome bounds recorded for narrow info panel");
+            let panel = window.find("player-info-panel").bounds();
+            assert!(
+                panel.left() >= px(0.0) && panel.right() <= viewport.width - px(8.0),
+                "info panel fits the 390px viewport; panel={panel:?} viewport={viewport:?}"
+            );
+            assert!(panel.size.height <= px(420.0));
+            assert!(panel.bottom() <= chrome.top() - px(7.0));
+
+            let mut reached_close = false;
+            for _ in 0..96 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-info-close").focused() == Some(true) {
+                    reached_close = true;
+                    break;
+                }
+            }
+            assert!(
+                reached_close,
+                "Tab traversal reaches the info panel close button without stopping on read-only rows"
+            );
+            let close_focus = window.focused(cx);
+            assert!(close_focus.is_some(), "close button owns keyboard focus");
+
+            window.click("player-info-panel", cx);
+            window.render_frame(cx);
+            let scroll_focus = window.focused(cx);
+            assert!(
+                scroll_focus.is_some() && scroll_focus != close_focus,
+                "clicking the info panel focuses its scroll container"
+            );
+
+            scroll_info_to(window, cx, "player-info-row-av_sync");
+            assert_menu_id_visible(window, "player-info-row-av_sync");
+            assert_menu_label(window, "player-info-row-av_sync", "A/V sync: -12 ms");
+            let panel_after = window.find("player-info-panel").bounds();
+            assert!(
+                panel_after.size.height <= px(420.0)
+                    && panel_after.bottom() <= chrome.top() - px(7.0),
+                "scrolled narrow info panel still fits; panel={panel_after:?} chrome={chrome:?}"
+            );
+        })
+        .expect("narrow info panel focus and scroll flow");
+    }
+
+    #[test]
+    fn gpui_info_panel_updates_values_when_snapshot_state_changes() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            info_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        let view = harness.view.clone();
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_label(
+                window,
+                "player-info-row-container",
+                "Container: matroska,webm",
+            );
+            view.update(cx, |harness, cx| {
+                harness.state.media_info = MediaInfo {
+                    container: Some("mp4".to_string()),
+                    file_size_bytes: Some(1_048_576),
+                    video_codec: Some("h264".to_string()),
+                    video_width: Some(1920),
+                    video_height: Some(1080),
+                    video_fps: Some(30.0),
+                    dropped_frames: Some(0),
+                    buffered_secs: Some(4.0),
+                    cache_paused: Some(false),
+                    av_sync_secs: Some(0.004),
+                    ..MediaInfo::default()
+                };
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_menu_label(window, "player-info-row-container", "Container: mp4");
+            assert_menu_label(window, "player-info-row-file_size", "File size: 1 MB");
+            assert_menu_label(window, "player-info-row-frame_rate", "Frame rate: 30 fps");
+            assert_menu_id_absent(window, "player-info-row-hardware_decode");
+            assert_menu_id_absent(window, "player-info-row-audio_codec");
+            scroll_info_to(window, cx, "player-info-row-av_sync");
+            assert_menu_label(
+                window,
+                "player-info-row-dropped_frames",
+                "Dropped frames: 0 output",
+            );
+            assert_menu_label(window, "player-info-row-buffered", "Buffered: 4 s");
+            assert_menu_label(window, "player-info-row-av_sync", "A/V sync: +4 ms");
+        })
+        .expect("info panel live update flow");
+    }
+
+    #[test]
+    fn gpui_info_panel_empty_state_and_capability_fallback() {
+        let mut cx = TestAppContext::single();
+        let mut empty = PlayerUiState {
+            media_info_available: true,
+            ..PlayerUiState::new("GPUI Info")
+        };
+        empty.toggle_menu(PlayerMenu::Info);
+        let harness = open_menu_window(
+            &mut cx,
+            empty,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-info-panel");
+            assert_menu_id_visible(window, "player-info-empty");
+            assert_eq!(window.find("player-info-empty").role(), Some(Role::Note));
+            assert_menu_label(window, "player-info-empty", INFO_EMPTY_MESSAGE);
+            assert_menu_id_absent(window, "player-info-row-container");
+        })
+        .expect("empty info panel flow");
+
+        let unavailable = PlayerUiState {
+            active_menu: Some(PlayerMenu::Info),
+            ..PlayerUiState::new("GPUI Info")
+        };
+        let harness = open_menu_window(
+            &mut cx,
+            unavailable,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-info-panel");
+            assert_menu_id_absent(window, "player-toggle-info");
+            assert_menu_id_visible(window, "player-toggle-tracks");
+        })
+        .expect("unavailable info capability hides panel and button");
+
+        let webview_state = PlayerUiState::new("GPUI Info");
+        let webview = open_menu_window(
+            &mut cx,
+            webview_state,
+            MenuPresentation::WebViewHtml,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(webview.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-info-panel");
+            assert_menu_id_absent(window, "player-toggle-info");
+            assert_menu_id_visible(window, "player-toggle-tracks");
+        })
+        .expect("WebView fallback hides info button");
+    }
+
+    #[test]
+    fn gpui_info_toggle_button_reflects_open_state() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            info_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-toggle-info");
+            assert_eq!(window.find("player-toggle-info").checked(), Some(true));
+            assert_menu_label(window, "player-toggle-info", "Media information");
+            window.click("player-toggle-info", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::ToggleInfo]
+            );
+        })
+        .expect("info toggle button flow");
     }
 }

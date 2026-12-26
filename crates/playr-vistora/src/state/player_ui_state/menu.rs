@@ -5,22 +5,23 @@ use serde::Serialize;
 use super::{
     AUDIO_DELAY_MAX_SECS, AUDIO_DEVICE_EMPTY_MESSAGE, AUDIO_DEVICE_UNAVAILABLE_MESSAGE,
     AudioOutputDeviceSelection, ChapterUi, EQ_BAND_MAX_DB, EQ_BAND_MIN_DB, Equalizer,
-    PITCH_SEMITONES_MAX, PITCH_SEMITONES_MIN, PlayerCommand, PlayerMenu, PlayerTrack,
-    PlayerUiState, SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS, SubtitleSearchPhase,
-    TrackId, TrackKind, VideoAdjustments, active_equalizer_preset_name, audio_channel_layout_label,
-    audio_effect_on_off_label, audio_eq_band_display_label, audio_output_device_label,
-    audio_output_device_label_for, audio_passthrough_label, audio_track_aria_label,
-    audio_track_descriptor, current_chapter_index, custom_audio_filters_valid,
-    equalizer_preset_choices, format_audio_delay, format_audio_track_label_with_tracks,
-    format_clock, format_effect_percent, format_eq_db, format_pitch_semitones,
-    format_subtitle_offset, format_subtitle_px, format_subtitle_size_percent,
-    format_video_brightness, format_video_contrast, format_video_gamma, format_video_hue,
-    format_video_pan, format_video_saturation, format_volume_ceiling, replay_gain_label,
-    sanitize_audio_delay, stereo_mode_label, subtitle_ass_override_label,
-    subtitle_background_color_label, subtitle_position_label, subtitle_text_color_label,
-    video_aspect_is_default, video_aspect_label, video_crop_is_default, video_crop_label,
-    video_deinterlace_is_default, video_deinterlace_label, video_flip_is_default, video_flip_label,
-    video_rotation_is_default, video_rotation_label, video_zoom_is_default, video_zoom_label,
+    PITCH_SEMITONES_MAX, PITCH_SEMITONES_MIN, PlayerCommand, PlayerMenu, PlayerMenuInfo,
+    PlayerTrack, PlayerUiState, SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS,
+    SubtitleSearchPhase, TrackId, TrackKind, VideoAdjustments, active_equalizer_preset_name,
+    audio_channel_layout_label, audio_effect_on_off_label, audio_eq_band_display_label,
+    audio_output_device_label, audio_output_device_label_for, audio_passthrough_label,
+    audio_track_aria_label, audio_track_descriptor, current_chapter_index,
+    custom_audio_filters_valid, equalizer_preset_choices, format_audio_delay,
+    format_audio_track_label_with_tracks, format_clock, format_effect_percent, format_eq_db,
+    format_pitch_semitones, format_subtitle_offset, format_subtitle_px,
+    format_subtitle_size_percent, format_video_brightness, format_video_contrast,
+    format_video_gamma, format_video_hue, format_video_pan, format_video_saturation,
+    format_volume_ceiling, replay_gain_label, sanitize_audio_delay, stereo_mode_label,
+    subtitle_ass_override_label, subtitle_background_color_label, subtitle_position_label,
+    subtitle_text_color_label, video_aspect_is_default, video_aspect_label, video_crop_is_default,
+    video_crop_label, video_deinterlace_is_default, video_deinterlace_label, video_flip_is_default,
+    video_flip_label, video_rotation_is_default, video_rotation_label, video_zoom_is_default,
+    video_zoom_label,
 };
 use crate::services::playback::subtitle_search_service::SubtitleSearchResult;
 
@@ -59,6 +60,7 @@ pub(crate) enum PlayerMenuKind {
     Chapters,
     Video,
     AudioEffects,
+    Info,
 }
 
 impl From<PlayerMenu> for PlayerMenuKind {
@@ -69,6 +71,7 @@ impl From<PlayerMenu> for PlayerMenuKind {
             PlayerMenu::Chapters => Self::Chapters,
             PlayerMenu::Video => Self::Video,
             PlayerMenu::AudioEffects => Self::AudioEffects,
+            PlayerMenu::Info => Self::Info,
         }
     }
 }
@@ -468,6 +471,8 @@ pub(crate) struct PlayerMenuModel {
     pub(crate) video: Option<PlayerMenuVideo>,
     pub(crate) audio_effects_available: bool,
     pub(crate) audio_effects: Option<PlayerMenuAudioEffects>,
+    pub(crate) media_info_available: bool,
+    pub(crate) info: Option<PlayerMenuInfo>,
 }
 
 impl PlayerMenuModel {
@@ -488,6 +493,10 @@ impl PlayerMenuModel {
         let is_tracks = matches!(menu, PlayerMenu::Tracks);
         let is_video = matches!(menu, PlayerMenu::Video);
         let is_audio_effects = matches!(menu, PlayerMenu::AudioEffects);
+        let is_info = matches!(menu, PlayerMenu::Info);
+        let media_info_available = state.media_info_available;
+        let info = (is_info && media_info_available)
+            .then(|| PlayerMenuInfo::from_media_info(&state.media_info));
         let video_adjust_available = state.video_adjust_available;
         let video = (is_video && video_adjust_available).then(|| {
             PlayerMenuVideo::from_adjustments(
@@ -781,6 +790,8 @@ impl PlayerMenuModel {
             video,
             audio_effects_available,
             audio_effects,
+            media_info_available,
+            info,
         }
     }
 }
@@ -854,6 +865,9 @@ impl PlayerUiState {
             return None;
         }
         if matches!(menu, PlayerMenu::AudioEffects) && !self.audio_effects_available() {
+            return None;
+        }
+        if matches!(menu, PlayerMenu::Info) && !self.media_info_available {
             return None;
         }
         self.can_embed
