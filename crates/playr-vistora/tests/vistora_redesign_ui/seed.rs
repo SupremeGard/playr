@@ -163,6 +163,199 @@ pub fn seed_downloads_profile(root: &Path, downloads_root: &Path) -> PathBuf {
     completed_file
 }
 
+pub struct DownloadsFeaturesSeed {
+    pub prompt_file: PathBuf,
+    pub remove_file: PathBuf,
+    pub remove_unrelated: PathBuf,
+    pub delete_file: PathBuf,
+    pub delete_unrelated: PathBuf,
+    pub delete_symlink: Option<PathBuf>,
+    pub share_source_folder: PathBuf,
+    pub share_source_file: PathBuf,
+}
+
+pub const DOWNLOADS_FEATURES_PROFILE: &str = "downloads-features";
+pub const DOWNLOADS_PROMPT_ID: &str = "prompt01";
+pub const DOWNLOADS_REMOVE_ID: &str = "remove01";
+pub const DOWNLOADS_DELETE_ID: &str = "remove02";
+
+fn write_feature_torrent(profile_dir: &Path, entry_id: &str, source: &Path) -> PathBuf {
+    let plan = playr::backend::download::build_share_plan(
+        source,
+        &playr::backend::download::ShareOptions {
+            piece_length: Some(16 * 1024),
+            trackers: Vec::new(),
+        },
+    )
+    .expect("build feature torrent");
+    let path = profile_dir.join(format!("vistora-torrent-{entry_id}.torrent"));
+    fs::write(&path, plan.torrent_bytes()).expect("write feature torrent");
+    path
+}
+
+pub const DOWNLOADS_RESTORE_PROFILE: &str = "downloads-restore";
+pub const DOWNLOADS_RESTORE_ASK_PROFILE: &str = "downloads-restore-ask";
+pub const DOWNLOADS_RESTORE_ALWAYS_ID: &str = "restore1";
+pub const DOWNLOADS_RESTORE_ASK_ID: &str = "restore2";
+
+pub fn seed_downloads_restore_profile(
+    root: &Path,
+    downloads_root: &Path,
+    slug: &str,
+    entry_id: &str,
+    policy: &str,
+    outcome_state: &str,
+) -> PathBuf {
+    let folder = downloads_root.join(format!("Restore.Movie-{entry_id}"));
+    fs::create_dir_all(&folder).expect("create restore folder");
+    let video = folder.join("Restore.Movie.mkv");
+    fs::write(&video, b"restore video bytes").expect("write restore video");
+    let dir = profile_dir(root, slug);
+    write_json(
+        &dir.join("vistora-settings.json"),
+        &json!({ "profile": slug, "seeding_policy": policy }),
+    );
+    let torrent = write_feature_torrent(&dir, entry_id, &video);
+    write_json(
+        &dir.join("vistora-downloads.json"),
+        &json!([{
+            "id": entry_id,
+            "title": "Restore Movie",
+            "origin": {
+                "type": "magnet",
+                "value": format!("magnet:?xt=urn:btih:{}", "e".repeat(40)),
+            },
+            "kind": "torrent",
+            "poster_path": null,
+            "folder": folder.display().to_string(),
+            "torrent_path": torrent.display().to_string(),
+            "completed_path": video.display().to_string(),
+            "seeding_prompt": false,
+            "outcome": {
+                "state": outcome_state,
+                "path": video.display().to_string(),
+            },
+        }]),
+    );
+    video
+}
+
+pub fn seed_downloads_features_profile(
+    root: &Path,
+    downloads_root: &Path,
+) -> DownloadsFeaturesSeed {
+    fs::create_dir_all(downloads_root).expect("create downloads root");
+    let prompt_folder = downloads_root.join("Prompt.Movie-prompt01");
+    fs::create_dir_all(&prompt_folder).expect("prompt folder");
+    let prompt_file = prompt_folder.join("Prompt.Movie.mkv");
+    fs::write(&prompt_file, b"prompt video").expect("write prompt video");
+
+    let remove_folder = downloads_root.join("Remove.Movie-remove01");
+    fs::create_dir_all(&remove_folder).expect("remove folder");
+    let remove_file = remove_folder.join("Remove.Movie.mkv");
+    fs::write(&remove_file, b"keep video").expect("write keep video");
+    let remove_unrelated = remove_folder.join("notes.txt");
+    fs::write(&remove_unrelated, b"keep notes").expect("write keep notes");
+
+    let delete_folder = downloads_root.join("Delete.Movie-remove02");
+    fs::create_dir_all(&delete_folder).expect("delete folder");
+    let delete_file = delete_folder.join("Delete.Movie.mkv");
+    fs::write(&delete_file, b"delete video").expect("write delete video");
+    let delete_unrelated = delete_folder.join("notes.txt");
+    fs::write(&delete_unrelated, b"delete notes").expect("write delete notes");
+    #[cfg(unix)]
+    let delete_symlink = {
+        let link = delete_folder.join("linked.mkv");
+        std::os::unix::fs::symlink(&delete_file, &link).expect("create symlink");
+        Some(link)
+    };
+    #[cfg(not(unix))]
+    let delete_symlink = None;
+
+    let share_source_folder = downloads_root.join("share-source");
+    fs::create_dir_all(&share_source_folder).expect("share source folder");
+    let share_source_file = share_source_folder.join("Shared.Clip.mkv");
+    fs::write(&share_source_file, b"shared clip data").expect("write share source");
+
+    let dir = profile_dir(root, DOWNLOADS_FEATURES_PROFILE);
+    write_json(
+        &dir.join("vistora-settings.json"),
+        &json!({ "profile": DOWNLOADS_FEATURES_PROFILE }),
+    );
+    let prompt_torrent = write_feature_torrent(&dir, DOWNLOADS_PROMPT_ID, &prompt_file);
+    let remove_torrent = write_feature_torrent(&dir, DOWNLOADS_REMOVE_ID, &remove_file);
+    let delete_torrent = write_feature_torrent(&dir, DOWNLOADS_DELETE_ID, &delete_file);
+    write_json(
+        &dir.join("vistora-downloads.json"),
+        &json!([
+            {
+                "id": DOWNLOADS_PROMPT_ID,
+                "title": "Prompt Movie",
+                "origin": {
+                    "type": "magnet",
+                    "value": format!("magnet:?xt=urn:btih:{}", "b".repeat(40)),
+                },
+                "kind": "torrent",
+                "poster_path": null,
+                "folder": prompt_folder.display().to_string(),
+                "torrent_path": prompt_torrent.display().to_string(),
+                "completed_path": prompt_file.display().to_string(),
+                "seeding_prompt": true,
+                "outcome": {
+                    "state": "completed",
+                    "path": prompt_file.display().to_string(),
+                },
+            },
+            {
+                "id": DOWNLOADS_REMOVE_ID,
+                "title": "Remove Movie",
+                "origin": {
+                    "type": "magnet",
+                    "value": format!("magnet:?xt=urn:btih:{}", "c".repeat(40)),
+                },
+                "kind": "torrent",
+                "poster_path": null,
+                "folder": remove_folder.display().to_string(),
+                "torrent_path": remove_torrent.display().to_string(),
+                "completed_path": remove_file.display().to_string(),
+                "seeding_prompt": false,
+                "outcome": {
+                    "state": "completed",
+                    "path": remove_file.display().to_string(),
+                },
+            },
+            {
+                "id": DOWNLOADS_DELETE_ID,
+                "title": "Delete Movie",
+                "origin": {
+                    "type": "magnet",
+                    "value": format!("magnet:?xt=urn:btih:{}", "d".repeat(40)),
+                },
+                "kind": "torrent",
+                "poster_path": null,
+                "folder": delete_folder.display().to_string(),
+                "torrent_path": delete_torrent.display().to_string(),
+                "completed_path": delete_file.display().to_string(),
+                "seeding_prompt": false,
+                "outcome": {
+                    "state": "completed",
+                    "path": delete_file.display().to_string(),
+                },
+            },
+        ]),
+    );
+    DownloadsFeaturesSeed {
+        prompt_file,
+        remove_file,
+        remove_unrelated,
+        delete_file,
+        delete_unrelated,
+        delete_symlink,
+        share_source_folder,
+        share_source_file,
+    }
+}
+
 pub fn seed_finished_profile(root: &Path) {
     let dir = profile_dir(root, "finished");
     write_json(

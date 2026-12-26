@@ -126,7 +126,7 @@ fn escape_restores_avatar_focus_flow(
     window.render_frame(cx);
     assert!(view.read(cx).profile_menu_is_open());
     assert!(
-        tab_until_focused_label(window, cx, "Local library", 150),
+        tab_until_focused_label(window, cx, "Local library", 400),
         "Tab focus should enter the avatar menu; focused={:?}",
         focused_snapshot(window).and_then(|snapshot| snapshot.label().map(str::to_owned))
     );

@@ -20,9 +20,16 @@ pub mod disk_space {
 #[cfg(feature = "frontend-api")]
 pub mod download {
     pub use crate::download::{
-        DownloadProgress, DownloadState, LinkDownloadHandle, LinkDownloadOptions,
-        TorrentDownloadHandle, TorrentDownloadOptions, VpnPolicy, start_link_download,
-        start_torrent_download, verified_file_len,
+        DeleteError, DeletionFile, DeletionPlan, DownloadProgress, DownloadState, ExportError,
+        LinkDownloadHandle, LinkDownloadOptions, MAX_RATE_LIMIT_BPS, RATE_LIMIT_STEP_BPS,
+        RATE_LIMIT_STEPS, SeedingDecision, SeedingPolicy, ShareError, ShareFile, ShareOptions,
+        SharePlan, ShareProgress, ShareStartOptions, ShareState, TorrentDownloadHandle,
+        TorrentDownloadOptions, TorrentError, TorrentFileEntry, TorrentShareHandle, TorrentSummary,
+        VpnPolicy, adjust_rate_limit_bps, build_share_plan, execute_deletion, export_torrent_bytes,
+        format_magnet, inspect_seedable_torrent, plan_deletion, rate_limit_from_step,
+        rate_limit_step, sanitize_rate_limit_bps, share_trackers_for_mode, start_link_download,
+        start_share, start_torrent_download, start_torrent_seed, validate_torrent_bytes,
+        verified_file_len,
     };
     pub use crate::embedded::{DiscoveryMode, TorrentDiscoveryConfig};
 }

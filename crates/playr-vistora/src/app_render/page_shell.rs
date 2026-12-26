@@ -75,6 +75,7 @@ impl VistoraView {
                 on_subtitle_style: handlers.subtitle_style.clone(),
                 on_audio_settings: handlers.audio_settings.clone(),
                 on_capture_settings: handlers.capture_settings.clone(),
+                on_transfer_settings: handlers.transfer_settings.clone(),
                 shortcut_editing: &self.settings_ctl.shortcuts_editing,
                 on_accessibility_settings: handlers.accessibility_settings.clone(),
                 on_shortcut_settings: handlers.shortcut_settings.clone(),

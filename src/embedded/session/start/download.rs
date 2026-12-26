@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::embedded::TorrentDiscoveryConfig;
 use crate::error::{Error, Result};
 
-use super::helpers::await_metadata_cancellable;
+use super::helpers::{await_metadata_cancellable, await_metadata_cancellable_with_tick};
 use super::probe::{add_options, describe_probe, probe_torrent_with_cancel};
 use super::selection::select_media;
 use super::setup::{SetupInput, create_engine_session, create_runtime_and_dir, ensure_disk_space};
@@ -28,6 +28,7 @@ pub(crate) struct DownloadSetup {
     pub(crate) file_index: u32,
     pub(crate) file_len: u64,
     pub(crate) unselected_paths: Vec<PathBuf>,
+    pub(crate) torrent_bytes: Vec<u8>,
 }
 
 pub(crate) fn create_download_runtime(
@@ -44,11 +45,12 @@ pub(crate) async fn create_download_session(
     create_engine_session(setup_dir, discovery, magnet).await
 }
 
-pub(crate) async fn prepare_download(
+pub(crate) async fn prepare_download_with_progress(
     session: &Arc<librqbit::Session>,
     opts: &DownloadSetupOptions<'_>,
     is_cancelled: impl Fn() -> bool,
     is_stopped: impl Fn() -> bool,
+    mut on_checking: impl FnMut(u64, u64),
 ) -> Result<DownloadSetup> {
     let input = SetupInput::new_download(opts);
     let interrupted = || is_cancelled() || is_stopped();
@@ -61,6 +63,7 @@ pub(crate) async fn prepare_download(
         detail: "selected torrent file index exceeds the supported range".to_string(),
     })?;
     let file_len = media.chosen.len;
+    let torrent_bytes = probe.torrent_bytes.to_vec();
     let torrent = add_selected_torrent(
         session,
         &input,
@@ -68,6 +71,7 @@ pub(crate) async fn prepare_download(
         chosen_id,
         &is_cancelled,
         &interrupted,
+        &mut on_checking,
     )
     .await?;
     let (file_path, unselected_paths) = torrent
@@ -97,6 +101,7 @@ pub(crate) async fn prepare_download(
         file_index,
         file_len,
         unselected_paths,
+        torrent_bytes,
     })
 }
 
@@ -107,9 +112,13 @@ async fn add_selected_torrent(
     chosen_id: usize,
     is_cancelled: &impl Fn() -> bool,
     is_interrupted: &impl Fn() -> bool,
+    on_checking: &mut impl FnMut(u64, u64),
 ) -> Result<Arc<librqbit::ManagedTorrent>> {
     let mut options = add_options(input);
     options.only_files = Some(vec![chosen_id]);
+    // Live limits are applied on the session so they can change while the
+    // transfer runs; per-torrent limits are fixed when the torrent is added.
+    options.ratelimits = librqbit::limits::LimitsConfig::default();
     let added = await_metadata_cancellable(
         input.metadata_deadline,
         session.add_torrent(
@@ -129,13 +138,17 @@ async fn add_selected_torrent(
     if let Some(hook) = test_hook::take(&input.setup_dir) {
         hook();
     }
-    if let Err(error) = await_metadata_cancellable(
+    if let Err(error) = await_metadata_cancellable_with_tick(
         input.metadata_deadline,
         torrent.wait_until_initialized(),
         |e| Error::TorrentFailed {
             detail: format!("torrent metadata failed: {e:#}"),
         },
         is_interrupted,
+        || {
+            let stats = torrent.stats();
+            on_checking(stats.progress_bytes, stats.total_bytes);
+        },
     )
     .await
     {

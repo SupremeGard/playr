@@ -30,7 +30,7 @@ pub(crate) use session::download_test_hook;
 #[cfg(all(feature = "embedded-torrent", any(feature = "frontend-api", test)))]
 pub(crate) use session::{
     DownloadSetup, DownloadSetupOptions, create_download_runtime, create_download_session,
-    prepare_download, stop_torrent_session,
+    prepare_download_with_progress, stop_torrent_session,
 };
 pub(crate) use session::{EmbeddedOutcome, serve_magnet};
 #[cfg(feature = "frontend-api")]

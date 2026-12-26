@@ -46,6 +46,9 @@ fn populated() -> UserSettings {
             high_contrast: true,
             reduce_motion: ReduceMotionSetting::Reduced,
         },
+        seeding_policy: SeedingPolicy::Seed,
+        download_limit_bps: 1024 * 1024,
+        upload_limit_bps: 2 * 1024 * 1024,
     }
 }
 
@@ -482,4 +485,69 @@ fn issue62_hash_duplicates_defaults_off_and_loads_legacy_as_off() {
     assert_eq!(from_json_value(&to_json_value(&on)), on);
     assert!(on.normalized().hash_duplicates);
     assert!(!UserSettings::default().normalized().hash_duplicates);
+}
+
+#[test]
+fn seeding_policy_and_transfer_limits_default_roundtrip_and_sanitize() {
+    let defaults = UserSettings::default();
+    assert_eq!(defaults.seeding_policy, SeedingPolicy::Ask);
+    assert_eq!(defaults.download_limit_bps, 0);
+    assert_eq!(defaults.upload_limit_bps, 0);
+
+    let loaded = from_json_value(&json!({
+        "player": "mpv",
+        "seeding_policy": "seed",
+        "download_limit_bps": 1024 * 1024,
+        "upload_limit_bps": 256 * 1024,
+    }));
+    assert_eq!(loaded.seeding_policy, SeedingPolicy::Seed);
+    assert_eq!(loaded.download_limit_bps, 1024 * 1024);
+    assert_eq!(loaded.upload_limit_bps, 256 * 1024);
+    let stored = to_json_value(&loaded);
+    assert_eq!(stored["seeding_policy"], "seed");
+    assert_eq!(stored["download_limit_bps"], 1024 * 1024);
+    assert_eq!(from_json_value(&stored), loaded);
+
+    for bad in [json!("always"), json!(true), json!(42), json!(null)] {
+        assert_eq!(
+            from_json_value(&json!({ "seeding_policy": bad })).seeding_policy,
+            SeedingPolicy::Ask,
+            "bad seeding policy {bad} falls back to safe Ask"
+        );
+    }
+    for bad in [json!(-1), json!("fast"), json!(1.5), json!(null)] {
+        assert_eq!(
+            from_json_value(&json!({ "download_limit_bps": bad })).download_limit_bps,
+            0,
+            "bad limit {bad} falls back to unlimited"
+        );
+    }
+    let rounded = from_json_value(&json!({
+        "download_limit_bps": 300 * 1024,
+        "upload_limit_bps": 99 * 1024 * 1024,
+    }));
+    assert_eq!(rounded.download_limit_bps, 256 * 1024);
+    assert_eq!(rounded.upload_limit_bps, 32 * 1024 * 1024);
+    assert_eq!(
+        from_json_value(&json!({ "upload_limit_bps": 130 * 1024 })).upload_limit_bps,
+        256 * 1024
+    );
+
+    let garbage = UserSettings {
+        download_limit_bps: 1,
+        upload_limit_bps: u32::MAX,
+        ..UserSettings::default()
+    }
+    .normalized();
+    assert_eq!(garbage.download_limit_bps, 256 * 1024);
+    assert_eq!(garbage.upload_limit_bps, 32 * 1024 * 1024);
+    assert_eq!(
+        UserSettings {
+            download_limit_bps: 33 * 1024 * 1024,
+            ..UserSettings::default()
+        }
+        .normalized()
+        .download_limit_bps,
+        32 * 1024 * 1024
+    );
 }

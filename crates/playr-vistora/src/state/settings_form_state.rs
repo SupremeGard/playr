@@ -139,6 +139,9 @@ impl SettingsFormState {
             shortcuts: self.settings.shortcuts.clone(),
             accessibility: self.settings.accessibility.clone(),
             torrent_discovery: self.settings.torrent_discovery,
+            seeding_policy: self.settings.seeding_policy,
+            download_limit_bps: self.settings.download_limit_bps,
+            upload_limit_bps: self.settings.upload_limit_bps,
         }
         .normalized();
         (settings, cap_invalid)

@@ -226,6 +226,7 @@ pub(crate) struct PageHandlers {
     pub(crate) capture_settings: pages::settings::CaptureSettingsHandlers,
     pub(crate) accessibility_settings: pages::settings::AccessibilitySettingsHandlers,
     pub(crate) shortcut_settings: pages::settings::ShortcutSettingsHandlers,
+    pub(crate) transfer_settings: pages::settings::TransferSettingsHandlers,
     pub(crate) report: pages::details::ReportHandler,
     pub(crate) rate: pages::details::RatingHandler,
     pub(crate) player: pages::player::PlayerHandler,

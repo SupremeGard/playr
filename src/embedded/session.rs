@@ -31,7 +31,7 @@ pub(crate) use start::download::test_hook as download_test_hook;
 #[cfg(all(feature = "embedded-torrent", any(feature = "frontend-api", test)))]
 pub(crate) use start::download::{
     DownloadSetup, DownloadSetupOptions, create_download_runtime, create_download_session,
-    prepare_download,
+    prepare_download_with_progress,
 };
 #[cfg(feature = "embedded-torrent")]
 use start::start_embedded;

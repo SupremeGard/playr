@@ -434,6 +434,137 @@ impl VistoraView {
         self.shortcuts_overlay_open
     }
 
+    /// Retained share-dialog path input (test access).
+    #[must_use]
+    pub fn downloads_share_input(
+        &self,
+    ) -> gpui_kit::Entity<gpui_kit::component::input::InputState> {
+        self.downloads_ctl.share_input.clone()
+    }
+
+    /// Retained export-dialog path input (test access).
+    #[must_use]
+    pub fn downloads_export_input(
+        &self,
+    ) -> gpui_kit::Entity<gpui_kit::component::input::InputState> {
+        self.downloads_ctl.export_input.clone()
+    }
+
+    /// Download entry ids in display order (test/UI-state access).
+    #[must_use]
+    pub fn downloads_entry_ids(&self) -> Vec<String> {
+        self.downloads_ctl
+            .entries
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
+    /// Active share ids in display order (test/UI-state access).
+    #[must_use]
+    pub fn downloads_share_ids(&self) -> Vec<String> {
+        self.downloads_ctl
+            .shares
+            .iter()
+            .map(|share| share.id.clone())
+            .collect()
+    }
+
+    /// Persisted transfer limit preferences (test/UI-state access).
+    #[must_use]
+    pub const fn downloads_transfer_limits(&self) -> (u32, u32) {
+        (
+            self.settings_ctl.settings.download_limit_bps,
+            self.settings_ctl.settings.upload_limit_bps,
+        )
+    }
+
+    /// Seeding policy as its persisted label (test/UI-state access).
+    #[must_use]
+    pub const fn downloads_seeding_policy_label(&self) -> &'static str {
+        self.settings_ctl.settings.seeding_policy.as_str()
+    }
+
+    /// Ids of downloads with an active stored-torrent seed (test/UI-state access).
+    #[must_use]
+    pub fn downloads_active_seed_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.downloads_ctl.active_seeds.keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+
+    /// Ids of downloads currently showing a seeding prompt (test/UI-state access).
+    #[must_use]
+    pub fn downloads_prompt_ids(&self) -> Vec<String> {
+        self.downloads_ctl
+            .entries
+            .iter()
+            .filter(|entry| entry.seeding_prompt)
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
+    /// Inject checking and seeding download rows for headless rendering tests.
+    pub fn test_inject_transfer_rows(&mut self, folder: &std::path::Path, cx: &mut Context<Self>) {
+        use super::super::services::downloads_service::TorrentSessionMeta;
+        use super::super::state::downloads_state::{
+            DownloadEntry, DownloadKind, DownloadOrigin, DownloadStatus,
+        };
+        if self
+            .downloads_ctl
+            .entries
+            .iter()
+            .any(|entry| entry.id == "checkrow")
+        {
+            return;
+        }
+        let magnet = format!("magnet:?xt=urn:btih:{}", "c".repeat(40));
+        let seeding_path = folder.join("Seeding.Film.mkv");
+        self.downloads_ctl.entries.push(DownloadEntry {
+            id: "checkrow".to_string(),
+            title: "Checking Film".to_string(),
+            origin: DownloadOrigin::Magnet {
+                magnet: magnet.clone(),
+            },
+            kind: DownloadKind::Torrent,
+            season: None,
+            episode: None,
+            episode_label: None,
+            poster_path: None,
+            folder: folder.to_path_buf(),
+            status: DownloadStatus::Checking {
+                progress_bytes: 4 * 1024 * 1024,
+                total_bytes: 10 * 1024 * 1024,
+            },
+            session: TorrentSessionMeta::default(),
+            seeding_prompt: false,
+        });
+        self.downloads_ctl.entries.push(DownloadEntry {
+            id: "seedrow".to_string(),
+            title: "Seeding Film".to_string(),
+            origin: DownloadOrigin::Magnet { magnet },
+            kind: DownloadKind::Torrent,
+            season: None,
+            episode: None,
+            episode_label: None,
+            poster_path: None,
+            folder: folder.to_path_buf(),
+            status: DownloadStatus::Seeding {
+                path: seeding_path.clone(),
+                total_bytes: 20 * 1024 * 1024,
+                uploaded_bytes: 5 * 1024 * 1024,
+                upload_bps: 512 * 1024,
+                peers: Some(2),
+            },
+            session: TorrentSessionMeta {
+                completed_path: Some(seeding_path),
+                ..TorrentSessionMeta::default()
+            },
+            seeding_prompt: false,
+        });
+        cx.notify();
+    }
+
     /// Vertical scroll offset of the shortcuts overlay body.
     #[must_use]
     pub fn test_shortcuts_overlay_scroll_y(&self) -> f32 {

@@ -6,7 +6,7 @@ use super::super::app::VistoraView;
 use super::super::app_helpers::toggle_autoplay_next_episode;
 use super::super::components;
 use super::super::pages;
-use super::super::services::settings_service::{self, DiscoveryMode};
+use super::super::services::settings_service::{self, DiscoveryMode, SeedingPolicy};
 use super::super::state::player_ui_state::{
     SUBTITLE_OFFSET_STEP_SECS, SubtitleStyle, next_audio_channel_layout, next_audio_passthrough,
     next_repeat_mode, next_replay_gain_mode, next_seek_step_secs, next_subtitle_ass_override,
@@ -109,6 +109,54 @@ fn accessibility_handler(
             cx.notify();
         });
     })
+}
+
+pub(super) fn build_transfer_settings_handlers(
+    entity: &Entity<VistoraView>,
+) -> pages::settings::TransferSettingsHandlers {
+    let seeding_policy = settings_handler(entity, |settings_ctl| {
+        settings_ctl.settings.seeding_policy =
+            next_seeding_policy(settings_ctl.settings.seeding_policy);
+    });
+    let download_down = settings_handler(entity, |settings_ctl| {
+        settings_ctl.settings.download_limit_bps = playr::backend::download::adjust_rate_limit_bps(
+            settings_ctl.settings.download_limit_bps,
+            false,
+        );
+    });
+    let download_up = settings_handler(entity, |settings_ctl| {
+        settings_ctl.settings.download_limit_bps = playr::backend::download::adjust_rate_limit_bps(
+            settings_ctl.settings.download_limit_bps,
+            true,
+        );
+    });
+    let upload_down = settings_handler(entity, |settings_ctl| {
+        settings_ctl.settings.upload_limit_bps = playr::backend::download::adjust_rate_limit_bps(
+            settings_ctl.settings.upload_limit_bps,
+            false,
+        );
+    });
+    let upload_up = settings_handler(entity, |settings_ctl| {
+        settings_ctl.settings.upload_limit_bps = playr::backend::download::adjust_rate_limit_bps(
+            settings_ctl.settings.upload_limit_bps,
+            true,
+        );
+    });
+    pages::settings::TransferSettingsHandlers {
+        seeding_policy,
+        download_down,
+        download_up,
+        upload_down,
+        upload_up,
+    }
+}
+
+const fn next_seeding_policy(policy: SeedingPolicy) -> SeedingPolicy {
+    match policy {
+        SeedingPolicy::Ask => SeedingPolicy::Seed,
+        SeedingPolicy::Seed => SeedingPolicy::Stop,
+        SeedingPolicy::Stop => SeedingPolicy::Ask,
+    }
 }
 
 pub(super) fn build_accessibility_handlers(

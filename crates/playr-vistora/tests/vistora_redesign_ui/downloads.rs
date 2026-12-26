@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, TestAppContext, Window, px, size};
@@ -6,9 +7,510 @@ use playr_vistora::test_api::Page;
 
 use crate::seed;
 use crate::support::{
-    assert_id_visible, click_expect_page, element_bounds, element_label, open_shell_window,
-    scroll_until_visible, set_process_env,
+    assert_id_absent, assert_id_visible, click_expect_page, click_id, element_bounds,
+    element_label, open_shell_window, scroll_until_visible, set_process_env,
 };
+
+pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
+    let downloads_root = tempfile::tempdir().expect("downloads features root");
+    let seeded = seed::seed_downloads_features_profile(state_root, downloads_root.path());
+    set_process_env(
+        "PLAYR_VISTORA_DOWNLOAD_DIR",
+        Some(&downloads_root.path().display().to_string()),
+    );
+    seed::select_profile(state_root, seed::DOWNLOADS_FEATURES_PROFILE);
+    let (handle, view) = open_shell_window(cx);
+    cx.run_until_parked();
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        click_expect_page(window, &view, cx, "header-nav-downloads", Page::Downloads);
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "downloads-share-open");
+        assert_id_visible(window, "downloads-toolbar", "downloads toolbar");
+        assert_id_visible(window, "downloads-share-open", "share button");
+        assert_id_visible(window, "downloads-pause-all", "pause all button");
+        assert_id_visible(window, "downloads-resume-all", "resume all button");
+        assert!(
+            element_label(window, "downloads-seeding-toggle")
+                .is_some_and(|label| label.contains("Seeding: Ask")),
+            "seeding toggle starts in safe Ask mode"
+        );
+        assert_id_visible(window, "downloads-limits", "limits panel");
+        assert_eq!(
+            element_label(window, "downloads-limit-download-label").as_deref(),
+            Some("Unlimited")
+        );
+        assert_eq!(
+            element_label(window, "downloads-limit-upload-label").as_deref(),
+            Some("Unlimited")
+        );
+        scroll_until_visible(window, cx, "download-seed-prompt-prompt01");
+        assert_id_visible(
+            window,
+            "download-seed-prompt-prompt01",
+            "seeding preference prompt",
+        );
+        assert_id_visible(window, "download-seed-yes-prompt01", "seed prompt yes");
+        assert_id_visible(window, "download-seed-no-prompt01", "seed prompt no");
+        assert_eq!(
+            element_label(window, "download-seed-no-prompt01").as_deref(),
+            Some("Stop seeding")
+        );
+    })
+    .expect("update_window failed");
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "download-seed-no-prompt01");
+        click_id(window, cx, "download-seed-no-prompt01");
+        window.render_frame(cx);
+        assert_id_absent(
+            window,
+            "download-seed-prompt-prompt01",
+            "declining the seeding prompt clears it",
+        );
+    })
+    .expect("update_window failed");
+    assert!(
+        seeded.prompt_file.is_file(),
+        "declining seeding keeps the file"
+    );
+    let feature_state = seed::profile_dir(state_root, seed::DOWNLOADS_FEATURES_PROFILE);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "download-remove-prompt01");
+        click_id(window, cx, "download-remove-prompt01");
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "downloads-remove-keep");
+        assert_eq!(
+            element_label(window, "downloads-remove-path-0"),
+            Some(seeded.prompt_file.display().to_string()),
+            "confirmation lists the exact file path"
+        );
+        click_id(window, cx, "downloads-remove-keep");
+        window.render_frame(cx);
+        assert_id_absent(window, "download-row-prompt01", "remove keep removes row");
+    })
+    .expect("update_window failed");
+    assert!(seeded.prompt_file.is_file(), "remove keep retains the file");
+    assert!(
+        !feature_state
+            .join("vistora-torrent-prompt01.torrent")
+            .exists(),
+        "removing a stored-torrent download cleans up its state file"
+    );
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "download-export-remove01");
+        click_id(window, cx, "download-export-remove01");
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "downloads-export-confirm");
+        assert_id_visible(window, "downloads-export-dialog", "export dialog");
+        let existing = downloads_root.path().join("existing.torrent");
+        std::fs::write(&existing, b"existing").expect("write existing export");
+        let export_input = view.read(cx).downloads_export_input();
+        let existing_text = existing.display().to_string();
+        export_input.update(cx, |state, cx| {
+            state.set_value(existing_text, window, cx);
+        });
+        click_id(window, cx, "downloads-export-confirm");
+        window.render_frame(cx);
+        assert_id_visible(window, "downloads-export-error", "overwrite refusal error");
+        assert_eq!(
+            std::fs::read(&existing).expect("read existing"),
+            b"existing",
+            "existing destination must not be overwritten"
+        );
+        let exported = downloads_root.path().join("exported.torrent");
+        let exported_text = exported.display().to_string();
+        export_input.update(cx, |state, cx| {
+            state.set_value(exported_text, window, cx);
+        });
+        click_id(window, cx, "downloads-export-confirm");
+        window.render_frame(cx);
+        assert_id_visible(
+            window,
+            "downloads-export-feedback",
+            "export success feedback",
+        );
+        assert!(exported.is_file(), "exported torrent file was written");
+        let stored = feature_state.join("vistora-torrent-remove01.torrent");
+        assert_eq!(
+            std::fs::read(&exported).expect("read exported"),
+            std::fs::read(&stored).expect("read stored"),
+            "export writes the stored torrent bytes"
+        );
+    })
+    .expect("update_window failed");
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "download-remove-remove01");
+        click_id(window, cx, "download-remove-remove01");
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "downloads-remove-keep");
+        assert_eq!(
+            element_label(window, "downloads-remove-path-0"),
+            Some(seeded.remove_file.display().to_string())
+        );
+        click_id(window, cx, "downloads-remove-keep");
+        window.render_frame(cx);
+        assert_id_absent(window, "download-row-remove01", "remove keep removes row");
+    })
+    .expect("update_window failed");
+    assert!(seeded.remove_file.is_file());
+    assert!(seeded.remove_unrelated.is_file());
+    assert!(
+        !feature_state
+            .join("vistora-torrent-remove01.torrent")
+            .exists(),
+        "removed torrent state is deleted"
+    );
+    assert!(
+        downloads_root.path().join("exported.torrent").is_file(),
+        "exports survive stored-state cleanup"
+    );
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "download-remove-remove02");
+        click_id(window, cx, "download-remove-remove02");
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "downloads-remove-delete");
+        assert_eq!(
+            element_label(window, "downloads-remove-path-0"),
+            Some(seeded.delete_file.display().to_string())
+        );
+        click_id(window, cx, "downloads-remove-delete");
+        window.render_frame(cx);
+        assert_id_absent(window, "download-row-remove02", "delete removes row");
+    })
+    .expect("update_window failed");
+    assert!(!seeded.delete_file.exists(), "listed file was deleted");
+    assert!(
+        seeded.delete_unrelated.is_file(),
+        "unrelated file in the same folder is preserved"
+    );
+    assert!(
+        seeded.delete_unrelated.parent().is_some_and(Path::is_dir),
+        "parent directory is preserved"
+    );
+    if let Some(link) = &seeded.delete_symlink {
+        assert!(
+            link.symlink_metadata().is_ok(),
+            "symlink in the same folder is preserved"
+        );
+    }
+    assert!(
+        !feature_state
+            .join("vistora-torrent-remove02.torrent")
+            .exists(),
+        "deleted torrent state is removed"
+    );
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        click_id(window, cx, "downloads-share-open");
+        window.render_frame(cx);
+        assert_id_visible(window, "downloads-share-dialog", "share dialog opens");
+        click_id(window, cx, "downloads-share-submit");
+        window.render_frame(cx);
+        assert_id_visible(window, "downloads-share-error", "empty share path error");
+        click_id(window, cx, "downloads-share-close");
+        window.render_frame(cx);
+        assert_id_absent(window, "downloads-share-dialog", "share dialog closes");
+    })
+    .expect("update_window failed");
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        click_id(window, cx, "downloads-share-open");
+        window.render_frame(cx);
+        let share_input = view.read(cx).downloads_share_input();
+        let missing = downloads_root.path().join("missing-source");
+        share_input.update(cx, |state, cx| {
+            state.set_value(missing.display().to_string(), window, cx);
+        });
+        click_id(window, cx, "downloads-share-submit");
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let error = element_label(window, "downloads-share-error").unwrap_or_default();
+        assert!(
+            error.contains("does not exist") || error.contains("Couldn't share"),
+            "missing share path shows an error: {error}"
+        );
+    })
+    .expect("update_window failed");
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        let share_input = view.read(cx).downloads_share_input();
+        share_input.update(cx, |state, cx| {
+            state.set_value(seeded.share_source_file.display().to_string(), window, cx);
+        });
+        click_id(window, cx, "downloads-share-submit");
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_id_absent(window, "downloads-share-dialog", "share dialog closes");
+        let share_ids = view.read(cx).downloads_share_ids();
+        assert_eq!(share_ids.len(), 1, "share row added: {share_ids:?}");
+        let id = &share_ids[0];
+        scroll_until_visible(window, cx, &format!("share-copy-{id}"));
+        assert_id_visible(window, &format!("share-row-{id}"), "share row");
+        assert!(
+            element_label(window, &format!("share-magnet-{id}"))
+                .is_some_and(|label| label.starts_with("magnet:?xt=urn:btih:")),
+            "share row exposes the magnet"
+        );
+        assert_id_visible(window, &format!("share-export-{id}"), "share export button");
+        click_id(window, cx, &format!("share-copy-{id}"));
+        window.render_frame(cx);
+        assert_eq!(
+            element_label(window, "downloads-share-feedback").as_deref(),
+            Some("Magnet copied to clipboard")
+        );
+        scroll_until_visible(window, cx, "downloads-seeding-toggle");
+        click_id(window, cx, "downloads-seeding-toggle");
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).downloads_seeding_policy_label(), "seed");
+        assert_eq!(
+            view.read(cx).downloads_share_ids().len(),
+            1,
+            "explicit share keeps seeding when policy becomes Always"
+        );
+        click_id(window, cx, "downloads-seeding-toggle");
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).downloads_seeding_policy_label(), "stop");
+        assert_eq!(
+            view.read(cx).downloads_share_ids().len(),
+            1,
+            "explicit share keeps seeding when policy becomes Off"
+        );
+        click_id(window, cx, "downloads-seeding-toggle");
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).downloads_seeding_policy_label(), "ask");
+        click_id(window, cx, "downloads-pause-all");
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, &format!("share-status-{id}"));
+        let paused_label = element_label(window, &format!("share-status-{id}")).unwrap_or_default();
+        assert!(
+            paused_label.starts_with("Paused seeding"),
+            "Pause all pauses an explicit share: {paused_label}"
+        );
+        click_id(window, cx, "downloads-resume-all");
+    })
+    .expect("update_window failed");
+    std::thread::sleep(Duration::from_millis(120));
+    crate::support::advance_clock(cx, Duration::from_millis(250));
+    cx.update_window(handle.into(), |_, window, cx| {
+        let share_id = view.read(cx).downloads_share_ids()[0].clone();
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, &format!("share-status-{share_id}"));
+        let resumed_label =
+            element_label(window, &format!("share-status-{share_id}")).unwrap_or_default();
+        assert!(
+            resumed_label.starts_with("Seeding"),
+            "Resume all resumes an explicit share: {resumed_label}"
+        );
+        click_id(window, cx, &format!("share-stop-{share_id}"));
+        window.render_frame(cx);
+        assert_id_absent(
+            window,
+            &format!("share-row-{share_id}"),
+            "share stop removes row",
+        );
+    })
+    .expect("update_window failed");
+    assert!(seeded.share_source_file.is_file());
+    let leftover_torrents: Vec<_> = std::fs::read_dir(&feature_state)
+        .expect("read feature state")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("vistora-torrent-") && name.ends_with(".torrent"))
+        .collect();
+    assert!(
+        leftover_torrents.is_empty(),
+        "no stored torrent state leaks after remove and share stop: {leftover_torrents:?}"
+    );
+    let source_entries: Vec<_> = std::fs::read_dir(&seeded.share_source_folder)
+        .expect("read share source")
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(
+        source_entries,
+        vec![std::ffi::OsString::from("Shared.Clip.mkv")],
+        "sharing writes no metadata or temp files into the source folder"
+    );
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "downloads-limit-download-up");
+        click_id(window, cx, "downloads-limit-download-up");
+        window.render_frame(cx);
+        assert_eq!(
+            element_label(window, "downloads-limit-download-label").as_deref(),
+            Some("256.0 KB/s")
+        );
+        assert_eq!(view.read(cx).downloads_transfer_limits(), (256 * 1024, 0));
+        click_id(window, cx, "downloads-limit-download-down");
+        window.render_frame(cx);
+        assert_eq!(
+            element_label(window, "downloads-limit-download-label").as_deref(),
+            Some("Unlimited")
+        );
+        click_id(window, cx, "downloads-limit-upload-up");
+        window.render_frame(cx);
+        assert_eq!(
+            element_label(window, "downloads-limit-upload-label").as_deref(),
+            Some("256.0 KB/s")
+        );
+        click_id(window, cx, "downloads-seeding-toggle");
+        window.render_frame(cx);
+        assert!(
+            element_label(window, "downloads-seeding-toggle")
+                .is_some_and(|label| label.contains("Seeding: Always"))
+        );
+        assert_eq!(view.read(cx).downloads_seeding_policy_label(), "seed");
+        click_id(window, cx, "downloads-seeding-toggle");
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).downloads_seeding_policy_label(), "stop");
+        click_id(window, cx, "downloads-seeding-toggle");
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).downloads_seeding_policy_label(), "ask");
+    })
+    .expect("update_window failed");
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.test_inject_transfer_rows(downloads_root.path(), cx);
+        });
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "download-status-checkrow");
+        assert_eq!(
+            element_label(window, "download-status-checkrow").as_deref(),
+            Some("Checking… · 40% · 4.0 MB of 10.0 MB")
+        );
+        assert_eq!(
+            element_label(window, "download-progress-checkrow").as_deref(),
+            Some("40%")
+        );
+        scroll_until_visible(window, cx, "download-status-seedrow");
+        assert_eq!(
+            element_label(window, "download-status-seedrow").as_deref(),
+            Some("Seeding · uploaded 5.0 MB (25%) · ↑ 512.0 KB/s · 2 peers")
+        );
+        assert_eq!(
+            element_label(window, "download-progress-seedrow").as_deref(),
+            Some("100%")
+        );
+        scroll_until_visible(window, cx, "downloads-pause-all");
+        click_id(window, cx, "downloads-pause-all");
+        click_id(window, cx, "downloads-resume-all");
+        window.render_frame(cx);
+        assert_id_visible(window, "downloads-pause-all", "pause all remains available");
+    })
+    .expect("update_window failed");
+
+    cx.simulate_window_resize(handle.into(), size(px(390.), px(900.)));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        scroll_until_visible(window, cx, "downloads-limits");
+        let limits = element_bounds(window, "downloads-limits");
+        assert!(
+            limits.left() >= px(0.) && limits.right() <= px(390.),
+            "limits panel stays inside the narrow viewport: {limits:?}"
+        );
+        let limits_up = element_bounds(window, "downloads-limit-download-up");
+        assert!(
+            limits_up.left() >= px(0.) && limits_up.right() <= px(390.),
+            "limit control stays inside the narrow viewport: {limits_up:?}"
+        );
+    })
+    .expect("update_window failed");
+
+    let _ = handle;
+    drop(view);
+    cx.run_until_parked();
+    set_process_env("PLAYR_VISTORA_DOWNLOAD_DIR", None);
+    drop(downloads_root);
+    cx.run_until_parked();
+}
+
+pub fn downloads_restore_flow(cx: &mut TestAppContext, state_root: &Path) {
+    let downloads_root = tempfile::tempdir().expect("downloads restore root");
+    set_process_env(
+        "PLAYR_VISTORA_DOWNLOAD_DIR",
+        Some(&downloads_root.path().display().to_string()),
+    );
+
+    let always_file = seed::seed_downloads_restore_profile(
+        state_root,
+        downloads_root.path(),
+        seed::DOWNLOADS_RESTORE_PROFILE,
+        seed::DOWNLOADS_RESTORE_ALWAYS_ID,
+        "seed",
+        "completed",
+    );
+    seed::select_profile(state_root, seed::DOWNLOADS_RESTORE_PROFILE);
+    let (handle, view) = open_shell_window(cx);
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| view.read(cx).downloads_active_seed_ids())
+            .contains(&seed::DOWNLOADS_RESTORE_ALWAYS_ID.to_string()),
+        "completed torrent auto-seeds under the restored Always policy"
+    );
+    assert!(
+        cx.update(|cx| view.read(cx).downloads_prompt_ids().is_empty()),
+        "Always policy does not show a seeding prompt"
+    );
+    let _ = handle;
+    drop(view);
+    cx.run_until_parked();
+    assert!(
+        always_file.is_file(),
+        "auto-seeding leaves the file untouched"
+    );
+
+    let ask_file = seed::seed_downloads_restore_profile(
+        state_root,
+        downloads_root.path(),
+        seed::DOWNLOADS_RESTORE_ASK_PROFILE,
+        seed::DOWNLOADS_RESTORE_ASK_ID,
+        "ask",
+        "seeding",
+    );
+    seed::select_profile(state_root, seed::DOWNLOADS_RESTORE_ASK_PROFILE);
+    let (handle, view) = open_shell_window(cx);
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| view.read(cx).downloads_active_seed_ids())
+            .contains(&seed::DOWNLOADS_RESTORE_ASK_ID.to_string()),
+        "persisted Seeding entries resume seeding without waiting for Save"
+    );
+    assert!(
+        cx.update(|cx| view.read(cx).downloads_prompt_ids().is_empty()),
+        "a persisted Seeding entry does not ask for seeding again"
+    );
+    let _ = handle;
+    drop(view);
+    cx.run_until_parked();
+    assert!(
+        ask_file.is_file(),
+        "resumed seeding leaves the file untouched"
+    );
+    set_process_env("PLAYR_VISTORA_DOWNLOAD_DIR", None);
+    drop(downloads_root);
+    cx.run_until_parked();
+}
 
 pub fn downloads_flow(cx: &mut TestAppContext, state_root: &Path) {
     let downloads_root = tempfile::tempdir().expect("downloads root tempdir");

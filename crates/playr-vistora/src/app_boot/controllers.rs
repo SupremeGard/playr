@@ -76,9 +76,19 @@ impl VistoraView {
         }
     }
 
-    pub(super) fn new_downloads_ctl(add_input: Entity<InputState>) -> DownloadsState {
+    pub(super) fn new_downloads_ctl(
+        add_input: Entity<InputState>,
+        share_input: Entity<InputState>,
+        export_input: Entity<InputState>,
+    ) -> DownloadsState {
         let (download_root, download_dir_label) = downloads_service::download_root_and_label();
-        DownloadsState::new(add_input, download_root, download_dir_label)
+        DownloadsState::new(
+            add_input,
+            share_input,
+            export_input,
+            download_root,
+            download_dir_label,
+        )
     }
 
     pub(super) fn new_library_ctl(pin_locked: bool) -> LibraryState {

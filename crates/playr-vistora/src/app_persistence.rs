@@ -404,6 +404,23 @@ impl VistoraView {
         }
     }
 
+    pub(crate) fn persist_settings_quiet(&mut self, cx: &mut Context<Self>) {
+        if self.profiles_ctl.writes_blocked() {
+            return;
+        }
+        let Some(ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
+        let settings = self.settings_ctl.settings.clone().normalized();
+        self.settings_ctl.settings = settings.clone();
+        self.schedule_state_write(
+            cx,
+            &ctx,
+            PersistPayload::Settings(Box::new(settings)),
+            PersistErrorReport::SettingsForm,
+        );
+    }
+
     pub(crate) fn save_settings(&mut self, cx: &mut Context<Self>) {
         if let Some(error) = self.profiles_ctl.profile_boot_error.clone() {
             self.set_status_error(error, cx);
@@ -449,6 +466,10 @@ impl VistoraView {
         self.settings_ctl.settings = settings.clone();
         self.settings_ctl.cancel_shortcut_capture();
         self.apply_accessibility_settings(cx);
+        self.apply_transfer_limits();
+        if self.downloads_ctl.applied_seeding_policy != settings.seeding_policy {
+            self.apply_seeding_policy(cx);
+        }
         self.player_ctl.ui.preferences.capture = settings.player_preferences.capture.clone();
         self.set_status(
             if cap_invalid {

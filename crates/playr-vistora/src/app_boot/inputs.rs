@@ -431,6 +431,44 @@ impl VistoraView {
         (input, subscription)
     }
 
+    pub(super) fn new_share_dialog_inputs(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (
+        Entity<InputState>,
+        Entity<InputState>,
+        Subscription,
+        Subscription,
+    ) {
+        let share_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("File or folder path to share"));
+        let share_subscription = cx.subscribe_in(
+            &share_input,
+            window,
+            |this, _state, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.submit_share(window, cx),
+                InputEvent::Change if this.downloads_ctl.share_error.take().is_some() => {
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        let export_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Absolute .torrent export path"));
+        let export_subscription =
+            cx.subscribe_in(&export_input, window, |this, _state, event, _window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.confirm_torrent_export(cx);
+                }
+            });
+        (
+            share_input,
+            export_input,
+            share_subscription,
+            export_subscription,
+        )
+    }
+
     pub(super) fn new_pin_gate_input(
         window: &mut Window,
         cx: &mut Context<Self>,

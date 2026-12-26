@@ -50,6 +50,9 @@ fn populated() -> UserSettings {
             high_contrast: true,
             reduce_motion: ReduceMotionSetting::Reduced,
         },
+        seeding_policy: SeedingPolicy::Stop,
+        download_limit_bps: 512 * 1024,
+        upload_limit_bps: 0,
     }
 }
 

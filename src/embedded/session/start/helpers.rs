@@ -139,11 +139,22 @@ pub(super) async fn await_metadata_cancellable<T, E>(
     map_error: impl FnOnce(E) -> Error,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<T> {
+    await_metadata_cancellable_with_tick(deadline, future, map_error, is_cancelled, || {}).await
+}
+
+pub(super) async fn await_metadata_cancellable_with_tick<T, E>(
+    deadline: std::time::Instant,
+    future: impl std::future::Future<Output = std::result::Result<T, E>>,
+    map_error: impl FnOnce(E) -> Error,
+    is_cancelled: impl Fn() -> bool,
+    mut on_tick: impl FnMut(),
+) -> Result<T> {
     if is_cancelled() {
         return Err(cancelled_error());
     }
     let mut future = std::pin::pin!(future);
     loop {
+        on_tick();
         let chunk = match metadata_poll(std::time::Instant::now(), deadline, is_cancelled()) {
             MetadataPoll::Cancelled => return Err(cancelled_error()),
             MetadataPoll::TimedOut => return Err(Error::TorrentMetadataTimeout),

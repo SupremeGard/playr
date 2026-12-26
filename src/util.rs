@@ -119,7 +119,7 @@ pub fn atomic_write_unique(target: &Path, contents: &[u8], mode: FileMode) -> st
     }))
 }
 
-fn sync_parent_dir(target: &Path) -> std::io::Result<()> {
+pub(crate) fn sync_parent_dir(target: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         let parent = target

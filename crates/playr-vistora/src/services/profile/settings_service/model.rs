@@ -12,7 +12,7 @@ use super::sanitize::{
     sanitize_player_volume, sanitize_subtitle_delay_secs, sanitize_subtitle_size,
     valid_quality_cap,
 };
-use playr::backend::download::DiscoveryMode;
+use playr::backend::download::{DiscoveryMode, SeedingPolicy};
 use playr::backend::history;
 use playr::backend::media::Height;
 
@@ -52,6 +52,9 @@ pub(crate) struct UserSettings {
     pub shortcuts: ShortcutSettings,
     pub accessibility: AccessibilitySettings,
     pub torrent_discovery: DiscoveryMode,
+    pub seeding_policy: SeedingPolicy,
+    pub download_limit_bps: u32,
+    pub upload_limit_bps: u32,
 }
 
 impl Default for UserSettings {
@@ -87,6 +90,9 @@ impl Default for UserSettings {
             shortcuts: ShortcutSettings::default(),
             accessibility: AccessibilitySettings::default(),
             torrent_discovery: DiscoveryMode::Public,
+            seeding_policy: SeedingPolicy::Ask,
+            download_limit_bps: 0,
+            upload_limit_bps: 0,
         }
     }
 }
@@ -131,6 +137,13 @@ impl UserSettings {
             shortcuts: self.shortcuts.sanitized(),
             accessibility: self.accessibility.sanitized(),
             torrent_discovery: self.torrent_discovery,
+            seeding_policy: self.seeding_policy,
+            download_limit_bps: playr::backend::download::sanitize_rate_limit_bps(
+                self.download_limit_bps,
+            ),
+            upload_limit_bps: playr::backend::download::sanitize_rate_limit_bps(
+                self.upload_limit_bps,
+            ),
         }
     }
 

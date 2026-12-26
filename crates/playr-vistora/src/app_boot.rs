@@ -103,6 +103,8 @@ impl VistoraView {
             Self::new_filter_preset_input(window, cx);
         let (pin_gate_input, pin_gate_subscription) = Self::new_pin_gate_input(window, cx);
         let (downloads_input, downloads_subscription) = Self::new_downloads_input(window, cx);
+        let (share_input, export_input, share_subscription, export_subscription) =
+            Self::new_share_dialog_inputs(window, cx);
         let (subtitle_search_title, subtitle_search_language, subtitle_search_subscriptions) =
             Self::new_player_subtitle_search_inputs(window, cx);
         let (video_filter_input, video_filter_subscription) =
@@ -163,6 +165,8 @@ impl VistoraView {
                 palette_subscription,
                 pin_gate_subscription,
                 downloads_subscription,
+                share_subscription,
+                export_subscription,
                 quit_subscription,
                 focus_lost_subscription,
             ]
@@ -174,7 +178,7 @@ impl VistoraView {
             .collect(),
             search_debounce_task: None,
             history_ctl: HistoryState::new(Self::boot_history_state(boot_blocked)),
-            downloads_ctl: Self::new_downloads_ctl(downloads_input),
+            downloads_ctl: Self::new_downloads_ctl(downloads_input, share_input, export_input),
             library_ctl: Self::new_library_ctl(boot_blocked),
             search_ctl: Self::new_search_ctl(search, initial_recents),
             palette_ctl: Self::new_palette_ctl(palette_input, initial_recent_commands),

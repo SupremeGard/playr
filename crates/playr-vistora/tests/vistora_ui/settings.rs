@@ -56,6 +56,69 @@ pub(super) fn settings_save_flow(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+pub(super) fn settings_transfer_flow(cx: &mut TestAppContext) {
+    let (handle, view) = open_shell_window(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        open_settings_from_menu(window, &view, cx);
+        window.render_frame(cx);
+        let seeding = gpui_kit::ElementId::from("settings-seeding-policy");
+        scroll_until_visible(window, cx, &seeding);
+        window.click("settings-seeding-policy", cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).downloads_seeding_policy_label(), "seed");
+        let download_up = gpui_kit::ElementId::from("settings-download-limit-up");
+        scroll_until_visible(window, cx, &download_up);
+        window.click("settings-download-limit-up", cx);
+        window.click("settings-upload-limit-up", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).downloads_transfer_limits(),
+            (256 * 1024, 256 * 1024)
+        );
+        let upload_label = gpui_kit::ElementId::from("settings-upload-limit-value");
+        assert_eq!(
+            window
+                .try_find(upload_label)
+                .and_then(|snapshot| snapshot.label().map(str::to_owned)),
+            Some("256.0 KB/s".to_string())
+        );
+        let save_id = gpui_kit::ElementId::from("settings-save");
+        scroll_until_visible(window, cx, &save_id);
+        window.click("settings-save", cx);
+    })
+    .expect("settings transfer update failed");
+    cx.run_until_parked();
+
+    let (handle, view) = open_shell_window(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        open_settings_from_menu(window, &view, cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).downloads_seeding_policy_label(), "seed");
+        assert_eq!(
+            view.read(cx).downloads_transfer_limits(),
+            (256 * 1024, 256 * 1024)
+        );
+        let seeding = gpui_kit::ElementId::from("settings-seeding-policy");
+        scroll_until_visible(window, cx, &seeding);
+        assert_eq!(
+            window
+                .try_find(seeding)
+                .and_then(|snapshot| snapshot.label().map(str::to_owned)),
+            Some("ALWAYS".to_string())
+        );
+        let download = gpui_kit::ElementId::from("settings-download-limit-value");
+        scroll_until_visible(window, cx, &download);
+        assert_eq!(
+            window
+                .try_find(download)
+                .and_then(|snapshot| snapshot.label().map(str::to_owned)),
+            Some("256.0 KB/s".to_string())
+        );
+    })
+    .expect("settings transfer reload failed");
+    cx.run_until_parked();
+}
+
 pub(super) fn settings_capture_flow(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().expect("capture settings tempdir");
     let shots = folder.path().join("shots").display().to_string();

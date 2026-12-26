@@ -75,7 +75,7 @@ default = ["embedded-torrent"]
 # torrent subprocess). Optional so --no-default-features builds a
 # magnet-less binary whose magnet path returns a structured error.
 embedded-torrent = ["dep:librqbit", "dep:tokio"]
-frontend-api = []
+frontend-api = ["dep:sha1_smol"]
 
 [dependencies]
 # Embedded torrent client, pinned =9.0.1 for public discovery and session
@@ -96,6 +96,7 @@ serde_json = { workspace = true }
 ureq = { workspace = true }
 rustls = { workspace = true }
 sha2 = { workspace = true }
+sha1_smol = { version = "1.0", optional = true }
 # Cross-platform filesystem free-space query for the embedded-torrent
 # preflight (src/disk_space.rs); fs4 1.1.1 uses rustix on Unix and
 # windows-sys on Windows. Only its filesystem-stats API is needed.
@@ -114,6 +115,7 @@ signal-hook = { version = "=0.4.6", default-features = false, features = ["itera
 getrandom = { workspace = true }
 
 [dev-dependencies]
+sha1_smol = "1.0"
 assert_cmd = "2.0"
 predicates = "3.1"
 tempfile = { workspace = true }

@@ -1,19 +1,30 @@
 //! Background torrent and yt-dlp link downloads for frontend consumers.
 
+mod delete;
 mod link;
 mod parse;
+mod share;
 #[cfg(test)]
 mod tests;
 mod torrent;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::error::Error;
 
 pub use crate::embedded::VpnPolicy;
+pub use delete::{DeleteError, DeletionFile, DeletionPlan, execute_deletion, plan_deletion};
 pub use link::{LinkDownloadHandle, LinkDownloadOptions, start_link_download};
+pub use share::{
+    ExportError, MAX_RATE_LIMIT_BPS, RATE_LIMIT_STEP_BPS, RATE_LIMIT_STEPS, SeedingDecision,
+    SeedingPolicy, ShareError, ShareFile, ShareOptions, SharePlan, ShareProgress,
+    ShareStartOptions, ShareState, TorrentError, TorrentFileEntry, TorrentShareHandle,
+    TorrentSummary, adjust_rate_limit_bps, build_share_plan, export_torrent_bytes, format_magnet,
+    inspect_seedable_torrent, rate_limit_from_step, rate_limit_step, sanitize_rate_limit_bps,
+    share_trackers_for_mode, start_share, start_torrent_seed, validate_torrent_bytes,
+};
 pub use torrent::{TorrentDownloadHandle, TorrentDownloadOptions, start_torrent_download};
 
 /// Lifecycle state of a background download.
@@ -21,10 +32,16 @@ pub use torrent::{TorrentDownloadHandle, TorrentDownloadOptions, start_torrent_d
 pub enum DownloadState {
     /// Metadata or target information is still being resolved.
     Resolving,
+    /// Piece hashes or existing files are being verified.
+    Checking,
     /// Payload bytes are being transferred.
     Downloading,
     /// The transfer is paused by the caller.
     Paused,
+    /// The torrent finished downloading and is seeding.
+    Seeding,
+    /// The caller stopped the transfer while preserving its data.
+    Stopped,
     /// The download finished and produced a file.
     Completed,
     /// The download failed before completion.
@@ -38,7 +55,7 @@ pub enum DownloadState {
 pub struct DownloadProgress {
     /// Current lifecycle state.
     pub state: DownloadState,
-    /// Bytes transferred so far.
+    /// Bytes transferred so far (checked bytes while [`DownloadState::Checking`]).
     pub progress_bytes: u64,
     /// Total bytes expected, when known.
     pub total_bytes: u64,
@@ -46,13 +63,15 @@ pub struct DownloadProgress {
     pub download_bps: u64,
     /// Current upload rate in bytes per second.
     pub upload_bps: u64,
+    /// Bytes uploaded so far.
+    pub uploaded_bytes: u64,
     /// Connected peers, when the backend reports them.
     pub peers: Option<usize>,
     /// Selected torrent file index once torrent metadata is resolved.
     pub file_index: Option<u32>,
     /// Expected byte length of the selected file once known.
     pub file_len: Option<u64>,
-    /// Final file path once the download completed.
+    /// Final file path once the download completed or is seeding.
     pub file_path: Option<PathBuf>,
     /// Failure detail when the state is [`DownloadState::Failed`].
     pub error: Option<String>,
@@ -83,6 +102,7 @@ impl DownloadProgress {
             total_bytes: 0,
             download_bps: 0,
             upload_bps: 0,
+            uploaded_bytes: 0,
             peers: None,
             file_index: None,
             file_len: None,
@@ -106,6 +126,11 @@ pub(crate) struct DownloadShared {
     cancel: AtomicBool,
     stop: AtomicBool,
     paused: AtomicBool,
+    stop_seeding: AtomicBool,
+    seed_after_complete: AtomicBool,
+    download_limit_bps: AtomicU32,
+    upload_limit_bps: AtomicU32,
+    torrent_bytes: Mutex<Option<Vec<u8>>>,
 }
 
 impl DownloadShared {
@@ -115,7 +140,92 @@ impl DownloadShared {
             cancel: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             paused: AtomicBool::new(false),
+            stop_seeding: AtomicBool::new(false),
+            seed_after_complete: AtomicBool::new(false),
+            download_limit_bps: AtomicU32::new(0),
+            upload_limit_bps: AtomicU32::new(0),
+            torrent_bytes: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn set_limits(
+        &self,
+        download_limit_bps: Option<u32>,
+        upload_limit_bps: Option<u32>,
+    ) {
+        self.download_limit_bps.store(
+            download_limit_bps.filter(|bps| *bps != 0).unwrap_or(0),
+            Ordering::SeqCst,
+        );
+        self.upload_limit_bps.store(
+            upload_limit_bps.filter(|bps| *bps != 0).unwrap_or(0),
+            Ordering::SeqCst,
+        );
+    }
+
+    #[cfg(feature = "embedded-torrent")]
+    pub(crate) fn limit_values(&self) -> (u32, u32) {
+        (
+            self.download_limit_bps.load(Ordering::SeqCst),
+            self.upload_limit_bps.load(Ordering::SeqCst),
+        )
+    }
+
+    pub(crate) fn set_seed_after_complete(&self, keep_seeding: bool) {
+        self.seed_after_complete
+            .store(keep_seeding, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "embedded-torrent")]
+    pub(crate) fn seed_after_complete(&self) -> bool {
+        self.seed_after_complete.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn request_stop_seeding(&self) {
+        self.stop_seeding.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(feature = "embedded-torrent")]
+    pub(crate) fn stop_seeding_requested(&self) -> bool {
+        self.stop_seeding.load(Ordering::SeqCst)
+    }
+
+    #[cfg(feature = "embedded-torrent")]
+    pub(crate) fn store_torrent_bytes(&self, bytes: Vec<u8>) {
+        *self
+            .torrent_bytes
+            .lock()
+            .expect("download torrent bytes lock poisoned") = Some(bytes);
+    }
+
+    pub(crate) fn torrent_bytes(&self) -> Option<Vec<u8>> {
+        self.torrent_bytes
+            .lock()
+            .expect("download torrent bytes lock poisoned")
+            .clone()
+    }
+
+    #[cfg(feature = "embedded-torrent")]
+    pub(crate) fn update_checking(&self, checked_bytes: u64, total_bytes: u64) {
+        let mut progress = self
+            .progress
+            .lock()
+            .expect("download progress lock poisoned");
+        if matches!(
+            progress.state,
+            DownloadState::Completed | DownloadState::Failed | DownloadState::Cancelled
+        ) {
+            return;
+        }
+        progress.state = DownloadState::Checking;
+        progress.progress_bytes = checked_bytes;
+        if total_bytes > 0 {
+            progress.total_bytes = total_bytes;
+        }
+        progress.download_bps = 0;
+        progress.upload_bps = 0;
+        progress.peers = None;
+        progress.error = None;
     }
 
     pub(crate) fn snapshot(&self) -> DownloadProgress {
@@ -164,6 +274,28 @@ impl DownloadShared {
         }
         update(&mut progress);
         drop(progress);
+    }
+
+    #[cfg(feature = "embedded-torrent")]
+    pub(crate) fn mark_stopped(&self) {
+        let mut progress = self
+            .progress
+            .lock()
+            .expect("download progress lock poisoned");
+        if !matches!(
+            progress.state,
+            DownloadState::Completed | DownloadState::Failed | DownloadState::Cancelled
+        ) {
+            progress.state = DownloadState::Stopped;
+        }
+        progress.download_bps = 0;
+        progress.upload_bps = 0;
+        progress.peers = None;
+        progress.error = None;
+        drop(progress);
+        self.seed_after_complete.store(false, Ordering::SeqCst);
+        self.stop_seeding.store(false, Ordering::SeqCst);
+        self.paused.store(false, Ordering::SeqCst);
     }
 
     pub(crate) fn complete(&self, file_path: PathBuf) {

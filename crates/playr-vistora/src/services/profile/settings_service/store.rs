@@ -21,7 +21,7 @@ use super::sanitize::{
     sanitize_autoplay_countdown_secs, sanitize_playback_speed, sanitize_player_volume,
     sanitize_subtitle_delay_secs, sanitize_subtitle_size, valid_quality_cap,
 };
-use playr::backend::download::DiscoveryMode;
+use playr::backend::download::{DiscoveryMode, SeedingPolicy};
 use playr::backend::history;
 
 pub(crate) fn load_for_boot(state_home: Option<&Path>) -> Result<UserSettings> {
@@ -172,6 +172,9 @@ pub(crate) fn to_json_value(settings: &UserSettings) -> Value {
         "shortcuts": settings.shortcuts.to_json_value(),
         "accessibility": settings.accessibility.to_json_value(),
         "torrent_discovery": settings.torrent_discovery.as_str(),
+        "seeding_policy": settings.seeding_policy.as_str(),
+        "download_limit_bps": settings.download_limit_bps,
+        "upload_limit_bps": settings.upload_limit_bps,
     })
 }
 
@@ -232,6 +235,10 @@ fn resolve_player_preferences(
 #[expect(
     clippy::cast_possible_truncation,
     reason = "speed/volume prefs are f32 by design; the f64 JSON number is clamped right after"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "settings JSON decode parses every persisted field in one boundary function"
 )]
 pub(crate) fn from_json_value(value: &Value) -> UserSettings {
     let Some(object) = value.as_object() else {
@@ -333,7 +340,26 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
         shortcuts: ShortcutSettings::from_json_value(object.get("shortcuts")),
         accessibility: AccessibilitySettings::from_json_value(object.get("accessibility")),
         torrent_discovery: parse_torrent_discovery(object),
+        seeding_policy: parse_seeding_policy(object),
+        download_limit_bps: parse_rate_limit(object, "download_limit_bps"),
+        upload_limit_bps: parse_rate_limit(object, "upload_limit_bps"),
     }
+}
+
+fn parse_seeding_policy(object: &serde_json::Map<String, Value>) -> SeedingPolicy {
+    object
+        .get("seeding_policy")
+        .and_then(Value::as_str)
+        .and_then(SeedingPolicy::parse)
+        .unwrap_or_default()
+}
+
+fn parse_rate_limit(object: &serde_json::Map<String, Value>, key: &str) -> u32 {
+    object
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|bps| u32::try_from(bps).ok())
+        .map_or(0, playr::backend::download::sanitize_rate_limit_bps)
 }
 
 fn parse_torrent_discovery(object: &serde_json::Map<String, Value>) -> DiscoveryMode {

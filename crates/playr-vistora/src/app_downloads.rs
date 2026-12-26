@@ -1,20 +1,22 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::{AppContext as _, Context, Window};
+use gpui_kit::{AppContext as _, ClipboardItem, Context, Window};
 
 use super::app::VistoraView;
 use super::pages::downloads::DownloadAction;
 use super::services::downloads_service::{
     self, ClassifiedDownload, DownloadInputKind, EngineDownloadState, LinkStartRequest,
-    MediaDownloadSource, TorrentSessionMeta, TorrentStartRequest, verified_completion_status,
+    MediaDownloadSource, SeedStartRequest, SeedingDecision, SeedingPolicy, ShareProgress,
+    ShareStartRequest, TorrentSessionMeta, TorrentStartRequest, verified_completion_status,
 };
 use super::services::playback_service;
 use super::services::settings_service;
 use super::services::{ExternalIds, MediaKind, MediaRef};
 use super::state::downloads_state::{
-    ActiveDownload, DownloadEntry, DownloadKind, DownloadOrigin, DownloadStatus, can_cancel_status,
-    can_pause_status, can_remove_status, can_resume_status, can_retry_status,
+    ActiveDownload, DownloadEntry, DownloadKind, DownloadOrigin, DownloadStatus, ExportDialog,
+    ExportTarget, RemoveConfirm, ShareEntry, can_cancel_entry, can_pause_status, can_remove_status,
+    can_resume_status, can_retry_status,
 };
 
 const DOWNLOAD_POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -51,6 +53,7 @@ impl VistoraView {
                 .background_spawn(async move {
                     let (root, label) = downloads_service::download_root_and_label();
                     let entries = downloads_service::load(&ctx);
+                    downloads_service::cleanup_orphan_torrent_files(&ctx, &entries);
                     (root, label, entries)
                 })
                 .await;
@@ -60,7 +63,10 @@ impl VistoraView {
                 }
                 view.downloads_ctl.download_root = root;
                 view.downloads_ctl.download_dir_label = label;
+                let policy = view.settings_ctl.settings.seeding_policy;
+                view.downloads_ctl.applied_seeding_policy = policy;
                 let mut auto_resume = Vec::new();
+                let mut loaded_ids = Vec::new();
                 let mut folder_missing = false;
                 for mut entry in entries {
                     let inserted = view.downloads_ctl.entry(&entry.id).is_none();
@@ -80,11 +86,14 @@ impl VistoraView {
                         }
                     }
                     if inserted {
+                        loaded_ids.push(entry.id.clone());
                         view.downloads_ctl.entries.push(entry);
                     }
                 }
+                let (auto_seed, seeding_changed) =
+                    view.prepare_loaded_seeding(&expected_ctx, policy, loaded_ids);
                 let had_auto_resume = !auto_resume.is_empty();
-                let mut persist_after_load = folder_missing;
+                let mut persist_after_load = folder_missing || seeding_changed;
                 for id in auto_resume {
                     let started = view.restart_download(&id, cx);
                     if !started
@@ -98,7 +107,12 @@ impl VistoraView {
                     }
                     persist_after_load = true;
                 }
-                if had_auto_resume {
+                for id in auto_seed {
+                    if view.start_stored_seed(&id, cx) {
+                        persist_after_load = true;
+                    }
+                }
+                if had_auto_resume || view.downloads_ctl.has_active_work() {
                     view.ensure_download_poll(cx);
                 }
                 if persist_after_load {
@@ -110,6 +124,72 @@ impl VistoraView {
         task.detach();
     }
 
+    fn prepare_loaded_seeding(
+        &mut self,
+        ctx: &super::services::ProfileContext,
+        policy: SeedingPolicy,
+        loaded_ids: Vec<String>,
+    ) -> (Vec<String>, bool) {
+        let mut auto_seed = Vec::new();
+        let mut seeding_changed = false;
+        for id in loaded_ids {
+            let Some(mut entry) = self.downloads_ctl.entry(&id).cloned() else {
+                continue;
+            };
+            if entry.kind != DownloadKind::Torrent {
+                continue;
+            }
+            let seedable = matches!(
+                entry.status,
+                DownloadStatus::Completed { .. } | DownloadStatus::Paused { .. }
+            ) && downloads_service::can_seed_from_stored(ctx, &entry);
+            let action = downloads_service::loaded_seeding_action(
+                policy,
+                seedable,
+                entry.session.was_seeding,
+                entry.seeding_prompt,
+            );
+            let was_seeding = entry.session.was_seeding;
+            entry.session.was_seeding = false;
+            match action {
+                downloads_service::LoadedSeedingAction::None => {}
+                downloads_service::LoadedSeedingAction::Prompt => {
+                    if !entry.seeding_prompt {
+                        entry.seeding_prompt = true;
+                        seeding_changed = true;
+                    }
+                }
+                downloads_service::LoadedSeedingAction::ClearPrompt => {
+                    if entry.seeding_prompt {
+                        entry.seeding_prompt = false;
+                        seeding_changed = true;
+                    }
+                    if was_seeding {
+                        seeding_changed = true;
+                    }
+                }
+                downloads_service::LoadedSeedingAction::StartSeed => {
+                    if entry.seeding_prompt {
+                        entry.seeding_prompt = false;
+                        seeding_changed = true;
+                    }
+                    if was_seeding {
+                        seeding_changed = true;
+                    }
+                    auto_seed.push(id.clone());
+                }
+            }
+            if let Some(current) = self.downloads_ctl.entry_mut(&id) {
+                *current = entry;
+            }
+        }
+        (auto_seed, seeding_changed)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "downloads action dispatcher maps every UI action to its view handler in one place"
+    )]
     pub(crate) fn handle_download_action(
         &mut self,
         action: DownloadAction,
@@ -146,9 +226,97 @@ impl VistoraView {
                     self.retry_download(&id, cx);
                 }
             }
-            DownloadAction::Remove(id) => {
+            DownloadAction::RequestRemove(id) => {
                 if !self.profiles_ctl.writes_blocked() {
-                    self.remove_download(&id, cx);
+                    self.request_remove_download(&id, cx);
+                }
+            }
+            DownloadAction::RemoveKeep(id) => {
+                if !self.profiles_ctl.writes_blocked() {
+                    self.confirm_remove_keep(&id, cx);
+                }
+            }
+            DownloadAction::RemoveDelete(id) => {
+                if !self.profiles_ctl.writes_blocked() {
+                    self.confirm_remove_delete(&id, cx);
+                }
+            }
+            DownloadAction::CancelRemoveConfirm => {
+                self.downloads_ctl.remove_confirm = None;
+                cx.notify();
+            }
+            DownloadAction::OpenShare => {
+                self.downloads_ctl.share_dialog_open = true;
+                self.downloads_ctl.share_error = None;
+                cx.notify();
+            }
+            DownloadAction::CloseShare => {
+                self.downloads_ctl.share_dialog_open = false;
+                self.downloads_ctl.share_error = None;
+                cx.notify();
+            }
+            DownloadAction::SubmitShare => {
+                if !self.profiles_ctl.writes_blocked() {
+                    self.submit_share(window, cx);
+                }
+            }
+            DownloadAction::CopyShareMagnet(id) => {
+                self.copy_share_magnet(&id, cx);
+            }
+            DownloadAction::PauseShare(id) => {
+                self.pause_share(&id, cx);
+            }
+            DownloadAction::ResumeShare(id) => {
+                self.resume_share(&id, cx);
+            }
+            DownloadAction::StopShare(id) => {
+                self.stop_share(&id, cx);
+            }
+            DownloadAction::ExportTorrent(id) => {
+                self.open_export_dialog(window, cx, ExportTarget::Entry(id), None);
+            }
+            DownloadAction::ExportShare(id) => {
+                self.open_export_dialog(window, cx, ExportTarget::Share(id), None);
+            }
+            DownloadAction::ConfirmExport => {
+                self.confirm_torrent_export(cx);
+            }
+            DownloadAction::CancelExport => {
+                self.cancel_torrent_export(cx);
+            }
+            DownloadAction::SeedPromptAccept(id) => {
+                if !self.profiles_ctl.writes_blocked() {
+                    self.accept_seeding_prompt(&id, cx);
+                }
+            }
+            DownloadAction::SeedPromptDecline(id) => {
+                if !self.profiles_ctl.writes_blocked() {
+                    self.decline_seeding_prompt(&id, cx);
+                }
+            }
+            DownloadAction::PauseAll => {
+                if !self.profiles_ctl.writes_blocked() {
+                    self.pause_all_downloads(cx);
+                }
+            }
+            DownloadAction::ResumeAll => {
+                if !self.profiles_ctl.writes_blocked() {
+                    self.resume_all_downloads(cx);
+                }
+            }
+            DownloadAction::CycleSeedingPolicy => {
+                if !self.profiles_ctl.writes_blocked() {
+                    self.cycle_seeding_policy(cx);
+                }
+            }
+            DownloadAction::AdjustDownloadLimit(increase) => {
+                if !self.profiles_ctl.writes_blocked() {
+                    self.adjust_rate_limit(cx, increase, true);
+                }
+            }
+            DownloadAction::AdjustUploadLimit(increase) => {
+                if !self.profiles_ctl.writes_blocked() {
+                    self.adjust_rate_limit(cx, increase, false);
                 }
             }
         }
@@ -309,6 +477,7 @@ impl VistoraView {
             folder,
             status,
             session,
+            seeding_prompt: false,
         };
         self.downloads_ctl.insert_entry(entry);
         if let Some(message) = folder_error {
@@ -398,6 +567,7 @@ impl VistoraView {
             .is_some_and(playback_service::ServeCancel::is_cancelled)
         {
             if let Some(removed) = self.downloads_ctl.remove_entry(id) {
+                self.cleanup_entry_torrent_state(&removed);
                 Self::spawn_delete_download_folder(
                     self.downloads_ctl.download_root.clone(),
                     removed.folder,
@@ -460,6 +630,13 @@ impl VistoraView {
         cx.notify();
     }
 
+    const fn limit_options(&self) -> (u32, u32) {
+        (
+            self.settings_ctl.settings.download_limit_bps,
+            self.settings_ctl.settings.upload_limit_bps,
+        )
+    }
+
     fn start_download_engine(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         if self.downloads_ctl.active.contains_key(id) {
             return true;
@@ -474,6 +651,9 @@ impl VistoraView {
             self.profile_ctx(),
             self.settings_ctl.settings.torrent_discovery,
         );
+        let (download_limit_bps, upload_limit_bps) = self.limit_options();
+        let seed_after_complete =
+            self.settings_ctl.settings.seeding_policy.decision() == SeedingDecision::Seed;
         let started = match (&entry.origin, entry.kind) {
             (DownloadOrigin::Magnet { magnet }, _) => {
                 downloads_service::start_torrent(&TorrentStartRequest {
@@ -484,6 +664,9 @@ impl VistoraView {
                     file_hint: None,
                     vpn_iface: vpn_iface.as_deref(),
                     discovery,
+                    download_limit_bps: (download_limit_bps != 0).then_some(download_limit_bps),
+                    upload_limit_bps: (upload_limit_bps != 0).then_some(upload_limit_bps),
+                    seed_after_complete,
                 })
                 .map(|handle| (ActiveDownload::Torrent(handle), DownloadKind::Torrent))
             }
@@ -537,24 +720,41 @@ impl VistoraView {
     }
 
     fn pause_download(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(status) = self
-            .downloads_ctl
-            .entry(id)
-            .map(|entry| entry.status.clone())
-        else {
+        let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
             return;
         };
-        if !can_pause_status(&status) {
+        if !can_pause_status(&entry.status) {
             return;
         }
+        let completed_path = entry.completed_file().map(Path::to_path_buf);
         if let Some(active) = self.downloads_ctl.active.get(id)
             && active.pause_torrent()
         {
             let progress = active.progress();
             if let Some(entry) = self.downloads_ctl.entry_mut(id) {
                 entry.session.apply_progress(&progress);
+                if let Some(path) = completed_path {
+                    entry.session.completed_path = Some(path);
+                }
                 entry.status = DownloadStatus::Paused {
                     progress_bytes: progress.progress_bytes,
+                    total_bytes: progress.total_bytes,
+                };
+            }
+            self.persist_downloads(cx);
+            self.ensure_download_poll(cx);
+            cx.notify();
+            return;
+        }
+        if let Some(handle) = self.downloads_ctl.active_seeds.get(id) {
+            handle.pause();
+            let progress = handle.progress();
+            if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+                if let Some(path) = completed_path {
+                    entry.session.completed_path = Some(path);
+                }
+                entry.status = DownloadStatus::Paused {
+                    progress_bytes: progress.verified_bytes,
                     total_bytes: progress.total_bytes,
                 };
             }
@@ -565,23 +765,32 @@ impl VistoraView {
     }
 
     fn resume_download(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(status) = self
-            .downloads_ctl
-            .entry(id)
-            .map(|entry| entry.status.clone())
-        else {
+        let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
             return;
         };
-        if !can_resume_status(&status) {
+        if !can_resume_status(&entry.status) {
             return;
         }
-        if matches!(status, DownloadStatus::Paused { .. })
-            && let Some(active) = self.downloads_ctl.active.get(id)
-            && active.resume_torrent()
-        {
-            self.ensure_download_poll(cx);
-            cx.notify();
-            return;
+        if matches!(entry.status, DownloadStatus::Paused { .. }) {
+            if let Some(handle) = self.downloads_ctl.active_seeds.get(id) {
+                handle.resume();
+                self.ensure_download_poll(cx);
+                cx.notify();
+                return;
+            }
+            if let Some(active) = self.downloads_ctl.active.get(id)
+                && active.resume_torrent()
+            {
+                self.ensure_download_poll(cx);
+                cx.notify();
+                return;
+            }
+            if self.start_stored_seed(id, cx) {
+                self.ensure_download_poll(cx);
+                self.persist_downloads(cx);
+                cx.notify();
+                return;
+            }
         }
         self.restart_download(id, cx);
         self.ensure_download_poll(cx);
@@ -600,6 +809,10 @@ impl VistoraView {
         if !can_retry_status(&status) {
             return;
         }
+        if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+            entry.session.completed_path = None;
+            entry.seeding_prompt = false;
+        }
         self.restart_download(id, cx);
         self.ensure_download_poll(cx);
         self.persist_downloads(cx);
@@ -610,12 +823,13 @@ impl VistoraView {
         let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
             return;
         };
-        if !can_cancel_status(&entry.status) {
+        if !can_cancel_entry(&entry) {
             return;
         }
         if let Some(token) = self.downloads_ctl.take_pending(id) {
             token.cancel();
             if let Some(removed) = self.downloads_ctl.remove_entry(id) {
+                self.cleanup_entry_torrent_state(&removed);
                 Self::spawn_delete_download_folder(
                     self.downloads_ctl.download_root.clone(),
                     removed.folder,
@@ -652,40 +866,769 @@ impl VistoraView {
     }
 
     fn finish_cancel_download(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.downloads_ctl.remove_entry(id).is_some() {
+        if let Some(removed) = self.downloads_ctl.remove_entry(id) {
+            self.cleanup_entry_torrent_state(&removed);
             self.persist_downloads(cx);
             cx.notify();
         }
     }
 
-    fn remove_download(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(status) = self
-            .downloads_ctl
-            .entry(id)
-            .map(|entry| entry.status.clone())
-        else {
+    fn cleanup_entry_torrent_state(&self, entry: &DownloadEntry) {
+        if let Some(profile_ctx) = self.profile_ctx() {
+            downloads_service::cleanup_entry_torrent_state(profile_ctx, entry);
+        }
+    }
+
+    fn request_remove_download(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
             return;
         };
-        if !can_remove_status(&status) {
+        if !can_remove_status(&entry.status) {
             return;
         }
-        let delete_folder = !matches!(status, DownloadStatus::Completed { .. });
+        let paths = downloads_service::deletion_candidates(&entry);
+        let protected = self.downloads_ctl.share_sources();
+        let error = if paths.is_empty() {
+            None
+        } else {
+            downloads_service::plan_entry_deletion(
+                &self.downloads_ctl.download_root,
+                &entry,
+                &protected,
+            )
+            .err()
+            .map(|error| error.to_string())
+        };
+        self.downloads_ctl.remove_confirm = Some(RemoveConfirm {
+            entry_id: entry.id,
+            title: entry.title,
+            paths,
+            error,
+        });
+        cx.notify();
+    }
+
+    fn confirm_remove_keep(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(removed) = self.downloads_ctl.remove_entry(id) else {
             return;
         };
-        let handle = self.downloads_ctl.take_active(id);
+        self.cleanup_entry_torrent_state(&removed);
+        self.downloads_ctl.remove_confirm = None;
         self.downloads_ctl.take_pending(id);
+        if let Some(handle) = self.downloads_ctl.take_active(id) {
+            cx.background_spawn(async move {
+                handle.stop_preserving_files();
+            })
+            .detach();
+        }
+        if let Some(handle) = self.downloads_ctl.take_active_seed(id) {
+            cx.background_spawn(async move {
+                handle.stop();
+            })
+            .detach();
+        }
+        if self
+            .downloads_ctl
+            .export_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.target == ExportTarget::Entry(id.to_string()))
+        {
+            self.downloads_ctl.export_dialog = None;
+        }
         self.persist_downloads(cx);
-        if delete_folder || handle.is_some() {
-            Self::spawn_remove_cleanup(
-                handle,
-                self.downloads_ctl.download_root.clone(),
-                removed.folder,
-                delete_folder,
-                cx,
-            );
+        self.set_status(format!("Removed {} from the list", removed.title), cx);
+        cx.notify();
+    }
+
+    fn confirm_remove_delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(confirm) = self.downloads_ctl.remove_confirm.clone() else {
+            return;
+        };
+        if confirm.entry_id != id {
+            return;
+        }
+        if let Some(error) = confirm.error {
+            if let Some(current) = self.downloads_ctl.remove_confirm.as_mut() {
+                current.error = Some(error);
+            }
+            cx.notify();
+            return;
+        }
+        let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
+            self.downloads_ctl.remove_confirm = None;
+            cx.notify();
+            return;
+        };
+        let protected = self.downloads_ctl.share_sources();
+        let root = self.downloads_ctl.download_root.clone();
+        let plan = match downloads_service::plan_listed_deletion(
+            &root,
+            &entry.folder,
+            &confirm.paths,
+            &protected,
+        ) {
+            Ok(plan) => plan,
+            Err(error) => {
+                if let Some(current) = self.downloads_ctl.remove_confirm.as_mut() {
+                    current.error = Some(error.to_string());
+                }
+                cx.notify();
+                return;
+            }
+        };
+        if let Some(active) = self.downloads_ctl.take_active(id) {
+            active.stop_preserving_files();
+        }
+        if let Some(handle) = self.downloads_ctl.take_active_seed(id) {
+            handle.stop();
+        }
+        self.downloads_ctl.take_pending(id);
+        match downloads_service::execute_entry_deletion(&plan) {
+            Ok(count) => {
+                if let Some(removed) = self.downloads_ctl.remove_entry(id) {
+                    self.cleanup_entry_torrent_state(&removed);
+                }
+                self.downloads_ctl.remove_confirm = None;
+                if self
+                    .downloads_ctl
+                    .export_dialog
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.target == ExportTarget::Entry(id.to_string()))
+                {
+                    self.downloads_ctl.export_dialog = None;
+                }
+                self.persist_downloads(cx);
+                self.set_status(format!("Deleted {count} file(s) from {}", entry.title), cx);
+                cx.notify();
+            }
+            Err(error) => {
+                if let Some(current) = self.downloads_ctl.remove_confirm.as_mut() {
+                    current.error = Some(error.to_string());
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn copy_share_magnet(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(magnet) = self
+            .downloads_ctl
+            .share(id)
+            .map(|share| share.magnet.clone())
+        else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(magnet));
+        self.downloads_ctl.share_feedback = Some("Magnet copied to clipboard".to_string());
+        cx.notify();
+    }
+
+    fn pause_share(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(share) = self.downloads_ctl.share_mut(id) else {
+            return;
+        };
+        share.handle.pause();
+        share.progress = share.handle.progress();
+        cx.notify();
+    }
+
+    fn resume_share(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(share) = self.downloads_ctl.share_mut(id) else {
+            return;
+        };
+        share.handle.resume();
+        share.progress = share.handle.progress();
+        self.ensure_download_poll(cx);
+        cx.notify();
+    }
+
+    fn stop_share(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(removed) = self.downloads_ctl.remove_share(id) else {
+            return;
+        };
+        removed.handle.stop();
+        if let Some(profile_ctx) = self.profile_ctx()
+            && let Err(error) = downloads_service::remove_stored_torrent_for_id(profile_ctx, id)
+        {
+            tracing::debug!(%error, share = id, "downloads: could not remove share .torrent state");
+        }
+        if self
+            .downloads_ctl
+            .export_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.target == ExportTarget::Share(id.to_string()))
+        {
+            self.downloads_ctl.export_dialog = None;
+        }
+        self.downloads_ctl.share_feedback = Some(format!("Stopped sharing {}", removed.name));
+        cx.notify();
+    }
+
+    pub(crate) fn submit_share(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.profiles_ctl.writes_blocked() || self.downloads_ctl.share_busy {
+            return;
+        }
+        let input = self.downloads_ctl.share_input.clone();
+        let raw = Self::raw_input_value(&input, cx);
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            self.downloads_ctl.share_error =
+                Some("Enter a file or folder path to share.".to_string());
+            cx.notify();
+            return;
+        }
+        let Some(source) = expand_input_path(trimmed) else {
+            self.downloads_ctl.share_error =
+                Some("Use an absolute path or a ~/… path to share.".to_string());
+            cx.notify();
+            return;
+        };
+        let Some(profile_ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
+        let discovery = settings_service::effective_torrent_discovery_config(
+            self.profile_ctx(),
+            self.settings_ctl.settings.torrent_discovery,
+        );
+        let vpn_iface = self.settings_ctl.settings.vpn_iface.clone();
+        let (download_limit_bps, upload_limit_bps) = self.limit_options();
+        let share_id = downloads_service::new_download_id();
+        let id_for_state = share_id.clone();
+        self.downloads_ctl.share_busy = true;
+        self.downloads_ctl.share_error = None;
+        self.downloads_ctl.share_feedback = Some("Preparing share…".to_string());
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let plan =
+                        downloads_service::plan_share_source(&source, &discovery).map_err(|error| {
+                            format!("Couldn't share {}: {error}", source.display())
+                        })?;
+                    let handle = downloads_service::start_share_plan(&ShareStartRequest {
+                        plan: &plan,
+                        discovery: discovery.clone(),
+                        vpn_iface: vpn_iface.as_deref(),
+                        download_limit_bps,
+                        upload_limit_bps,
+                    })?;
+                    let torrent_bytes = plan.torrent_bytes().to_vec();
+                    if let Err(error) =
+                        downloads_service::store_torrent_bytes(&profile_ctx, &share_id, &torrent_bytes)
+                    {
+                        tracing::debug!(%error, share = %share_id, "downloads: could not store share .torrent");
+                    }
+                    Ok::<_, String>((plan, handle))
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.finish_submit_share(&id_for_state, result, cx);
+            });
+        });
+        task.detach();
+    }
+
+    fn finish_submit_share(
+        &mut self,
+        id: &str,
+        result: std::result::Result<
+            (
+                downloads_service::SharePlan,
+                super::services::downloads_service::TorrentShareHandle,
+            ),
+            String,
+        >,
+        cx: &mut Context<Self>,
+    ) {
+        self.downloads_ctl.share_busy = false;
+        match result {
+            Ok((plan, handle)) => {
+                let progress = handle.progress();
+                let name = plan.name().to_string();
+                self.downloads_ctl.shares.insert(
+                    0,
+                    ShareEntry {
+                        id: id.to_string(),
+                        name: name.clone(),
+                        source: plan.source().to_path_buf(),
+                        infohash: plan.info_hash().to_string(),
+                        magnet: plan.magnet().to_string(),
+                        handle,
+                        progress,
+                    },
+                );
+                self.downloads_ctl.share_dialog_open = false;
+                self.downloads_ctl.share_feedback =
+                    Some(format!("Sharing {name} · copy the magnet to share it"));
+                self.ensure_download_poll(cx);
+                cx.notify();
+            }
+            Err(message) => {
+                self.downloads_ctl.share_error = Some(message);
+                self.downloads_ctl.share_feedback = None;
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_export_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        target: ExportTarget,
+        error: Option<String>,
+    ) {
+        let (title, default_title) = match &target {
+            ExportTarget::Entry(id) => match self.downloads_ctl.entry(id) {
+                Some(entry) => (entry.title.clone(), entry.title.clone()),
+                None => return,
+            },
+            ExportTarget::Share(id) => match self.downloads_ctl.share(id) {
+                Some(share) => (share.name.clone(), share.name.clone()),
+                None => return,
+            },
+        };
+        let default = downloads_service::default_export_path(
+            &self.downloads_ctl.download_root,
+            &default_title,
+        );
+        let input = self.downloads_ctl.export_input.clone();
+        input.update(cx, |state, cx| {
+            state.set_value(default.to_string_lossy().into_owned(), window, cx);
+        });
+        self.downloads_ctl.export_dialog = Some(ExportDialog {
+            target,
+            title,
+            error,
+        });
+        cx.notify();
+    }
+
+    fn cancel_torrent_export(&mut self, cx: &mut Context<Self>) {
+        self.downloads_ctl.export_dialog = None;
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_torrent_export(&mut self, cx: &mut Context<Self>) {
+        if self.profiles_ctl.writes_blocked() {
+            return;
+        }
+        let Some(dialog) = self.downloads_ctl.export_dialog.clone() else {
+            return;
+        };
+        let raw = Self::raw_input_value(&self.downloads_ctl.export_input, cx);
+        let trimmed = raw.trim();
+        let Some(destination) = expand_input_path(trimmed) else {
+            self.set_export_error("Enter an absolute .torrent export path", cx);
+            return;
+        };
+        let bytes = match &dialog.target {
+            ExportTarget::Entry(id) => {
+                let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
+                    self.set_export_error("Download no longer exists", cx);
+                    return;
+                };
+                let active_bytes = self
+                    .downloads_ctl
+                    .active
+                    .get(id)
+                    .and_then(ActiveDownload::torrent_bytes);
+                let Some(profile_ctx) = self.profile_ctx().cloned() else {
+                    return;
+                };
+                match downloads_service::entry_torrent_bytes(&profile_ctx, &entry, active_bytes) {
+                    Ok(bytes) => bytes,
+                    Err(message) => {
+                        self.set_export_error(&message, cx);
+                        return;
+                    }
+                }
+            }
+            ExportTarget::Share(id) => {
+                let Some(share) = self.downloads_ctl.share(id) else {
+                    self.set_export_error("Share no longer exists", cx);
+                    return;
+                };
+                share.handle.torrent_bytes()
+            }
+        };
+        match downloads_service::export_torrent_file(&destination, &bytes) {
+            Ok(()) => {
+                self.downloads_ctl.export_dialog = None;
+                self.downloads_ctl.export_feedback =
+                    Some(format!("Exported .torrent to {}", destination.display()));
+                self.set_status(
+                    format!("Exported .torrent to {}", destination.display()),
+                    cx,
+                );
+                cx.notify();
+            }
+            Err(error) => self.set_export_error(&error.to_string(), cx),
+        }
+    }
+
+    fn set_export_error(&mut self, message: &str, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.downloads_ctl.export_dialog.as_mut() {
+            dialog.error = Some(message.to_string());
         }
         cx.notify();
+    }
+
+    fn accept_seeding_prompt(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
+            return;
+        };
+        let Some(profile_ctx) = self.profile_ctx().cloned() else {
+            return;
+        };
+        if !entry.can_seed_from_stored(&profile_ctx) {
+            self.set_status_error(
+                "Couldn't seed this download: its .torrent or files are missing",
+                cx,
+            );
+            if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+                entry.seeding_prompt = false;
+            }
+            self.persist_downloads(cx);
+            cx.notify();
+            return;
+        }
+        if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+            entry.seeding_prompt = false;
+        }
+        if self.start_stored_seed(id, cx) {
+            self.ensure_download_poll(cx);
+        }
+        self.persist_downloads(cx);
+        cx.notify();
+    }
+
+    fn decline_seeding_prompt(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+            entry.seeding_prompt = false;
+        }
+        self.persist_downloads(cx);
+        cx.notify();
+    }
+
+    fn start_stored_seed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if self.downloads_ctl.active_seeds.contains_key(id) {
+            return true;
+        }
+        let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
+            return false;
+        };
+        let Some(profile_ctx) = self.profile_ctx().cloned() else {
+            return false;
+        };
+        if !entry.can_seed_from_stored(&profile_ctx) {
+            return false;
+        }
+        let Some(torrent_path) = entry.session.torrent_path.clone() else {
+            return false;
+        };
+        let bytes = match downloads_service::load_stored_torrent_bytes(&profile_ctx, &torrent_path)
+        {
+            Ok(bytes) => bytes,
+            Err(message) => {
+                self.set_status_error(format!("Couldn't seed: {message}"), cx);
+                return false;
+            }
+        };
+        let discovery = settings_service::effective_torrent_discovery_config(
+            self.profile_ctx(),
+            self.settings_ctl.settings.torrent_discovery,
+        );
+        let vpn_iface = self.settings_ctl.settings.vpn_iface.clone();
+        let (download_limit_bps, upload_limit_bps) = self.limit_options();
+        match downloads_service::start_stored_seed(&SeedStartRequest {
+            torrent_bytes: &bytes,
+            output_dir: &entry.folder,
+            discovery,
+            vpn_iface: vpn_iface.as_deref(),
+            download_limit_bps,
+            upload_limit_bps,
+        }) {
+            Ok(handle) => {
+                self.downloads_ctl
+                    .active_seeds
+                    .insert(id.to_string(), handle);
+                if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+                    entry.seeding_prompt = false;
+                    entry.session.was_seeding = true;
+                    entry.status = DownloadStatus::Checking {
+                        progress_bytes: 0,
+                        total_bytes: entry.session.file_len.unwrap_or(0),
+                    };
+                }
+                true
+            }
+            Err(message) => {
+                self.set_status_error(format!("Couldn't seed: {message}"), cx);
+                false
+            }
+        }
+    }
+
+    fn pause_all_downloads(&mut self, cx: &mut Context<Self>) {
+        let active_ids: Vec<String> = self.downloads_ctl.active.keys().cloned().collect();
+        for id in active_ids {
+            let Some(entry) = self.downloads_ctl.entry(&id).cloned() else {
+                continue;
+            };
+            if !can_pause_status(&entry.status) {
+                continue;
+            }
+            let completed_path = entry.completed_file().map(Path::to_path_buf);
+            let Some(active) = self.downloads_ctl.active.get(&id) else {
+                continue;
+            };
+            if !active.pause_torrent() {
+                continue;
+            }
+            let progress = active.progress();
+            if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
+                if let Some(path) = completed_path {
+                    entry.session.completed_path = Some(path);
+                }
+                entry.status = DownloadStatus::Paused {
+                    progress_bytes: progress.progress_bytes,
+                    total_bytes: progress.total_bytes,
+                };
+            }
+        }
+        let seed_ids: Vec<String> = self.downloads_ctl.active_seeds.keys().cloned().collect();
+        for id in seed_ids {
+            if let Some(handle) = self.downloads_ctl.active_seeds.get(&id) {
+                handle.pause();
+                let progress = handle.progress();
+                if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
+                    if let Some(path) = entry.completed_file().map(Path::to_path_buf) {
+                        entry.session.completed_path = Some(path);
+                    }
+                    entry.status = DownloadStatus::Paused {
+                        progress_bytes: progress.verified_bytes,
+                        total_bytes: progress.total_bytes,
+                    };
+                }
+            }
+        }
+        for share in &mut self.downloads_ctl.shares {
+            if share.is_active() {
+                share.handle.pause();
+                share.progress = share.handle.progress();
+            }
+        }
+        self.persist_downloads(cx);
+        self.ensure_download_poll(cx);
+        cx.notify();
+    }
+
+    fn resume_all_downloads(&mut self, cx: &mut Context<Self>) {
+        let active_ids: Vec<String> = self.downloads_ctl.active.keys().cloned().collect();
+        for id in active_ids {
+            let Some(entry) = self.downloads_ctl.entry(&id).cloned() else {
+                continue;
+            };
+            if !matches!(entry.status, DownloadStatus::Paused { .. }) {
+                continue;
+            }
+            let Some(active) = self.downloads_ctl.active.get(&id) else {
+                continue;
+            };
+            if !active.resume_torrent() {
+                continue;
+            }
+            let progress = active.progress();
+            if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
+                entry.status = if entry.session.completed_path.is_some() {
+                    DownloadStatus::Seeding {
+                        path: entry.session.completed_path.clone().unwrap_or_default(),
+                        total_bytes: progress.total_bytes,
+                        uploaded_bytes: progress.uploaded_bytes,
+                        upload_bps: progress.upload_bps,
+                        peers: progress.peers,
+                    }
+                } else {
+                    DownloadStatus::Downloading {
+                        progress_bytes: progress.progress_bytes,
+                        total_bytes: progress.total_bytes,
+                        download_bps: progress.download_bps,
+                        upload_bps: progress.upload_bps,
+                        uploaded_bytes: progress.uploaded_bytes,
+                        peers: progress.peers,
+                    }
+                };
+            }
+        }
+        let seed_ids: Vec<String> = self.downloads_ctl.active_seeds.keys().cloned().collect();
+        for id in seed_ids {
+            if let Some(handle) = self.downloads_ctl.active_seeds.get(&id) {
+                handle.resume();
+                let progress = handle.progress();
+                if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
+                    let path = entry
+                        .session
+                        .completed_path
+                        .clone()
+                        .or_else(|| entry.completed_file().map(Path::to_path_buf))
+                        .unwrap_or_else(|| entry.folder.clone());
+                    entry.status = DownloadStatus::Seeding {
+                        path,
+                        total_bytes: progress.total_bytes,
+                        uploaded_bytes: progress.uploaded_bytes,
+                        upload_bps: progress.upload_bps,
+                        peers: progress.peers,
+                    };
+                }
+            }
+        }
+        for share in &mut self.downloads_ctl.shares {
+            if share.progress.state == super::services::downloads_service::ShareState::Paused {
+                share.handle.resume();
+                share.progress = share.handle.progress();
+            }
+        }
+        let paused_ids: Vec<String> = self
+            .downloads_ctl
+            .entries
+            .iter()
+            .filter(|entry| {
+                matches!(entry.status, DownloadStatus::Paused { .. })
+                    && !self.downloads_ctl.active.contains_key(&entry.id)
+                    && !self.downloads_ctl.active_seeds.contains_key(&entry.id)
+            })
+            .map(|entry| entry.id.clone())
+            .collect();
+        for id in paused_ids {
+            self.resume_download(&id, cx);
+        }
+        self.persist_downloads(cx);
+        self.ensure_download_poll(cx);
+        cx.notify();
+    }
+
+    fn cycle_seeding_policy(&mut self, cx: &mut Context<Self>) {
+        let next = match self.settings_ctl.settings.seeding_policy {
+            SeedingPolicy::Ask => SeedingPolicy::Seed,
+            SeedingPolicy::Seed => SeedingPolicy::Stop,
+            SeedingPolicy::Stop => SeedingPolicy::Ask,
+        };
+        self.settings_ctl.settings.seeding_policy = next;
+        self.apply_seeding_policy(cx);
+        self.persist_settings_quiet(cx);
+        cx.notify();
+    }
+
+    fn adjust_rate_limit(&mut self, cx: &mut Context<Self>, increase: bool, download: bool) {
+        let field = if download {
+            &mut self.settings_ctl.settings.download_limit_bps
+        } else {
+            &mut self.settings_ctl.settings.upload_limit_bps
+        };
+        *field = playr::backend::download::adjust_rate_limit_bps(*field, increase);
+        self.apply_transfer_limits();
+        self.persist_settings_quiet(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn apply_transfer_limits(&self) {
+        let (download_limit_bps, upload_limit_bps) = self.limit_options();
+        let download = (download_limit_bps != 0).then_some(download_limit_bps);
+        let upload = (upload_limit_bps != 0).then_some(upload_limit_bps);
+        for active in self.downloads_ctl.active.values() {
+            active.set_limits(download, upload);
+        }
+        for handle in self.downloads_ctl.active_seeds.values() {
+            handle.set_limits(download, upload);
+        }
+        for share in &self.downloads_ctl.shares {
+            share.handle.set_limits(download, upload);
+        }
+    }
+
+    #[expect(
+        clippy::if_not_else,
+        reason = "the safe ask/stop branch is the primary transition and the auto-seed branch mirrors it"
+    )]
+    pub(crate) fn apply_seeding_policy(&mut self, cx: &mut Context<Self>) {
+        let policy = self.settings_ctl.settings.seeding_policy;
+        self.downloads_ctl.applied_seeding_policy = policy;
+        let decision = policy.decision();
+        let keep = decision == SeedingDecision::Seed;
+        for active in self.downloads_ctl.active.values() {
+            active.set_seed_after_complete(keep);
+        }
+        if !keep {
+            let seeding_ids: Vec<String> = self
+                .downloads_ctl
+                .active
+                .iter()
+                .filter(|(id, active)| {
+                    matches!(active, ActiveDownload::Torrent(_))
+                        && self.downloads_ctl.entry(id).is_some_and(|entry| {
+                            matches!(entry.status, DownloadStatus::Seeding { .. })
+                        })
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in seeding_ids {
+                if let Some(active) = self.downloads_ctl.active.get(&id) {
+                    active.stop_seeding();
+                }
+            }
+            let seed_ids: Vec<String> = self.downloads_ctl.active_seeds.keys().cloned().collect();
+            for id in seed_ids {
+                if let Some(handle) = self.downloads_ctl.take_active_seed(&id) {
+                    handle.stop();
+                }
+                if let Some(entry) = self.downloads_ctl.entry_mut(&id)
+                    && let Some(path) = entry.session.completed_path.clone()
+                {
+                    entry.status = DownloadStatus::Completed { path };
+                }
+            }
+            let profile_ctx = self.profile_ctx().cloned();
+            for entry in &mut self.downloads_ctl.entries {
+                if entry.kind != DownloadKind::Torrent {
+                    continue;
+                }
+                let seedable = profile_ctx
+                    .as_ref()
+                    .is_some_and(|ctx| entry.can_seed_from_stored(ctx));
+                entry.seeding_prompt = decision == SeedingDecision::Prompt && seedable;
+            }
+        } else {
+            for entry in &mut self.downloads_ctl.entries {
+                if entry.kind == DownloadKind::Torrent {
+                    entry.seeding_prompt = false;
+                }
+            }
+            let Some(profile_ctx) = self.profile_ctx().cloned() else {
+                return;
+            };
+            let ids: Vec<String> = self
+                .downloads_ctl
+                .entries
+                .iter()
+                .filter(|entry| {
+                    entry.kind == DownloadKind::Torrent
+                        && entry.can_seed_from_stored(&profile_ctx)
+                        && matches!(
+                            entry.status,
+                            DownloadStatus::Completed { .. } | DownloadStatus::Paused { .. }
+                        )
+                        && !self.downloads_ctl.active_seeds.contains_key(&entry.id)
+                        && !self.downloads_ctl.active.contains_key(&entry.id)
+                })
+                .map(|entry| entry.id.clone())
+                .collect();
+            for id in ids {
+                let _ = self.start_stored_seed(&id, cx);
+            }
+        }
+        self.ensure_download_poll(cx);
+        self.persist_downloads(cx);
     }
 
     fn play_download(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -695,10 +1638,12 @@ impl VistoraView {
         let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
             return;
         };
-        let DownloadStatus::Completed { path } = &entry.status else {
-            return;
+        let path = match &entry.status {
+            DownloadStatus::Completed { path } | DownloadStatus::Seeding { path, .. } => {
+                path.clone()
+            }
+            _ => return,
         };
-        let path = path.clone();
         let verified = verified_completion_status(&path, entry.session.file_len);
         if !matches!(verified, DownloadStatus::Completed { .. }) {
             if let Some(entry) = self.downloads_ctl.entry_mut(id) {
@@ -761,22 +1706,64 @@ impl VistoraView {
         self.downloads_ctl.poll_task = Some(task);
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "poll loop snapshots active downloads, stored seeds, and explicit shares, persists torrent metadata, and applies completion seeding policy atomically"
+    )]
     fn poll_downloads_once(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        let mut persist = false;
+        let mut completed_title: Option<String> = None;
+        let mut cancelled_folders: Vec<PathBuf> = Vec::new();
+        let mut completed_ids: Vec<String> = Vec::new();
+        let store_ids: Vec<String> = self
+            .downloads_ctl
+            .active
+            .keys()
+            .filter(|id| {
+                self.downloads_ctl.entry(id).is_some_and(|entry| {
+                    entry.kind == DownloadKind::Torrent && entry.session.torrent_path.is_none()
+                })
+            })
+            .cloned()
+            .collect();
+        for id in store_ids {
+            let bytes = self
+                .downloads_ctl
+                .active
+                .get(&id)
+                .and_then(ActiveDownload::torrent_bytes);
+            if let Some(bytes) = bytes
+                && self.store_entry_torrent(&id, bytes)
+            {
+                changed = true;
+                persist = true;
+            }
+        }
         let snapshots: Vec<(String, downloads_service::DownloadProgress)> = self
             .downloads_ctl
             .active
             .iter()
             .map(|(id, active)| (id.clone(), active.progress()))
             .collect();
-        let mut changed = false;
-        let mut persist = false;
-        let mut completed_title: Option<String> = None;
-        let mut cancelled_folders: Vec<PathBuf> = Vec::new();
         for (id, progress) in snapshots {
             if progress.state == EngineDownloadState::Cancelled {
                 self.downloads_ctl.active.remove(&id);
                 if let Some(removed) = self.downloads_ctl.remove_entry(&id) {
+                    self.cleanup_entry_torrent_state(&removed);
                     cancelled_folders.push(removed.folder);
+                }
+                changed = true;
+                persist = true;
+                continue;
+            }
+            if progress.state == EngineDownloadState::Stopped {
+                self.downloads_ctl.active.remove(&id);
+                if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
+                    entry.status = DownloadStatus::Paused {
+                        progress_bytes: progress.progress_bytes,
+                        total_bytes: progress.total_bytes,
+                    };
                 }
                 changed = true;
                 persist = true;
@@ -794,7 +1781,11 @@ impl VistoraView {
             };
             let terminal = new_status.is_terminal();
             let old_badge = entry_snapshot.status.badge_label();
-            let old_was_completed =
+            let old_was_completed = matches!(
+                entry_snapshot.status,
+                DownloadStatus::Completed { .. } | DownloadStatus::Seeding { .. }
+            );
+            let old_was_completed_only =
                 matches!(entry_snapshot.status, DownloadStatus::Completed { .. });
             let mut session_changed = false;
             let mut status_changed = false;
@@ -802,8 +1793,20 @@ impl VistoraView {
             if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
                 let old_session = entry.session.clone();
                 entry.session.apply_progress(&progress);
+                match &new_status {
+                    DownloadStatus::Completed { path } | DownloadStatus::Seeding { path, .. } => {
+                        entry.session.completed_path = Some(path.clone());
+                    }
+                    _ => {}
+                }
                 session_changed = entry.session != old_session;
                 if entry.status != new_status {
+                    if matches!(new_status, DownloadStatus::Completed { .. })
+                        && !old_was_completed_only
+                        && entry_snapshot.kind == DownloadKind::Torrent
+                    {
+                        completed_ids.push(id.clone());
+                    }
                     entry.status = new_status.clone();
                     status_changed = true;
                     if matches!(new_status, DownloadStatus::Completed { .. }) && !old_was_completed
@@ -826,6 +1829,63 @@ impl VistoraView {
                 }
             }
         }
+        for id in completed_ids {
+            if self.handle_completed_torrent_seeding(&id, cx) {
+                persist = true;
+                changed = true;
+            }
+        }
+        let seed_snapshots: Vec<(String, ShareProgress)> = self
+            .downloads_ctl
+            .active_seeds
+            .iter()
+            .map(|(id, handle)| (id.clone(), handle.progress()))
+            .collect();
+        for (id, share_progress) in seed_snapshots {
+            let Some(entry_snapshot) = self.downloads_ctl.entry(&id).cloned() else {
+                if let Some(handle) = self.downloads_ctl.take_active_seed(&id) {
+                    handle.stop();
+                }
+                continue;
+            };
+            let Some(path) = entry_snapshot.session.completed_path.clone() else {
+                if let Some(handle) = self.downloads_ctl.take_active_seed(&id) {
+                    handle.stop();
+                }
+                continue;
+            };
+            let new_status = DownloadStatus::from_share_progress(&share_progress, &path);
+            let old_badge = entry_snapshot.status.badge_label();
+            let terminal_seed = matches!(
+                share_progress.state,
+                downloads_service::ShareState::Failed | downloads_service::ShareState::Stopped
+            );
+            if let Some(entry) = self.downloads_ctl.entry_mut(&id)
+                && entry.status != new_status
+            {
+                entry.status = new_status.clone();
+                changed = true;
+            }
+            if old_badge != new_status.badge_label() {
+                persist = true;
+            }
+            if terminal_seed {
+                self.downloads_ctl.active_seeds.remove(&id);
+                persist = true;
+                if share_progress.state == downloads_service::ShareState::Failed
+                    && let Some(error) = share_progress.error
+                {
+                    tracing::debug!(%error, "downloads: stored-torrent seeding failed");
+                }
+            }
+        }
+        for share in &mut self.downloads_ctl.shares {
+            let progress = share.handle.progress();
+            if progress != share.progress {
+                share.progress = progress;
+                changed = true;
+            }
+        }
         for folder in cancelled_folders {
             Self::spawn_delete_download_folder(
                 self.downloads_ctl.download_root.clone(),
@@ -844,6 +1904,64 @@ impl VistoraView {
             cx.notify();
         }
         self.downloads_ctl.has_active_work()
+    }
+
+    fn store_entry_torrent(&mut self, id: &str, bytes: Vec<u8>) -> bool {
+        let Some(profile_ctx) = self.profile_ctx().cloned() else {
+            return false;
+        };
+        match downloads_service::store_torrent_bytes(&profile_ctx, id, &bytes) {
+            Ok(path) => {
+                if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+                    entry.session.torrent_path = Some(path);
+                    return true;
+                }
+                false
+            }
+            Err(error) => {
+                tracing::debug!(%error, download = id, "downloads: could not store .torrent");
+                false
+            }
+        }
+    }
+
+    fn handle_completed_torrent_seeding(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
+            return false;
+        };
+        let Some(profile_ctx) = self.profile_ctx().cloned() else {
+            return false;
+        };
+        let policy = self.settings_ctl.settings.seeding_policy;
+        let seedable = downloads_service::can_seed_from_stored(&profile_ctx, &entry);
+        match policy.decision() {
+            SeedingDecision::Prompt => {
+                let prompt = downloads_service::should_prompt_after_completion(policy, seedable);
+                if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+                    let changed = entry.seeding_prompt != prompt;
+                    entry.seeding_prompt = prompt;
+                    changed
+                } else {
+                    false
+                }
+            }
+            SeedingDecision::Seed => {
+                if seedable {
+                    self.start_stored_seed(id, cx)
+                } else {
+                    false
+                }
+            }
+            SeedingDecision::Stop => {
+                if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+                    let changed = entry.seeding_prompt;
+                    entry.seeding_prompt = false;
+                    changed
+                } else {
+                    false
+                }
+            }
+        }
     }
 
     fn persist_downloads(&mut self, cx: &mut Context<Self>) {
@@ -866,26 +1984,29 @@ impl VistoraView {
         })
         .detach();
     }
+}
 
-    fn spawn_remove_cleanup(
-        handle: Option<ActiveDownload>,
-        root: PathBuf,
-        folder: PathBuf,
-        delete_folder: bool,
-        cx: &mut Context<Self>,
-    ) {
-        cx.background_spawn(async move {
-            if let Some(handle) = handle {
-                handle.cancel();
-            }
-            if delete_folder
-                && let Err(error) = downloads_service::remove_download_folder(&root, &folder)
-            {
-                tracing::debug!(%error, "downloads: remove cleanup failed");
-            }
-        })
-        .detach();
+fn expand_input_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
     }
+    let path = if let Some(rest) = trimmed.strip_prefix("~/") {
+        let home = std::env::var_os("HOME")?;
+        PathBuf::from(home).join(rest)
+    } else if trimmed == "~" {
+        PathBuf::from(std::env::var_os("HOME")?)
+    } else {
+        PathBuf::from(trimmed)
+    };
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    Some(path)
 }
 
 fn new_download_from_classified(classified: ClassifiedDownload) -> Option<NewDownload> {

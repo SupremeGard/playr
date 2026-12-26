@@ -80,6 +80,7 @@ impl VistoraView {
             settings::build_accessibility_handlers(entity),
             settings::build_shortcut_handlers(entity),
         );
+        let on_transfer_settings = settings::build_transfer_settings_handlers(entity);
         let (
             on_profile_action,
             on_storage_action,
@@ -123,6 +124,7 @@ impl VistoraView {
             capture_settings: on_capture_settings,
             accessibility_settings: on_accessibility_settings,
             shortcut_settings: on_shortcut_settings,
+            transfer_settings: on_transfer_settings,
             report: on_report,
             rate: on_rate,
             player: on_player,

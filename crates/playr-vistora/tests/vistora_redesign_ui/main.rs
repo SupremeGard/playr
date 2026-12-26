@@ -47,6 +47,21 @@ fn vistora_redesign_shell_and_home(cx: &mut TestAppContext) {
     seed::create_profile(state.path(), "movies-kb", "Movies Keyboard Tester");
     seed::create_profile(state.path(), "movies-layout", "Movies Layout Tester");
     seed::create_profile(state.path(), "movies-tmdb", "Movies TMDB Tester");
+    seed::create_profile(
+        state.path(),
+        seed::DOWNLOADS_FEATURES_PROFILE,
+        "Downloads Features Tester",
+    );
+    seed::create_profile(
+        state.path(),
+        seed::DOWNLOADS_RESTORE_PROFILE,
+        "Downloads Restore Tester",
+    );
+    seed::create_profile(
+        state.path(),
+        seed::DOWNLOADS_RESTORE_ASK_PROFILE,
+        "Downloads Restore Ask Tester",
+    );
     let library_tv = tempfile::tempdir().expect("tv library tempdir");
     let library_tv_core = tempfile::tempdir().expect("tv core library tempdir");
     let library_movies = tempfile::tempdir().expect("movies library tempdir");
@@ -110,6 +125,8 @@ fn vistora_redesign_shell_and_home(cx: &mut TestAppContext) {
     );
 
     downloads::downloads_flow(cx, state.path());
+    downloads::downloads_features_flow(cx, state.path());
+    downloads::downloads_restore_flow(cx, state.path());
 
     seed::select_profile(state.path(), "");
     cx.run_until_parked();

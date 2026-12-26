@@ -29,6 +29,15 @@ pub(crate) use profiles::{ProfileAction, ProfileActionHandler, ProfilesSection};
 pub(crate) use shortcuts::{ShortcutActionHandler, ShortcutSettingsHandlers};
 pub(crate) use storage::{StorageAction, StorageActionHandler, StorageSection};
 
+#[derive(Clone)]
+pub(crate) struct TransferSettingsHandlers {
+    pub(crate) seeding_policy: SettingsHandler,
+    pub(crate) download_down: SettingsHandler,
+    pub(crate) download_up: SettingsHandler,
+    pub(crate) upload_down: SettingsHandler,
+    pub(crate) upload_up: SettingsHandler,
+}
+
 pub(crate) type SettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub(crate) struct SettingsRenderInputs<'a> {
@@ -60,6 +69,7 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) on_subtitle_style: SubtitleStyleHandlers,
     pub(crate) on_audio_settings: AudioSettingsHandlers,
     pub(crate) on_capture_settings: CaptureSettingsHandlers,
+    pub(crate) on_transfer_settings: TransferSettingsHandlers,
     pub(crate) shortcut_editing: &'a ShortcutEditingState,
     pub(crate) on_accessibility_settings: AccessibilitySettingsHandlers,
     pub(crate) on_shortcut_settings: ShortcutSettingsHandlers,
@@ -99,6 +109,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
     let on_subtitle_style = inputs.on_subtitle_style.clone();
     let on_audio_settings = inputs.on_audio_settings.clone();
     let on_capture_settings = inputs.on_capture_settings.clone();
+    let on_transfer_settings = inputs.on_transfer_settings.clone();
     let shortcut_editing = inputs.shortcut_editing;
     let on_accessibility_settings = inputs.on_accessibility_settings.clone();
     let on_shortcut_settings = inputs.on_shortcut_settings.clone();
@@ -168,9 +179,11 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
         .child(general::discovery_panel(tmdb_input, tmdb_anchor, cx))
         .child(general::network_panel(
             inputs.effective_torrent_discovery,
+            settings,
             ytdlp_input,
             vpn_input,
             on_toggle_torrent_discovery,
+            &on_transfer_settings,
             cx,
         ))
         .child(general::save_button(on_save))

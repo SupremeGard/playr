@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 #[cfg(feature = "embedded-torrent")]
+use std::num::NonZeroU32;
+#[cfg(feature = "embedded-torrent")]
 use std::path::PathBuf;
 #[cfg(feature = "embedded-torrent")]
 use std::time::{Duration, Instant};
@@ -72,6 +74,33 @@ impl TorrentDownloadHandle {
     /// Resume a paused torrent transfer.
     pub fn resume(&self) {
         self.shared.set_paused(false);
+    }
+
+    /// Update live download and upload limits; `None` or zero means unlimited.
+    pub fn set_limits(&self, download_limit_bps: Option<u32>, upload_limit_bps: Option<u32>) {
+        self.shared.set_limits(download_limit_bps, upload_limit_bps);
+    }
+
+    /// Keep seeding when the transfer finishes, or stop and mark completed.
+    pub fn set_seed_after_complete(&self, keep_seeding: bool) {
+        self.shared.set_seed_after_complete(keep_seeding);
+    }
+
+    /// Stop seeding a completed transfer while keeping its files.
+    pub fn stop_seeding(&self) {
+        self.shared.request_stop_seeding();
+    }
+
+    /// Stored torrent bytes for this transfer, once metadata was resolved.
+    #[must_use]
+    pub fn torrent_bytes(&self) -> Option<Vec<u8>> {
+        self.shared.torrent_bytes()
+    }
+
+    /// Stop the transfer and preserve partial or completed files.
+    pub fn stop_preserving_files(&self) {
+        self.shared.request_stop();
+        self.join_worker();
     }
 
     /// Cancel the download, remove partial files, and wait for cleanup.
@@ -158,6 +187,7 @@ pub fn start_torrent_download(
             discovery: opts.discovery.clone(),
         };
         let shared = Arc::new(DownloadShared::new());
+        shared.set_limits(opts.download_limit_bps, opts.upload_limit_bps);
         let worker_shared = Arc::clone(&shared);
         let worker = std::thread::Builder::new()
             .name(worker_name)
@@ -221,6 +251,7 @@ fn run_worker(shared: &DownloadShared, params: TorrentWorkerParams) {
             return;
         }
     };
+    apply_session_limits(&session, shared.limit_values());
     let setup = {
         let options = crate::embedded::DownloadSetupOptions {
             magnet: &params.magnet,
@@ -233,11 +264,12 @@ fn run_worker(shared: &DownloadShared, params: TorrentWorkerParams) {
             download_limit_bps: params.download_limit_bps,
             upload_limit_bps: params.upload_limit_bps,
         };
-        handle.block_on(crate::embedded::prepare_download(
+        handle.block_on(crate::embedded::prepare_download_with_progress(
             &session,
             &options,
             || shared.is_cancelled(),
             || shared.is_stopped(),
+            |checked, total| shared.update_checking(checked, total),
         ))
     };
     let setup = match setup {
@@ -247,7 +279,9 @@ fn run_worker(shared: &DownloadShared, params: TorrentWorkerParams) {
             if shared.is_cancelled() {
                 let _ = std::fs::create_dir_all(&params.output_dir);
                 shared.finish_cancelled();
-            } else if !shared.is_stopped() {
+            } else if shared.is_stopped() {
+                shared.mark_stopped();
+            } else {
                 shared.fail_error(&error);
             }
             return;
@@ -267,9 +301,10 @@ fn run_worker(shared: &DownloadShared, params: TorrentWorkerParams) {
         return;
     }
     if shared.is_stopped() {
-        stop_preserving_data(runtime, session, setup.torrent, &session_dir);
+        stop_preserving_data(shared, runtime, session, setup.torrent, &session_dir);
         return;
     }
+    shared.store_torrent_bytes(setup.torrent_bytes.clone());
     monitor_torrent(
         shared,
         runtime,
@@ -277,6 +312,14 @@ fn run_worker(shared: &DownloadShared, params: TorrentWorkerParams) {
         TorrentMonitorSpec { setup, params },
         &session_dir,
     );
+}
+
+#[cfg(feature = "embedded-torrent")]
+fn apply_session_limits(session: &Arc<librqbit::Session>, limits: (u32, u32)) {
+    session
+        .ratelimits
+        .set_download_bps(NonZeroU32::new(limits.0));
+    session.ratelimits.set_upload_bps(NonZeroU32::new(limits.1));
 }
 
 #[cfg(feature = "embedded-torrent")]
@@ -321,6 +364,10 @@ impl RateTracker {
 }
 
 #[cfg(feature = "embedded-torrent")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "torrent monitor carries pause, VPN, limits, verification, and seeding lifecycle in one worker loop"
+)]
 fn monitor_torrent(
     shared: &DownloadShared,
     runtime: tokio::runtime::Runtime,
@@ -335,30 +382,38 @@ fn monitor_torrent(
         file_index,
         file_len,
         unselected_paths,
+        ..
     } = setup;
     let output_dir = params.output_dir;
     let mut applied_pause = false;
+    let mut applied_limits = shared.limit_values();
     let mut last_vpn = Instant::now();
     let mut rates = RateTracker::new();
+    let mut completed = false;
     shared.update_while_active(|progress| {
         progress.state = DownloadState::Downloading;
     });
     loop {
         if shared.is_cancelled() {
-            cancel_with_torrent(
-                shared,
-                runtime,
-                session,
-                torrent,
-                &TorrentDirs {
-                    output_dir: &output_dir,
-                    session_dir,
-                },
-            );
+            if completed {
+                stop_and_release(runtime, session, Some(torrent), session_dir, false);
+                shared.complete(file_path);
+            } else {
+                cancel_with_torrent(
+                    shared,
+                    runtime,
+                    session,
+                    torrent,
+                    &TorrentDirs {
+                        output_dir: &output_dir,
+                        session_dir,
+                    },
+                );
+            }
             return;
         }
         if shared.is_stopped() {
-            stop_preserving_data(runtime, session, torrent, session_dir);
+            stop_preserving_data(shared, runtime, session, torrent, session_dir);
             return;
         }
         if !matches!(params.vpn_policy, VpnPolicy::AllowAbsent)
@@ -372,6 +427,11 @@ fn monitor_torrent(
                 shared.fail_error(&error);
                 return;
             }
+        }
+        let limits = shared.limit_values();
+        if limits != applied_limits {
+            apply_session_limits(&session, limits);
+            applied_limits = limits;
         }
         let want_pause = shared.pause_requested();
         if want_pause != applied_pause {
@@ -396,42 +456,64 @@ fn monitor_torrent(
             shared.fail(format!("torrent failed: {detail}"));
             return;
         }
+        if matches!(
+            stats.state,
+            librqbit::TorrentStatsState::Initializing { .. }
+        ) {
+            shared.update_checking(stats.progress_bytes, stats.total_bytes.max(file_len));
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        let finished = stats.finished;
         update_torrent_progress(
             shared,
             &stats,
             file_index,
             file_len,
             applied_pause,
+            finished,
+            finished.then_some(file_path.as_path()),
             &mut rates,
         );
-        if stats.finished {
-            let reported_have = usize::try_from(file_index)
-                .ok()
-                .and_then(|index| stats.file_progress.get(index))
-                .copied();
-            stop_and_release(runtime, session, Some(torrent), session_dir, false);
-            match completion_error(&file_path, file_len, reported_have) {
-                None => {
-                    cleanup_unselected_placeholders(&output_dir, &unselected_paths);
-                    shared.complete(file_path);
+        if finished {
+            if !completed {
+                let reported_have = usize::try_from(file_index)
+                    .ok()
+                    .and_then(|index| stats.file_progress.get(index))
+                    .copied();
+                if let Some(detail) = completion_error(&file_path, file_len, reported_have) {
+                    stop_and_release(runtime, session, Some(torrent), session_dir, false);
+                    shared.fail(format!(
+                        "torrent completed but the video file failed verification: {detail}"
+                    ));
+                    return;
                 }
-                Some(detail) => shared.fail(format!(
-                    "torrent completed but the video file failed verification: {detail}"
-                )),
+                cleanup_unselected_placeholders(&output_dir, &unselected_paths);
+                completed = true;
             }
-            return;
+            if !shared.seed_after_complete() || shared.stop_seeding_requested() {
+                stop_and_release(runtime, session, Some(torrent), session_dir, false);
+                shared.complete(file_path);
+                return;
+            }
         }
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
 #[cfg(feature = "embedded-torrent")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "progress mapping carries shared state, stats, file metadata, pause/finish flags, and rate tracker"
+)]
 fn update_torrent_progress(
     shared: &DownloadShared,
     stats: &librqbit::TorrentStats,
     file_index: u32,
     file_len: u64,
     applied_pause: bool,
+    finished: bool,
+    file_path: Option<&Path>,
     rates: &mut RateTracker,
 ) {
     let (download_bps, upload_bps) = rates.sample(stats, applied_pause);
@@ -450,6 +532,8 @@ fn update_torrent_progress(
     };
     let download_state = if applied_pause {
         DownloadState::Paused
+    } else if finished {
+        DownloadState::Seeding
     } else {
         DownloadState::Downloading
     };
@@ -457,12 +541,13 @@ fn update_torrent_progress(
         progress.state = download_state;
         progress.progress_bytes = stats.progress_bytes;
         progress.total_bytes = total_bytes;
-        progress.download_bps = download_bps;
+        progress.download_bps = if finished { 0 } else { download_bps };
         progress.upload_bps = upload_bps;
+        progress.uploaded_bytes = stats.uploaded_bytes;
         progress.peers = peers;
         progress.file_index = Some(file_index);
         progress.file_len = Some(file_len);
-        progress.file_path = None;
+        progress.file_path = file_path.map(Path::to_path_buf);
         progress.error = None;
     });
 }
@@ -527,12 +612,14 @@ pub(super) fn completion_error(
 
 #[cfg(feature = "embedded-torrent")]
 fn stop_preserving_data(
+    shared: &DownloadShared,
     runtime: tokio::runtime::Runtime,
     session: Arc<librqbit::Session>,
     torrent: Arc<librqbit::ManagedTorrent>,
     session_dir: &Path,
 ) {
     stop_and_release(runtime, session, Some(torrent), session_dir, false);
+    shared.mark_stopped();
 }
 
 #[cfg(feature = "embedded-torrent")]

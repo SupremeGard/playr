@@ -317,6 +317,75 @@ mod torrent_tests {
     }
 
     #[test]
+    fn torrent_download_stop_preserving_files_marks_stopped_and_preserves_partial() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let source_dir = root.path().join("seed");
+        std::fs::create_dir_all(&source_dir).expect("seed dir");
+        let source_file = source_dir.join("Stopped.mkv");
+        let video = vec![0x42_u8; 128 * 1024];
+        std::fs::write(&source_file, &video).expect("write video");
+
+        let seeder = Seeder::start(root.path(), &source_file);
+        let output_dir = root.path().join("download");
+        let options = TorrentDownloadOptions {
+            output_dir: &output_dir,
+            download_limit_bps: Some(16 * 1024),
+            initial_peers: Some(std::slice::from_ref(&seeder.addr)),
+            ..download_options(&output_dir)
+        };
+        let handle = start_torrent_download(&seeder.magnet, &options).expect("start download");
+        wait_for_progress(
+            || handle.progress(),
+            Duration::from_secs(5),
+            |progress| progress.state == DownloadState::Downloading && progress.progress_bytes > 0,
+        );
+        handle.stop_preserving_files();
+        let progress = handle.progress();
+        assert_eq!(progress.state, DownloadState::Stopped, "{progress:?}");
+        assert_eq!(progress.download_bps, 0);
+        assert_eq!(progress.upload_bps, 0);
+        assert_eq!(progress.peers, None);
+        assert_eq!(progress.error, None);
+        let expected = output_dir.join("Stopped.mkv");
+        assert!(
+            expected.is_file(),
+            "stopped download preserves partial file"
+        );
+        assert!(
+            std::fs::metadata(&expected)
+                .expect("partial metadata")
+                .len()
+                > 0
+        );
+        seeder.stop();
+    }
+
+    #[test]
+    fn mark_stopped_sets_terminal_state_and_clears_active_flags() {
+        let shared = DownloadShared::new();
+        shared.set_seed_after_complete(true);
+        shared.request_stop_seeding();
+        shared.set_paused(true);
+        shared.update_while_active(|progress| {
+            progress.state = DownloadState::Seeding;
+            progress.download_bps = 99;
+            progress.upload_bps = 77;
+            progress.peers = Some(3);
+            progress.error = Some("stale".to_string());
+        });
+        shared.mark_stopped();
+        let progress = shared.snapshot();
+        assert_eq!(progress.state, DownloadState::Stopped);
+        assert_eq!(progress.download_bps, 0);
+        assert_eq!(progress.upload_bps, 0);
+        assert_eq!(progress.peers, None);
+        assert_eq!(progress.error, None);
+        assert!(!shared.seed_after_complete());
+        assert!(!shared.stop_seeding_requested());
+        assert!(!shared.pause_requested());
+    }
+
+    #[test]
     fn torrent_download_cancel_removes_partial_files_and_marks_cancelled() {
         let root = tempfile::tempdir().expect("tempdir");
         let source_dir = root.path().join("seed");
@@ -544,12 +613,14 @@ mod torrent_tests {
             release_tx.send(()).expect("release initialization hook");
             if cancel {
                 handle.cancel();
+                assert_eq!(handle.progress().state, DownloadState::Cancelled);
                 assert!(
                     !expected.exists(),
                     "explicit user cancel must delete partial output"
                 );
             } else {
-                drop(handle);
+                handle.stop_preserving_files();
+                assert_eq!(handle.progress().state, DownloadState::Stopped);
                 let preserved = std::fs::read(&expected).expect("preserved partial output");
                 assert!(
                     preserved.starts_with(&partial),
@@ -748,6 +819,426 @@ mod torrent_tests {
         };
         assert!(matches!(error, Error::InvalidMagnet { .. }), "{error:?}");
         assert!(!output_dir.exists());
+    }
+
+    fn share_start_options() -> ShareStartOptions<'static> {
+        ShareStartOptions {
+            discovery: TorrentDiscoveryConfig::local(),
+            vpn_iface: None,
+            vpn_policy: VpnPolicy::AllowAbsent,
+            initial_peers: None,
+            download_limit_bps: None,
+            upload_limit_bps: None,
+        }
+    }
+
+    fn wait_for_share(
+        handle: &TorrentShareHandle,
+        timeout: Duration,
+        done: impl Fn(&ShareProgress) -> bool,
+    ) -> ShareProgress {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let progress = handle.progress();
+            if done(&progress) {
+                return progress;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for share progress; last={progress:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_for_share_listen_addr(handle: &TorrentShareHandle) -> SocketAddr {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(addr) = handle.listen_addr() {
+                return addr;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "share did not bind a listen port"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn shared_file_downloads_verified_over_local_peer_and_keeps_source_unmodified() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let share_dir = root.path().join("share");
+        std::fs::create_dir_all(&share_dir).expect("share dir");
+        let video = vec![0x5a_u8; 96 * 1024];
+        let source = share_dir.join("Shared.Movie.mkv");
+        std::fs::write(&source, &video).expect("write source");
+        let before = collect_files(&share_dir);
+        let plan = build_share_plan(
+            &source,
+            &ShareOptions {
+                piece_length: Some(16 * 1024),
+                trackers: Vec::new(),
+            },
+        )
+        .expect("share plan");
+        let handle = start_share(&plan, &share_start_options()).expect("start share");
+        let addr = wait_for_share_listen_addr(&handle);
+        let seeding = wait_for_share(&handle, Duration::from_secs(10), |progress| {
+            progress.state == ShareState::Seeding
+        });
+        assert_eq!(seeding.verified_bytes, video.len() as u64);
+        assert_eq!(handle.magnet(), plan.magnet());
+
+        let output_dir = root.path().join("download");
+        let options = TorrentDownloadOptions {
+            output_dir: &output_dir,
+            initial_peers: Some(std::slice::from_ref(&addr)),
+            ..download_options(&output_dir)
+        };
+        let download = start_torrent_download(plan.magnet(), &options).expect("download shared");
+        let (progress, _) = wait_for_progress(
+            || download.progress(),
+            Duration::from_secs(15),
+            |progress| {
+                matches!(
+                    progress.state,
+                    DownloadState::Completed | DownloadState::Failed | DownloadState::Cancelled
+                )
+            },
+        );
+        assert_eq!(progress.state, DownloadState::Completed, "{progress:?}");
+        let expected = output_dir.join("Shared.Movie.mkv");
+        assert_eq!(progress.file_path.as_deref(), Some(expected.as_path()));
+        assert_eq!(std::fs::read(&expected).expect("read downloaded"), video);
+        assert_eq!(
+            collect_files(&share_dir),
+            before,
+            "sharing must not write metadata or temp files into the source folder"
+        );
+        assert_eq!(
+            std::fs::read(&source).expect("source intact"),
+            video,
+            "sharing must not modify source media"
+        );
+
+        let stored = download
+            .torrent_bytes()
+            .expect("completed download retains torrent bytes");
+        let summary = validate_torrent_bytes(&stored).expect("validate stored torrent");
+        assert_eq!(summary.info_hash(), plan.info_hash());
+        let export_dir = root.path().join("exports");
+        std::fs::create_dir_all(&export_dir).expect("exports dir");
+        let export_path = export_dir.join("shared.torrent");
+        export_torrent_bytes(&export_path, &stored).expect("export torrent");
+        assert_eq!(
+            validate_torrent_bytes(&std::fs::read(&export_path).expect("reload"))
+                .expect("valid exported torrent")
+                .info_hash(),
+            plan.info_hash()
+        );
+        assert!(
+            matches!(
+                export_torrent_bytes(&export_path, &stored),
+                Err(ExportError::AlreadyExists(_))
+            ),
+            "export must refuse overwrite"
+        );
+        assert!(
+            torr_upload_visible(&handle),
+            "seeder should report uploaded bytes after serving the download"
+        );
+        handle.stop();
+        let stopped = handle.progress();
+        assert_eq!(stopped.state, ShareState::Stopped);
+        assert_eq!(std::fs::read(&source).expect("source intact"), video);
+    }
+
+    fn torr_upload_visible(handle: &TorrentShareHandle) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let progress = handle.progress();
+            if progress.uploaded_bytes > 0 {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn shared_folder_pauses_and_resumes_seeding_without_touching_source() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let folder = root.path().join("Show");
+        let season = folder.join("Season 1");
+        std::fs::create_dir_all(&season).expect("dirs");
+        std::fs::write(season.join("Show.S01E01.mkv"), vec![0x33_u8; 48 * 1024])
+            .expect("write video");
+        std::fs::write(season.join("Show.S01E01.srt"), "subtitle").expect("write subtitle");
+        let before = collect_files(&folder);
+        let plan = build_share_plan(
+            &folder,
+            &ShareOptions {
+                piece_length: Some(16 * 1024),
+                trackers: Vec::new(),
+            },
+        )
+        .expect("folder plan");
+        let handle = start_share(&plan, &share_start_options()).expect("start folder share");
+        wait_for_share(&handle, Duration::from_secs(10), |progress| {
+            progress.state == ShareState::Seeding
+        });
+        handle.pause();
+        wait_for_share(&handle, Duration::from_secs(5), |progress| {
+            progress.state == ShareState::Paused
+        });
+        handle.resume();
+        wait_for_share(&handle, Duration::from_secs(5), |progress| {
+            progress.state == ShareState::Seeding
+        });
+        assert_eq!(collect_files(&folder), before);
+        handle.stop();
+        assert_eq!(handle.progress().state, ShareState::Stopped);
+        assert_eq!(collect_files(&folder), before);
+    }
+
+    #[test]
+    fn tampered_source_fails_verification_before_announce() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let share_dir = root.path().join("share");
+        std::fs::create_dir_all(&share_dir).expect("share dir");
+        let video = vec![0x77_u8; 32 * 1024];
+        let source = share_dir.join("Tampered.Movie.mkv");
+        std::fs::write(&source, &video).expect("write source");
+        let plan = build_share_plan(
+            &source,
+            &ShareOptions {
+                piece_length: Some(16 * 1024),
+                trackers: Vec::new(),
+            },
+        )
+        .expect("plan");
+        let mut tampered = video.clone();
+        tampered[0] ^= 0xff;
+        std::fs::write(&source, &tampered).expect("tamper source");
+        let handle = start_share(&plan, &share_start_options()).expect("start share");
+        let failed = wait_for_share(&handle, Duration::from_secs(10), |progress| {
+            matches!(progress.state, ShareState::Failed | ShareState::Seeding)
+        });
+        assert_eq!(failed.state, ShareState::Failed, "{failed:?}");
+        assert!(
+            failed
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("did not verify")),
+            "tampered source must fail before announce: {failed:?}"
+        );
+        assert_eq!(
+            collect_files(&share_dir),
+            vec![source.clone()],
+            "verification must not add files to the source folder"
+        );
+        assert_eq!(std::fs::read(&source).expect("source"), tampered);
+        handle.stop();
+    }
+
+    #[test]
+    fn stored_torrent_seed_reloads_and_serves_a_verified_download() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let share_dir = root.path().join("share");
+        std::fs::create_dir_all(&share_dir).expect("share dir");
+        let video = vec![0x29_u8; 64 * 1024];
+        let source = share_dir.join("Reload.Movie.mkv");
+        std::fs::write(&source, &video).expect("write source");
+        let plan = build_share_plan(
+            &source,
+            &ShareOptions {
+                piece_length: Some(16 * 1024),
+                trackers: Vec::new(),
+            },
+        )
+        .expect("plan");
+        let first_seed = start_share(&plan, &share_start_options()).expect("start share");
+        let first_addr = wait_for_share_listen_addr(&first_seed);
+        wait_for_share(&first_seed, Duration::from_secs(10), |progress| {
+            progress.state == ShareState::Seeding
+        });
+        let first_output = root.path().join("first-download");
+        let first_options = TorrentDownloadOptions {
+            output_dir: &first_output,
+            initial_peers: Some(std::slice::from_ref(&first_addr)),
+            ..download_options(&first_output)
+        };
+        let first_download =
+            start_torrent_download(plan.magnet(), &first_options).expect("first download");
+        let (completed, _) = wait_for_progress(
+            || first_download.progress(),
+            Duration::from_secs(15),
+            |progress| progress.state == DownloadState::Completed,
+        );
+        assert_eq!(completed.state, DownloadState::Completed, "{completed:?}");
+        let stored = first_download
+            .torrent_bytes()
+            .expect("download stored torrent bytes");
+        first_seed.stop();
+
+        let stored_seed = start_torrent_seed(&stored, &first_output, &share_start_options())
+            .expect("start stored seed");
+        let stored_addr = wait_for_share_listen_addr(&stored_seed);
+        let seeding = wait_for_share(&stored_seed, Duration::from_secs(10), |progress| {
+            progress.state == ShareState::Seeding
+        });
+        assert_eq!(seeding.verified_bytes, video.len() as u64);
+
+        let second_output = root.path().join("second-download");
+        let second_options = TorrentDownloadOptions {
+            output_dir: &second_output,
+            initial_peers: Some(std::slice::from_ref(&stored_addr)),
+            ..download_options(&second_output)
+        };
+        let second_download =
+            start_torrent_download(stored_seed.magnet(), &second_options).expect("second download");
+        let (second_completed, _) = wait_for_progress(
+            || second_download.progress(),
+            Duration::from_secs(15),
+            |progress| progress.state == DownloadState::Completed,
+        );
+        assert_eq!(
+            second_completed.state,
+            DownloadState::Completed,
+            "{second_completed:?}"
+        );
+        assert_eq!(
+            std::fs::read(second_output.join("Reload.Movie.mkv")).expect("read second"),
+            video
+        );
+        stored_seed.stop();
+    }
+
+    #[test]
+    fn live_limit_change_unblocks_throttled_download() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let share_dir = root.path().join("share");
+        std::fs::create_dir_all(&share_dir).expect("share dir");
+        let video = vec![0x44_u8; 192 * 1024];
+        let source = share_dir.join("Limit.Movie.mkv");
+        std::fs::write(&source, &video).expect("write source");
+        let plan = build_share_plan(
+            &source,
+            &ShareOptions {
+                piece_length: Some(16 * 1024),
+                trackers: Vec::new(),
+            },
+        )
+        .expect("plan");
+        let handle = start_share(&plan, &share_start_options()).expect("start share");
+        let addr = wait_for_share_listen_addr(&handle);
+        wait_for_share(&handle, Duration::from_secs(10), |progress| {
+            progress.state == ShareState::Seeding
+        });
+
+        let output_dir = root.path().join("download");
+        let options = TorrentDownloadOptions {
+            output_dir: &output_dir,
+            download_limit_bps: Some(32 * 1024),
+            initial_peers: Some(std::slice::from_ref(&addr)),
+            ..download_options(&output_dir)
+        };
+        let download = start_torrent_download(plan.magnet(), &options).expect("download");
+        wait_for_progress(
+            || download.progress(),
+            Duration::from_secs(10),
+            |progress| progress.state == DownloadState::Downloading && progress.progress_bytes > 0,
+        );
+        let started = Instant::now();
+        download.set_limits(Some(1024 * 1024), None);
+        let (progress, _) = wait_for_progress(
+            || download.progress(),
+            Duration::from_secs(8),
+            |progress| {
+                matches!(
+                    progress.state,
+                    DownloadState::Completed | DownloadState::Failed | DownloadState::Cancelled
+                )
+            },
+        );
+        assert_eq!(progress.state, DownloadState::Completed, "{progress:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(7),
+            "raising the live download limit should finish the throttled transfer quickly, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            std::fs::read(output_dir.join("Limit.Movie.mkv")).expect("read"),
+            video
+        );
+        handle.stop();
+    }
+
+    #[test]
+    fn completed_download_seeds_only_when_enabled_and_stops_cleanly() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let share_dir = root.path().join("share");
+        std::fs::create_dir_all(&share_dir).expect("share dir");
+        let video = vec![0x66_u8; 32 * 1024];
+        let source = share_dir.join("Seedable.Movie.mkv");
+        std::fs::write(&source, &video).expect("write source");
+        let plan = build_share_plan(
+            &source,
+            &ShareOptions {
+                piece_length: Some(16 * 1024),
+                trackers: Vec::new(),
+            },
+        )
+        .expect("plan");
+        let handle = start_share(&plan, &share_start_options()).expect("start share");
+        let addr = wait_for_share_listen_addr(&handle);
+        wait_for_share(&handle, Duration::from_secs(10), |progress| {
+            progress.state == ShareState::Seeding
+        });
+        let output_dir = root.path().join("download");
+        let options = TorrentDownloadOptions {
+            output_dir: &output_dir,
+            initial_peers: Some(std::slice::from_ref(&addr)),
+            ..download_options(&output_dir)
+        };
+        let download = start_torrent_download(plan.magnet(), &options).expect("download");
+        download.set_seed_after_complete(true);
+        let (seeding, _) = wait_for_progress(
+            || download.progress(),
+            Duration::from_secs(10),
+            |progress| progress.state == DownloadState::Seeding,
+        );
+        assert_eq!(
+            seeding.file_path.as_deref(),
+            Some(output_dir.join("Seedable.Movie.mkv").as_path())
+        );
+        download.pause();
+        wait_for_progress(
+            || download.progress(),
+            Duration::from_secs(5),
+            |progress| progress.state == DownloadState::Paused,
+        );
+        download.resume();
+        wait_for_progress(
+            || download.progress(),
+            Duration::from_secs(5),
+            |progress| progress.state == DownloadState::Seeding,
+        );
+        download.stop_seeding();
+        let (completed, _) = wait_for_progress(
+            || download.progress(),
+            Duration::from_secs(5),
+            |progress| progress.state == DownloadState::Completed,
+        );
+        assert_eq!(
+            completed.file_path.as_deref(),
+            Some(output_dir.join("Seedable.Movie.mkv").as_path())
+        );
+        assert!(output_dir.join("Seedable.Movie.mkv").is_file());
+        handle.stop();
     }
 }
 
