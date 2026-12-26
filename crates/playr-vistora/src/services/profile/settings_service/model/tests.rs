@@ -15,6 +15,7 @@ fn populated() -> UserSettings {
         library_dirs: vec!["/films".to_string(), "/shows".to_string()],
         ytdlp_bin: Some("/opt/yt-dlp".to_string()),
         tmdb_api_key: None,
+        opensubtitles_api_key: None,
         vpn_iface: None,
         playback_mode: PlaybackMode::IntegratedOnly,
         embedded_player: true,
@@ -266,6 +267,7 @@ fn normalize_trims_and_drops_blanks() {
         ],
         ytdlp_bin: Some("  yt-dlp ".to_string()),
         tmdb_api_key: None,
+        opensubtitles_api_key: None,
         vpn_iface: None,
         playback_mode: PlaybackMode::IntegratedFallback,
         embedded_player: true,
@@ -300,6 +302,7 @@ fn normalize_turns_blank_optionals_into_none() {
         subtitle_lang: Some("   ".to_string()),
         ytdlp_bin: Some(String::new()),
         tmdb_api_key: None,
+        opensubtitles_api_key: None,
         vpn_iface: None,
         embedded_player: true,
         ..UserSettings::default()
@@ -408,6 +411,39 @@ fn issue61_normalized_sanitizes_filters_and_presets() {
     assert_eq!(normalized.filter_presets.len(), 1);
     assert_eq!(normalized.filter_presets[0].name.chars().count(), 40);
     assert_eq!(normalized.filter_presets[0].filters.min_rating, Some(10.0));
+}
+
+#[test]
+fn opensubtitles_api_key_defaults_roundtrips_and_strips_blanks() {
+    assert_eq!(UserSettings::default().opensubtitles_api_key, None);
+    let legacy = from_json_value(&json!({ "player": "mpv" }));
+    assert_eq!(legacy.opensubtitles_api_key, None);
+    for text in ["", "   ", "\t\n"] {
+        let blank = from_json_value(&json!({ "opensubtitles_api_key": text }));
+        assert_eq!(blank.opensubtitles_api_key, None, "input: {text:?}");
+    }
+    let trimmed = from_json_value(&json!({ "opensubtitles_api_key": "  secret  " }));
+    assert_eq!(trimmed.opensubtitles_api_key.as_deref(), Some("secret"));
+    let settings = UserSettings {
+        opensubtitles_api_key: Some("  key  ".to_string()),
+        ..UserSettings::default()
+    };
+    assert_eq!(
+        settings.normalized().opensubtitles_api_key.as_deref(),
+        Some("key")
+    );
+    let custom = UserSettings {
+        opensubtitles_api_key: Some("subtitle-key".to_string()),
+        ..UserSettings::default()
+    };
+    let value = to_json_value(&custom);
+    assert_eq!(value["opensubtitles_api_key"], "subtitle-key");
+    assert_eq!(from_json_value(&value), custom);
+    let blank = UserSettings {
+        opensubtitles_api_key: Some("  ".to_string()),
+        ..UserSettings::default()
+    };
+    assert_eq!(blank.normalized().opensubtitles_api_key, None);
 }
 
 #[test]

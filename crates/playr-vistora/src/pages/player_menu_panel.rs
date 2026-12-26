@@ -3,6 +3,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -12,10 +13,15 @@ use gpui_kit::{
 };
 
 use crate::motion;
-use crate::pages::player::{PlayerHandler, PlayerPresentation};
+use crate::pages::player::{PlayerHandler, PlayerPresentation, SubtitleSearchInputs};
 use crate::state::player_ui_state::{
-    PlayerCommand, PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, PlayerMenuSubtitleTrack,
-    SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_STEP_SECS, format_clock,
+    FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL, PlayerCommand, PlayerMenuChapter,
+    PlayerMenuKind, PlayerMenuModel, PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack,
+    SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_STEP_SECS,
+    SUBTITLE_SEARCH_BACK_LABEL, SUBTITLE_SEARCH_CANCEL_LABEL, SUBTITLE_SEARCH_CLOSE_LABEL,
+    SUBTITLE_SEARCH_IDLE_HINT, SUBTITLE_SEARCH_PANEL_LABEL, SUBTITLE_SEARCH_RETRY_LABEL,
+    SUBTITLE_SEARCH_SETTINGS_LABEL, SUBTITLE_SEARCH_SUBMIT_LABEL, SubtitleSearchPhaseKind,
+    format_clock, subtitle_search_result_aria_label, subtitle_search_result_detail,
 };
 
 mod style;
@@ -73,6 +79,13 @@ pub(crate) fn menu_elements(
         width: panel_width(presentation),
     };
     let panel = match model.kind {
+        PlayerMenuKind::Tracks if model.subtitle_search_open => subtitle_search_panel(
+            model,
+            on_command,
+            placement,
+            presentation.subtitle_search_inputs.as_ref(),
+            cx,
+        ),
         PlayerMenuKind::Tracks => tracks_panel(model, on_command, placement, cx),
         PlayerMenuKind::Options => options_panel(model, on_command, placement, cx),
         PlayerMenuKind::Chapters => chapters_panel(model, on_command, placement, cx),
@@ -498,7 +511,13 @@ fn tracks_panel(
     ];
     children.extend(tracks_subtitle_rows(model, on_command, cx));
     children.push(separator(cx));
+    if model.subtitle_search_available {
+        children.push(tracks_find_subtitles_row(model, on_command, cx));
+    }
     children.push(tracks_load_row(model, on_command, cx));
+    if let Some(note) = model.subtitle_search_note.as_deref() {
+        children.push(subtitle_search_note_row(note, cx));
+    }
     panel_root(
         "player-tracks-panel",
         "Audio & subtitles",
@@ -1010,6 +1029,469 @@ fn subtitle_note_row(note: &str, cx: &App) -> AnyElement {
         .child(note.to_string())
         .test_support()
         .into_any_element()
+}
+
+fn tracks_find_subtitles_row(
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let children = vec![
+        menu_icon(IconName::Search, cx.theme().muted_foreground),
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
+            .child(
+                div()
+                    .line_clamp(1)
+                    .text_color(cx.theme().foreground)
+                    .child(FIND_SUBTITLES_ROW_LABEL),
+            )
+            .child(
+                div()
+                    .line_clamp(1)
+                    .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Search OpenSubtitles"),
+            )
+            .into_any_element(),
+    ];
+    action_row(
+        ActionRowSpec {
+            id: "player-find-subtitles".into(),
+            aria_label: FIND_SUBTITLES_LABEL.to_string(),
+            command: PlayerCommand::OpenSubtitleSearch,
+            selected: false,
+            toggle: false,
+            enabled: model.can_embed,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn subtitle_search_note_row(note: &str, cx: &App) -> AnyElement {
+    div()
+        .id("player-subtitle-search-note")
+        .role(Role::Note)
+        .aria_label(note.to_string())
+        .flex_shrink_0()
+        .mt(rems(style::MENU_NOTE_TOP_REMS))
+        .mx(rems(style::MENU_NOTE_SIDE_REMS))
+        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
+        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
+        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+        .bg(cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+        .text_color(cx.theme().primary)
+        .child(note.to_string())
+        .test_support()
+        .into_any_element()
+}
+
+#[derive(Clone, Copy)]
+enum SubtitleSearchMessageTone {
+    Status,
+    Error,
+}
+
+fn subtitle_search_message_box(
+    id: &'static str,
+    message: &str,
+    tone: SubtitleSearchMessageTone,
+    cx: &App,
+) -> AnyElement {
+    let (role, background, text_color) = match tone {
+        SubtitleSearchMessageTone::Status => (
+            Role::Status,
+            cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA),
+            cx.theme().primary,
+        ),
+        SubtitleSearchMessageTone::Error => (
+            Role::Note,
+            cx.theme().danger.alpha(style::MENU_DANGER_ALPHA),
+            cx.theme().danger,
+        ),
+    };
+    div()
+        .id(id)
+        .role(role)
+        .aria_label(message.to_string())
+        .flex_shrink_0()
+        .mt(rems(style::MENU_NOTE_TOP_REMS))
+        .mx(rems(style::MENU_NOTE_SIDE_REMS))
+        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
+        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
+        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+        .bg(background)
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+        .text_color(text_color)
+        .child(message.to_string())
+        .test_support()
+        .into_any_element()
+}
+
+fn exact_match_badge(id: ElementId, cx: &App) -> AnyElement {
+    h_flex()
+        .id(id)
+        .role(Role::Label)
+        .aria_label("Exact match")
+        .flex_shrink_0()
+        .justify_center()
+        .px(rems(0.5))
+        .py(rems(0.125))
+        .rounded_full()
+        .bg(cx.theme().primary.alpha(style::MENU_PILL_SELECTED_ALPHA))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+        .font_semibold()
+        .text_color(cx.theme().primary)
+        .child("Exact")
+        .test_support()
+        .into_any_element()
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "the search panel renders every phase and its accessible rows in one place"
+)]
+fn subtitle_search_panel(
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    placement: MenuPlacement,
+    inputs: Option<&SubtitleSearchInputs>,
+    cx: &App,
+) -> AnyElement {
+    let mut children = vec![
+        panel_header(
+            HeaderSpec {
+                title: SUBTITLE_SEARCH_PANEL_LABEL,
+                icon: IconName::Search,
+                meta: None,
+                close_id: "player-subtitle-search-close",
+                close_label: SUBTITLE_SEARCH_CLOSE_LABEL,
+                on_command,
+            },
+            cx,
+        ),
+        subtitle_search_action_row(
+            "player-subtitle-search-back",
+            SUBTITLE_SEARCH_BACK_LABEL,
+            SUBTITLE_SEARCH_BACK_LABEL,
+            IconName::ArrowLeft,
+            PlayerCommand::CloseSubtitleSearch,
+            model.can_embed,
+            on_command,
+            cx,
+        ),
+    ];
+    let phase = model.subtitle_search_phase;
+    if matches!(phase, SubtitleSearchPhaseKind::KeyMissing) {
+        let message = model.subtitle_search_message();
+        children.push(subtitle_search_message_box(
+            "player-subtitle-search-key-missing",
+            message,
+            SubtitleSearchMessageTone::Status,
+            cx,
+        ));
+        children.push(subtitle_search_action_row(
+            "player-subtitle-search-settings",
+            SUBTITLE_SEARCH_SETTINGS_LABEL,
+            SUBTITLE_SEARCH_SETTINGS_LABEL,
+            IconName::SlidersHorizontal,
+            PlayerCommand::OpenSubtitleSettings,
+            model.can_embed,
+            on_command,
+            cx,
+        ));
+        return panel_root(
+            "player-subtitle-search-panel",
+            SUBTITLE_SEARCH_PANEL_LABEL,
+            placement,
+            children,
+            cx,
+        );
+    }
+    if let Some(inputs) = inputs {
+        children.extend(subtitle_search_form(model, inputs, cx));
+    }
+    match phase {
+        SubtitleSearchPhaseKind::Idle => {
+            children.push(subtitle_search_action_row(
+                "player-subtitle-search-submit",
+                "Search OpenSubtitles",
+                SUBTITLE_SEARCH_SUBMIT_LABEL,
+                IconName::Search,
+                PlayerCommand::RunSubtitleSearch,
+                model.can_embed,
+                on_command,
+                cx,
+            ));
+            children.push(subtitle_search_hint_row(cx));
+        }
+        SubtitleSearchPhaseKind::Searching => {
+            let message = model.subtitle_search_message();
+            children.push(subtitle_search_message_box(
+                "player-subtitle-search-status",
+                message,
+                SubtitleSearchMessageTone::Status,
+                cx,
+            ));
+            children.push(subtitle_search_action_row(
+                "player-subtitle-search-cancel",
+                "Cancel subtitle search",
+                SUBTITLE_SEARCH_CANCEL_LABEL,
+                IconName::X,
+                PlayerCommand::CancelSubtitleSearch,
+                true,
+                on_command,
+                cx,
+            ));
+        }
+        SubtitleSearchPhaseKind::Results => {
+            children.push(section_label("Results", cx));
+            for (index, result) in model.subtitle_search_results.iter().enumerate() {
+                children.push(subtitle_search_result_row(
+                    index, result, model, on_command, cx,
+                ));
+            }
+            children.push(subtitle_search_action_row(
+                "player-subtitle-search-submit",
+                "Search OpenSubtitles",
+                SUBTITLE_SEARCH_SUBMIT_LABEL,
+                IconName::Search,
+                PlayerCommand::RunSubtitleSearch,
+                model.can_embed,
+                on_command,
+                cx,
+            ));
+        }
+        SubtitleSearchPhaseKind::Empty => {
+            let message = model.subtitle_search_message();
+            children.push(subtitle_search_message_box(
+                "player-subtitle-search-status",
+                message,
+                SubtitleSearchMessageTone::Status,
+                cx,
+            ));
+            children.push(subtitle_search_action_row(
+                "player-subtitle-search-retry",
+                "Retry subtitle search",
+                SUBTITLE_SEARCH_RETRY_LABEL,
+                IconName::RotateCw,
+                PlayerCommand::RunSubtitleSearch,
+                model.can_embed,
+                on_command,
+                cx,
+            ));
+        }
+        SubtitleSearchPhaseKind::Downloading => {
+            let message = model.subtitle_search_message();
+            children.push(subtitle_search_message_box(
+                "player-subtitle-search-status",
+                message,
+                SubtitleSearchMessageTone::Status,
+                cx,
+            ));
+            children.push(subtitle_search_action_row(
+                "player-subtitle-search-cancel",
+                "Cancel subtitle download",
+                SUBTITLE_SEARCH_CANCEL_LABEL,
+                IconName::X,
+                PlayerCommand::CancelSubtitleSearch,
+                true,
+                on_command,
+                cx,
+            ));
+        }
+        SubtitleSearchPhaseKind::Failed => {
+            let message = model.subtitle_search_message();
+            children.push(subtitle_search_message_box(
+                "player-subtitle-search-status",
+                message,
+                SubtitleSearchMessageTone::Error,
+                cx,
+            ));
+            children.push(subtitle_search_action_row(
+                "player-subtitle-search-retry",
+                "Retry subtitle search",
+                SUBTITLE_SEARCH_RETRY_LABEL,
+                IconName::RotateCw,
+                PlayerCommand::RunSubtitleSearch,
+                model.can_embed,
+                on_command,
+                cx,
+            ));
+        }
+        SubtitleSearchPhaseKind::KeyMissing => {}
+    }
+    panel_root(
+        "player-subtitle-search-panel",
+        SUBTITLE_SEARCH_PANEL_LABEL,
+        placement,
+        children,
+        cx,
+    )
+}
+
+fn subtitle_search_form(
+    model: &PlayerMenuModel,
+    inputs: &SubtitleSearchInputs,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let busy = matches!(
+        model.subtitle_search_phase,
+        SubtitleSearchPhaseKind::Searching | SubtitleSearchPhaseKind::Downloading
+    );
+    let field_label = |label: &'static str| {
+        div()
+            .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+            .font_semibold()
+            .text_color(cx.theme().muted_foreground)
+            .child(label)
+    };
+    vec![
+        v_flex()
+            .flex_shrink_0()
+            .w_full()
+            .min_w_0()
+            .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
+            .px(rems(style::MENU_SECTION_SIDE_REMS))
+            .pt(rems(style::MENU_SECTION_TOP_REMS))
+            .child(field_label("Title"))
+            .child(
+                Input::new(&inputs.title)
+                    .id("player-subtitle-search-title")
+                    .aria_label("Subtitle search title")
+                    .disabled(busy),
+            )
+            .child(field_label("Language"))
+            .child(
+                Input::new(&inputs.language)
+                    .id("player-subtitle-search-language")
+                    .aria_label("Subtitle search language")
+                    .disabled(busy),
+            )
+            .into_any_element(),
+    ]
+}
+
+fn subtitle_search_hint_row(cx: &App) -> AnyElement {
+    div()
+        .id("player-subtitle-search-hint")
+        .role(Role::Note)
+        .aria_label(SUBTITLE_SEARCH_IDLE_HINT)
+        .flex_shrink_0()
+        .mt(rems(style::MENU_NOTE_TOP_REMS))
+        .mx(rems(style::MENU_NOTE_SIDE_REMS))
+        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
+        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+        .text_color(cx.theme().muted_foreground)
+        .child(SUBTITLE_SEARCH_IDLE_HINT)
+        .test_support()
+        .into_any_element()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "private row helper threads the shared action-row spec fields from static call sites"
+)]
+fn subtitle_search_action_row(
+    id: &'static str,
+    aria_label: &'static str,
+    label: &'static str,
+    icon: IconName,
+    command: PlayerCommand,
+    enabled: bool,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let children = vec![
+        menu_icon(icon, cx.theme().muted_foreground),
+        row_label_text(label, false, cx),
+    ];
+    action_row(
+        ActionRowSpec {
+            id: id.into(),
+            aria_label: aria_label.to_string(),
+            command,
+            selected: false,
+            toggle: false,
+            enabled,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn subtitle_search_result_row(
+    index: usize,
+    result: &PlayerMenuSubtitleSearchResult,
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let accent = result.exact_match;
+    let mut children = vec![
+        menu_icon(
+            if accent {
+                IconName::Check
+            } else {
+                IconName::Download
+            },
+            if accent {
+                cx.theme().primary
+            } else {
+                cx.theme().muted_foreground
+            },
+        ),
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
+            .child(
+                div()
+                    .line_clamp(1)
+                    .text_color(if accent {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().foreground
+                    })
+                    .child(result.file_name.clone())
+                    .into_any_element(),
+            )
+            .child(
+                div()
+                    .line_clamp(1)
+                    .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(subtitle_search_result_detail(result))
+                    .into_any_element(),
+            )
+            .into_any_element(),
+    ];
+    if result.exact_match {
+        children.push(exact_match_badge(
+            format!("player-subtitle-search-exact-{}", result.file_id).into(),
+            cx,
+        ));
+    }
+    action_row(
+        ActionRowSpec {
+            id: format!("player-subtitle-search-result-{}", result.file_id).into(),
+            aria_label: subtitle_search_result_aria_label(result),
+            command: PlayerCommand::SubtitleSearchResult(index),
+            selected: result.exact_match,
+            toggle: false,
+            enabled: model.can_embed,
+            on_command,
+        },
+        children,
+        cx,
+    )
 }
 
 fn tracks_load_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {

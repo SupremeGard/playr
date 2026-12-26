@@ -196,6 +196,7 @@ impl VistoraView {
             settings_library: inputs.library,
             settings_ytdlp: inputs.ytdlp,
             settings_tmdb: inputs.tmdb_key,
+            settings_opensubtitles: inputs.opensubtitles_key,
             settings_vpn: inputs.vpn,
             settings_artwork_cap: inputs.artwork_cap,
             settings_backup_path: inputs.backup_path,
@@ -208,6 +209,8 @@ impl VistoraView {
     pub(super) fn new_player_ctl(
         native_player_requested: bool,
         presentation: PresentationMode,
+        subtitle_search_title_input: Entity<InputState>,
+        subtitle_search_language_input: Entity<InputState>,
     ) -> PlayerShellState {
         PlayerShellState {
             ui: PlayerUiState::default(),
@@ -262,6 +265,12 @@ impl VistoraView {
             player_subtitle_lang: None,
             player_subtitle_explicit: false,
             serve_generation: 0,
+            subtitle_search_title_input: Some(subtitle_search_title_input),
+            subtitle_search_language_input: Some(subtitle_search_language_input),
+            subtitle_search_cancel: None,
+            subtitle_search_task: None,
+            subtitle_search_generation: 0,
+            subtitle_search_base_url_override: None,
         }
     }
 }

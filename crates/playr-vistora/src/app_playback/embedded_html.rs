@@ -436,6 +436,11 @@ impl VistoraView {
             buffering: true,
             subtitle_available,
             subtitle_note: subtitle_error.cloned(),
+            subtitle_search_available: self
+                .player_ctl
+                .backend
+                .capabilities()
+                .supports(super::super::player_backend::PlayerCapability::SubtitleSearch),
             ..seeded.ui
         };
         (seeded.audio_track.is_some(), seeded.speed)
@@ -485,14 +490,18 @@ impl VistoraView {
         self.player_ctl.tracked_player_subtitle_path = next;
     }
 
-    pub(crate) fn load_subtitle_path(&mut self, sidecar: &Path, cx: &mut Context<Self>) {
+    #[must_use]
+    pub(crate) fn load_subtitle_path(&mut self, sidecar: &Path, cx: &mut Context<Self>) -> bool {
         let direct = self
             .player_ctl
             .backend
             .capabilities()
             .supports(PlayerCapability::DirectSubtitleSources);
         let loaded = if direct {
-            player_subtitle::validate_direct_subtitle(sidecar).map(|path| (path, None))
+            player_subtitle::validate_direct_subtitle(sidecar).map(|path| {
+                let tracked = player_subtitle::is_managed_temp_path(&path).then(|| path.clone());
+                (path, tracked)
+            })
         } else {
             player_subtitle::materialize_player_subtitle(sidecar)
                 .map(|path| (path.clone(), Some(path)))
@@ -503,7 +512,7 @@ impl VistoraView {
                 self.player_ctl.ui.subtitle_note = Some(format!("Couldn’t load subtitle: {error}"));
                 self.sync_player_menu(cx);
                 cx.notify();
-                return;
+                return false;
             }
         };
         let url = file_url_for_path(&playback_path.to_string_lossy());
@@ -516,6 +525,7 @@ impl VistoraView {
             .set_subtitle_source(Some(&url), true, cx);
         self.sync_player_menu(cx);
         cx.notify();
+        true
     }
 
     fn spawn_player_html_cleanup(path: PathBuf, cx: &mut Context<Self>) {

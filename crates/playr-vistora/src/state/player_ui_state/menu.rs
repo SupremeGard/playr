@@ -1,12 +1,15 @@
+use std::fmt::Write as _;
+
 use serde::Serialize;
 
 use super::{
     ChapterUi, PlayerCommand, PlayerMenu, PlayerTrack, PlayerUiState, SUBTITLE_OFFSET_MAX_SECS,
-    SUBTITLE_OFFSET_STEP_SECS, TrackId, TrackKind, current_chapter_index,
+    SUBTITLE_OFFSET_STEP_SECS, SubtitleSearchPhase, TrackId, TrackKind, current_chapter_index,
     format_audio_track_label_with_tracks, format_clock, format_subtitle_offset, format_subtitle_px,
     format_subtitle_size_percent, subtitle_ass_override_label, subtitle_background_color_label,
     subtitle_position_label, subtitle_text_color_label,
 };
+use crate::services::playback::subtitle_search_service::SubtitleSearchResult;
 
 pub(crate) fn parse_menu_action(action: &str) -> Option<PlayerCommand> {
     if let Some(seconds) = action.strip_prefix("chapter:") {
@@ -67,6 +70,87 @@ pub(crate) struct PlayerMenuSubtitleTrack {
     pub(crate) selected: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SubtitleSearchPhaseKind {
+    KeyMissing,
+    Idle,
+    Searching,
+    Results,
+    Empty,
+    Downloading,
+    Failed,
+}
+
+impl From<&SubtitleSearchPhase> for SubtitleSearchPhaseKind {
+    fn from(phase: &SubtitleSearchPhase) -> Self {
+        match phase {
+            SubtitleSearchPhase::KeyMissing => Self::KeyMissing,
+            SubtitleSearchPhase::Idle => Self::Idle,
+            SubtitleSearchPhase::Searching => Self::Searching,
+            SubtitleSearchPhase::Results(_) => Self::Results,
+            SubtitleSearchPhase::Empty => Self::Empty,
+            SubtitleSearchPhase::Downloading { .. } => Self::Downloading,
+            SubtitleSearchPhase::Failed { .. } => Self::Failed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct PlayerMenuSubtitleSearchResult {
+    pub(crate) file_id: u64,
+    pub(crate) file_name: String,
+    pub(crate) language: String,
+    pub(crate) format: String,
+    pub(crate) download_count: u64,
+    pub(crate) hearing_impaired: bool,
+    pub(crate) from_trusted: bool,
+    pub(crate) exact_match: bool,
+}
+
+impl From<&SubtitleSearchResult> for PlayerMenuSubtitleSearchResult {
+    fn from(result: &SubtitleSearchResult) -> Self {
+        Self {
+            file_id: result.file_id,
+            file_name: result.file_name.clone(),
+            language: result.language.clone(),
+            format: result.format.clone(),
+            download_count: result.download_count,
+            hearing_impaired: result.hearing_impaired,
+            from_trusted: result.from_trusted,
+            exact_match: result.exact_match,
+        }
+    }
+}
+
+pub(crate) fn subtitle_search_result_detail(result: &PlayerMenuSubtitleSearchResult) -> String {
+    let language = if result.language.is_empty() {
+        "und".to_string()
+    } else {
+        result.language.to_ascii_uppercase()
+    };
+    let mut detail = format!("{language} · {}", result.format);
+    if result.download_count > 0 {
+        let _ = write!(detail, " · {} downloads", result.download_count);
+    }
+    if result.hearing_impaired {
+        detail.push_str(" · HI");
+    }
+    detail
+}
+
+pub(crate) fn subtitle_search_result_aria_label(result: &PlayerMenuSubtitleSearchResult) -> String {
+    let mut label = format!(
+        "{} · {}",
+        result.file_name,
+        subtitle_search_result_detail(result)
+    );
+    if result.exact_match {
+        label.push_str(" · Exact match");
+    }
+    label
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -100,6 +184,14 @@ pub(crate) struct PlayerMenuModel {
     pub(crate) secondary_subtitle_active: Option<TrackId>,
     pub(crate) secondary_subtitle_off_selected: bool,
     pub(crate) subtitle_note: Option<String>,
+    pub(crate) subtitle_search_note: Option<String>,
+    pub(crate) subtitle_search_available: bool,
+    pub(crate) subtitle_search_open: bool,
+    pub(crate) subtitle_search_query: String,
+    pub(crate) subtitle_search_language: String,
+    pub(crate) subtitle_search_phase: SubtitleSearchPhaseKind,
+    pub(crate) subtitle_search_message: Option<String>,
+    pub(crate) subtitle_search_results: Vec<PlayerMenuSubtitleSearchResult>,
     pub(crate) loop_a: Option<f64>,
     pub(crate) loop_b: Option<f64>,
     pub(crate) loop_a_label: Option<String>,
@@ -110,6 +202,10 @@ pub(crate) struct PlayerMenuModel {
 }
 
 impl PlayerMenuModel {
+    pub(crate) fn subtitle_search_message(&self) -> &str {
+        self.subtitle_search_message.as_deref().unwrap_or_default()
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "the flat serializable view model assembles every menu field in one match-free pass"
@@ -188,6 +284,47 @@ impl PlayerMenuModel {
         } else {
             None
         };
+        let subtitle_search_available =
+            is_tracks && state.can_embed && state.subtitle_search_available;
+        let subtitle_search_open = subtitle_search_available && state.subtitle_search.open;
+        let (subtitle_search_phase, subtitle_search_message, subtitle_search_results) =
+            if subtitle_search_open {
+                let phase = &state.subtitle_search.phase;
+                let message = match phase {
+                    SubtitleSearchPhase::KeyMissing => Some(
+                        super::subtitle_search::SUBTITLE_SEARCH_KEY_MISSING_MESSAGE.to_string(),
+                    ),
+                    SubtitleSearchPhase::Searching => Some("Searching OpenSubtitles…".to_string()),
+                    SubtitleSearchPhase::Empty => {
+                        Some(super::subtitle_search::SUBTITLE_SEARCH_EMPTY_MESSAGE.to_string())
+                    }
+                    SubtitleSearchPhase::Downloading { file_name } => {
+                        Some(format!("Downloading “{file_name}”…"))
+                    }
+                    SubtitleSearchPhase::Failed { message } => Some(message.clone()),
+                    SubtitleSearchPhase::Idle | SubtitleSearchPhase::Results(_) => None,
+                };
+                let results = match phase {
+                    SubtitleSearchPhase::Results(items) => items
+                        .iter()
+                        .map(PlayerMenuSubtitleSearchResult::from)
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                (SubtitleSearchPhaseKind::from(phase), message, results)
+            } else {
+                (SubtitleSearchPhaseKind::Idle, None, Vec::new())
+            };
+        let subtitle_search_query = if is_tracks {
+            state.subtitle_search.query.clone()
+        } else {
+            String::new()
+        };
+        let subtitle_search_language = if is_tracks {
+            state.subtitle_search.language.clone()
+        } else {
+            String::new()
+        };
         Self {
             kind: PlayerMenuKind::from(menu),
             can_embed: state.can_embed,
@@ -224,6 +361,16 @@ impl PlayerMenuModel {
             secondary_subtitle_active,
             secondary_subtitle_off_selected,
             subtitle_note: state.subtitle_note.clone(),
+            subtitle_search_note: is_tracks
+                .then(|| state.subtitle_search_note.clone())
+                .flatten(),
+            subtitle_search_available,
+            subtitle_search_open,
+            subtitle_search_query,
+            subtitle_search_language,
+            subtitle_search_phase,
+            subtitle_search_message,
+            subtitle_search_results,
             loop_a,
             loop_b,
             loop_a_label: loop_a.map(format_clock),

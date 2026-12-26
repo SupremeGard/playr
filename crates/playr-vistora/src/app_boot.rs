@@ -87,6 +87,10 @@ impl VistoraView {
     }
 
     /// Build the shell and kick off the initial background loads.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "boot wires every shell input, controller, and subscription in one constructor"
+    )]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let native_player_requested =
             boot_native_player_requested(var("PLAYR_VISTORA_NATIVE_PLAYER").ok().as_deref());
@@ -99,6 +103,8 @@ impl VistoraView {
             Self::new_filter_preset_input(window, cx);
         let (pin_gate_input, pin_gate_subscription) = Self::new_pin_gate_input(window, cx);
         let (downloads_input, downloads_subscription) = Self::new_downloads_input(window, cx);
+        let (subtitle_search_title, subtitle_search_language, subtitle_search_subscriptions) =
+            Self::new_player_subtitle_search_inputs(window, cx);
 
         let visibility = visibility_service::VisibilityPolicy::from_env();
         let boot_plan = ProfilesState::boot_plan(visibility);
@@ -145,7 +151,10 @@ impl VistoraView {
                 downloads_subscription,
                 quit_subscription,
                 focus_lost_subscription,
-            ],
+            ]
+            .into_iter()
+            .chain(subtitle_search_subscriptions)
+            .collect(),
             search_debounce_task: None,
             history_ctl: HistoryState::new(Self::boot_history_state(boot_blocked)),
             downloads_ctl: Self::new_downloads_ctl(downloads_input),
@@ -156,7 +165,12 @@ impl VistoraView {
             trending_ctl: Self::new_trending_ctl(boot_blocked),
             explore_ctl: Self::new_explore_ctl(explore_query, filter_preset_name, &settings, cx),
             settings_ctl: Self::new_settings_ctl(settings_inputs, settings),
-            player_ctl: Self::new_player_ctl(native_player_requested, presentation),
+            player_ctl: Self::new_player_ctl(
+                native_player_requested,
+                presentation,
+                subtitle_search_title,
+                subtitle_search_language,
+            ),
             watchlist_ctl: Self::new_watchlist_ctl(initial_watchlist),
             collections_ctl: CollectionsState::new(
                 initial_collections,

@@ -19,6 +19,7 @@ fn populated() -> UserSettings {
         library_dirs: vec!["/films".to_string(), "/shows".to_string()],
         ytdlp_bin: Some("/opt/yt-dlp".to_string()),
         tmdb_api_key: None,
+        opensubtitles_api_key: Some("subtitle-key".to_string()),
         vpn_iface: None,
         playback_mode: PlaybackMode::IntegratedOnly,
         embedded_player: true,
@@ -76,6 +77,7 @@ fn serializes_unset_options_as_null() {
     assert!(value["subtitle_lang"].is_null());
     assert_eq!(value["library_dirs"], json!([]));
     assert!(value["ytdlp_bin"].is_null());
+    assert!(value["opensubtitles_api_key"].is_null());
 }
 
 #[test]

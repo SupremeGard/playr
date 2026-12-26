@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::subtitle_search::SubtitleSearchUi;
 use super::{
     MediaInfo, PlayerPreferences, PlayerSessionOverrides, PlayerTrack, SeekDragEvent,
     SeekDragState, TrackId, ab_marker_after_set,
@@ -54,6 +55,15 @@ pub(crate) enum PlayerCommand {
     /// Drop session subtitle style overrides and reapply defaults.
     ResetSubtitleStyle,
     PickSubtitleFile,
+    OpenSubtitleSearch,
+    CloseSubtitleSearch,
+    RunSubtitleSearch,
+    /// Cancel an in-flight subtitle search or download.
+    CancelSubtitleSearch,
+    /// Download and load the result at this index in the current result list.
+    SubtitleSearchResult(usize),
+    /// Open Settings to configure the `OpenSubtitles` API key.
+    OpenSubtitleSettings,
     /// Cycle playback speed (1.0 → 1.25 → 1.5 → 2.0 → 0.5 → 1.0).
     CycleSpeed,
     /// Cycle to the next audio track (only when more than one exists).
@@ -218,6 +228,11 @@ pub struct PlayerUiState {
     /// Non-fatal subtitle load/conversion failure note, shown in the
     /// control bar while playback continues without subtitles.
     pub subtitle_note: Option<String>,
+    /// Non-fatal confirmation note from the last online subtitle load.
+    pub subtitle_search_note: Option<String>,
+    /// Whether this session's backend can run online subtitle search.
+    pub subtitle_search_available: bool,
+    pub(crate) subtitle_search: SubtitleSearchUi,
     /// Playback speed, seeded by the shell from settings at
     /// session start and reconciled from the page's reported rate.
     pub speed: f32,
@@ -293,6 +308,9 @@ impl PlayerUiState {
             subtitle_offset_secs: 0.0,
             subtitle_size_percent: 100,
             subtitle_note: None,
+            subtitle_search_note: None,
+            subtitle_search_available: false,
+            subtitle_search: SubtitleSearchUi::default(),
             speed: 1.0,
             audio_track_count: -1,
             audio_active: None,

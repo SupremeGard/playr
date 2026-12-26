@@ -47,6 +47,7 @@ impl VistoraView {
                 library_input: &self.settings_ctl.settings_library,
                 ytdlp_input: &self.settings_ctl.settings_ytdlp,
                 tmdb_input: &self.settings_ctl.settings_tmdb,
+                opensubtitles_input: &self.settings_ctl.settings_opensubtitles,
                 vpn_input: &self.settings_ctl.settings_vpn,
                 diagnostics: self.details_ctl.diagnostics.as_ref(),
                 profiles: &profiles,
@@ -111,6 +112,15 @@ impl VistoraView {
                 chrome_bounds: std::rc::Rc::clone(&self.player_chrome_bounds),
                 overlay,
                 menu: capabilities.menu,
+                subtitle_search_inputs: self
+                    .player_ctl
+                    .subtitle_search_title_input
+                    .clone()
+                    .zip(self.player_ctl.subtitle_search_language_input.clone())
+                    .map(|(title, language)| pages::player::SubtitleSearchInputs {
+                        title,
+                        language,
+                    }),
             },
             cx,
         )

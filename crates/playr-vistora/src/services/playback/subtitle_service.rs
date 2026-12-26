@@ -137,6 +137,11 @@ fn is_region_segment(segment: &str) -> bool {
     segment.len() == 2 && segment.bytes().all(|byte| byte.is_ascii_alphabetic())
 }
 
+#[must_use]
+pub(crate) fn language_search_code(raw: &str) -> Option<String> {
+    parse_language_key(raw).map(|language| language.base)
+}
+
 fn parse_language_key(raw: &str) -> Option<SidecarLanguage> {
     let normalized = raw.trim().replace('_', "-").to_ascii_lowercase();
     if normalized.is_empty() {

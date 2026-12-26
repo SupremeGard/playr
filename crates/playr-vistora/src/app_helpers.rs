@@ -309,6 +309,7 @@ pub(crate) struct SettingsInputs {
     pub(crate) library: Entity<InputState>,
     pub(crate) ytdlp: Entity<InputState>,
     pub(crate) tmdb_key: Entity<InputState>,
+    pub(crate) opensubtitles_key: Entity<InputState>,
     pub(crate) vpn: Entity<InputState>,
     pub(crate) artwork_cap: Entity<InputState>,
     pub(crate) backup_path: Entity<InputState>,

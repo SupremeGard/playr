@@ -61,6 +61,12 @@ pub(crate) fn player_shell_state_fixture() -> PlayerShellState {
         player_subtitle_lang: None,
         player_subtitle_explicit: false,
         serve_generation: 0,
+        subtitle_search_title_input: None,
+        subtitle_search_language_input: None,
+        subtitle_search_cancel: None,
+        subtitle_search_task: None,
+        subtitle_search_generation: 0,
+        subtitle_search_base_url_override: None,
         ui: PlayerUiState::default(),
     }
 }
@@ -68,3 +74,47 @@ pub(crate) fn player_shell_state_fixture() -> PlayerShellState {
 mod embedded;
 mod lifecycle;
 mod session;
+
+#[test]
+fn subtitle_search_cancel_token_is_flipped_and_stale_generation_rejected() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut state = player_shell_state_fixture();
+    let generation = state.subtitle_search_generation;
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.subtitle_search_cancel = Some(Arc::clone(&cancel));
+    state.cancel_subtitle_search();
+    assert!(cancel.load(Ordering::Relaxed), "cancel flag is signalled");
+    assert!(state.subtitle_search_cancel.is_none());
+    assert!(!state.subtitle_search_is_current(generation));
+    assert!(state.subtitle_search_is_current(state.subtitle_search_generation));
+}
+
+#[test]
+fn reset_subtitle_search_clears_open_ui_and_note() {
+    use super::super::state::player_ui_state::PlayerUiState;
+
+    let mut state = player_shell_state_fixture();
+    state.ui = PlayerUiState {
+        subtitle_search_available: true,
+        subtitle_search_note: Some("Loaded".to_string()),
+        ..PlayerUiState::default()
+    };
+    state
+        .ui
+        .toggle_menu(crate::state::player_ui_state::PlayerMenu::Tracks);
+    state.ui.open_subtitle_search(Some("en"), true);
+    state
+        .ui
+        .begin_subtitle_search("Film".to_string(), "en".to_string());
+    assert!(state.ui.subtitle_search.open);
+    state.reset_subtitle_search();
+    assert!(!state.ui.subtitle_search.open);
+    assert_eq!(state.ui.subtitle_search.query, "");
+    assert_eq!(state.ui.subtitle_search_note, None);
+    assert_eq!(
+        state.ui.subtitle_search.phase,
+        crate::state::player_ui_state::SubtitleSearchPhase::Idle
+    );
+}

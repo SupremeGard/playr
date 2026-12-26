@@ -115,6 +115,7 @@ mod tests {
             library_dirs: vec!["/films".to_string(), "/shows".to_string()],
             ytdlp_bin: Some("/opt/yt-dlp".to_string()),
             tmdb_api_key: None,
+            opensubtitles_api_key: None,
             vpn_iface: None,
             playback_mode: PlaybackMode::IntegratedOnly,
             embedded_player: true,

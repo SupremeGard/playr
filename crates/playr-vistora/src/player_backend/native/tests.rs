@@ -604,6 +604,7 @@ fn native_backend_defaults_and_source_mismatch_are_safe() {
     assert!(capabilities.supports(PlayerCapability::SecondarySubtitleTrack));
     assert!(capabilities.supports(PlayerCapability::SubtitleStyle));
     assert!(capabilities.supports(PlayerCapability::DirectSubtitleSources));
+    assert!(capabilities.supports(PlayerCapability::SubtitleSearch));
     assert!(backend.take_ipc_commands().is_none());
     assert!(backend.request_state_poll().is_none());
     assert!(matches!(

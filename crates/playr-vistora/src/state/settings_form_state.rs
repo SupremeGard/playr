@@ -21,6 +21,7 @@ pub(crate) struct SettingsFormState {
     pub(crate) settings_library: Entity<InputState>,
     pub(crate) settings_ytdlp: Entity<InputState>,
     pub(crate) settings_tmdb: Entity<InputState>,
+    pub(crate) settings_opensubtitles: Entity<InputState>,
     pub(crate) settings_vpn: Entity<InputState>,
     pub(crate) settings_artwork_cap: Entity<InputState>,
     pub(crate) settings_backup_path: Entity<InputState>,
@@ -35,6 +36,7 @@ pub(crate) struct SettingsFormFields<'a> {
     pub(crate) library_raw: &'a str,
     pub(crate) ytdlp: &'a str,
     pub(crate) tmdb: &'a str,
+    pub(crate) opensubtitles: &'a str,
     pub(crate) vpn: &'a str,
     pub(crate) artwork_cap_raw: &'a str,
 }
@@ -52,6 +54,7 @@ impl SettingsFormState {
         let library_raw = fields.library_raw;
         let ytdlp = fields.ytdlp;
         let tmdb = fields.tmdb;
+        let opensubtitles = fields.opensubtitles;
         let vpn = fields.vpn;
         let artwork_cap_raw = fields.artwork_cap_raw;
         let cap_parsed = artwork_cap_raw.parse::<u32>();
@@ -78,6 +81,11 @@ impl SettingsFormState {
                 None
             } else {
                 Some(tmdb.to_string())
+            },
+            opensubtitles_api_key: if opensubtitles.is_empty() {
+                None
+            } else {
+                Some(opensubtitles.to_string())
             },
             vpn_iface: if vpn.is_empty() {
                 None
@@ -132,6 +140,13 @@ impl SettingsFormState {
             (
                 self.settings_tmdb.clone(),
                 self.settings.tmdb_api_key.clone().unwrap_or_default(),
+            ),
+            (
+                self.settings_opensubtitles.clone(),
+                self.settings
+                    .opensubtitles_api_key
+                    .clone()
+                    .unwrap_or_default(),
             ),
             (
                 self.settings_vpn.clone(),

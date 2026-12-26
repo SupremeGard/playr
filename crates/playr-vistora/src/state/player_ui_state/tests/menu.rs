@@ -621,6 +621,168 @@ fn parse_menu_action_maps_every_page_action_and_rejects_malformed_chapters() {
 }
 
 #[test]
+fn subtitle_search_row_and_panel_are_capability_gated_and_prefilled() {
+    let mut state = PlayerUiState::new("Sintel");
+    state.subtitle_search_available = false;
+    state.toggle_menu(PlayerMenu::Tracks);
+    let model = state.active_menu_model().expect("tracks model");
+    assert!(!model.subtitle_search_available);
+    assert!(!model.subtitle_search_open);
+
+    let mut state = PlayerUiState::new("Sintel");
+    state.subtitle_search_available = true;
+    state.toggle_menu(PlayerMenu::Tracks);
+    let model = state.active_menu_model().expect("tracks model");
+    assert!(model.subtitle_search_available);
+    assert!(!model.subtitle_search_open);
+    assert_eq!(model.subtitle_search_phase, SubtitleSearchPhaseKind::Idle);
+
+    state.open_subtitle_search(Some("pt-BR"), true);
+    let model = state.active_menu_model().expect("tracks model");
+    assert!(model.subtitle_search_open);
+    assert_eq!(model.subtitle_search_query, "Sintel");
+    assert_eq!(model.subtitle_search_language, "pt-BR");
+    assert_eq!(model.subtitle_search_phase, SubtitleSearchPhaseKind::Idle);
+    assert_eq!(model.subtitle_search_message, None);
+    let value: serde_json::Value =
+        serde_json::from_str(&state.active_menu_payload().expect("tracks payload"))
+            .expect("tracks json");
+    assert_eq!(value["subtitle_search_available"], true);
+    assert_eq!(value["subtitle_search_open"], true);
+    assert_eq!(value["subtitle_search_query"], "Sintel");
+    assert_eq!(value["subtitle_search_language"], "pt-BR");
+    assert_eq!(value["subtitle_search_phase"], "idle");
+
+    state.open_subtitle_search(Some("none"), true);
+    assert_eq!(
+        state
+            .active_menu_model()
+            .expect("tracks model")
+            .subtitle_search_language,
+        "en",
+        "the subtitle-disabled marker defaults to English"
+    );
+    state.open_subtitle_search(None, false);
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(
+        model.subtitle_search_language, "en",
+        "missing preference defaults to English"
+    );
+    assert_eq!(
+        model.subtitle_search_phase,
+        SubtitleSearchPhaseKind::KeyMissing
+    );
+    assert_eq!(
+        model.subtitle_search_message.as_deref(),
+        Some(SUBTITLE_SEARCH_KEY_MISSING_MESSAGE)
+    );
+
+    state.close_subtitle_search();
+    let model = state.active_menu_model().expect("tracks model");
+    assert!(!model.subtitle_search_open);
+    assert_eq!(model.subtitle_search_phase, SubtitleSearchPhaseKind::Idle);
+}
+
+#[test]
+fn subtitle_search_model_exposes_every_phase_and_exact_match_results() {
+    let mut state = PlayerUiState::new("Sintel");
+    state.subtitle_search_available = true;
+    state.toggle_menu(PlayerMenu::Tracks);
+    state.open_subtitle_search(Some("en"), true);
+    state.begin_subtitle_search("Sintel".to_string(), "en".to_string());
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(
+        model.subtitle_search_phase,
+        SubtitleSearchPhaseKind::Searching
+    );
+    assert_eq!(
+        model.subtitle_search_message.as_deref(),
+        Some("Searching OpenSubtitles…")
+    );
+
+    let result = |file_id: u64, file_name: &str, exact_match: bool| {
+        crate::services::playback::subtitle_search_service::SubtitleSearchResult {
+            file_id,
+            file_name: file_name.to_string(),
+            language: "en".to_string(),
+            format: "SRT".to_string(),
+            download_count: 12,
+            hearing_impaired: true,
+            from_trusted: true,
+            exact_match,
+        }
+    };
+    state.apply_subtitle_search_results(vec![
+        result(101, "Sintel.2008.en.srt", true),
+        result(202, "Sintel.2008.en.2.srt", false),
+    ]);
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(
+        model.subtitle_search_phase,
+        SubtitleSearchPhaseKind::Results
+    );
+    assert_eq!(model.subtitle_search_results.len(), 2);
+    assert!(model.subtitle_search_results[0].exact_match);
+    assert!(!model.subtitle_search_results[1].exact_match);
+    assert_eq!(
+        subtitle_search_result_detail(&model.subtitle_search_results[0]),
+        "EN · SRT · 12 downloads · HI"
+    );
+    assert!(
+        subtitle_search_result_aria_label(&model.subtitle_search_results[0])
+            .contains("Exact match")
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&state.active_menu_payload().expect("tracks payload"))
+            .expect("tracks json");
+    assert_eq!(value["subtitle_search_phase"], "results");
+    assert_eq!(value["subtitle_search_results"][0]["file_id"], 101);
+    assert_eq!(value["subtitle_search_results"][0]["exact_match"], true);
+    assert_eq!(value["subtitle_search_results"][1]["exact_match"], false);
+
+    state.apply_subtitle_search_results(Vec::new());
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(model.subtitle_search_phase, SubtitleSearchPhaseKind::Empty);
+    assert_eq!(
+        model.subtitle_search_message.as_deref(),
+        Some(SUBTITLE_SEARCH_EMPTY_MESSAGE)
+    );
+
+    state.begin_subtitle_download("Sintel.2008.en.srt".to_string());
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(
+        model.subtitle_search_phase,
+        SubtitleSearchPhaseKind::Downloading
+    );
+    assert_eq!(
+        model.subtitle_search_message.as_deref(),
+        Some("Downloading “Sintel.2008.en.srt”…")
+    );
+
+    state.fail_subtitle_search("OpenSubtitles request timed out.".to_string());
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(model.subtitle_search_phase, SubtitleSearchPhaseKind::Failed);
+    assert_eq!(
+        model.subtitle_search_message.as_deref(),
+        Some("OpenSubtitles request timed out.")
+    );
+
+    state.finish_subtitle_download("Loaded “Sintel.2008.en.srt” from OpenSubtitles".to_string());
+    let model = state.active_menu_model().expect("tracks model");
+    assert!(!model.subtitle_search_open);
+    assert_eq!(
+        model.subtitle_search_note.as_deref(),
+        Some("Loaded “Sintel.2008.en.srt” from OpenSubtitles")
+    );
+
+    state.toggle_menu(PlayerMenu::Options);
+    let model = state.active_menu_model().expect("options model");
+    assert_eq!(model.subtitle_search_phase, SubtitleSearchPhaseKind::Idle);
+    assert_eq!(model.subtitle_search_results.len(), 0);
+    assert_eq!(model.subtitle_search_note, None);
+}
+
+#[test]
 fn loop_status_formats_all_marker_combinations() {
     assert_eq!(format_loop_status(None, None), None);
     assert_eq!(

@@ -7,6 +7,7 @@ use super::*;
 use crate::error::Error;
 
 const SECRET: &str = "super-secret-tmdb-key-value";
+const OPENSUBTITLES_SECRET: &str = "super-secret-opensubtitles-key-value";
 const PROFILE_SECRET: &str = "profile-extra-secret-value";
 const FAKE_PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$FAKESALTFAKE$FAKEHASHFAKE";
 
@@ -38,6 +39,7 @@ fn seed_state(dir: &Path) -> Value {
     let settings = json!({
         "theme": "dark",
         "tmdb_api_key": SECRET,
+        "opensubtitles_api_key": OPENSUBTITLES_SECRET,
     });
     write(dir, SETTINGS_FILE, &settings.to_string());
     write(dir, SEARCH_RECENTS_FILE, r#"["sintel","dark"]"#);
@@ -107,6 +109,11 @@ fn export_sanitizes_settings_and_import_roundtrips() {
     let exported = fs::read_to_string(&backup_path).expect("read backup");
     assert!(!exported.contains(SECRET), "secret leaked: {exported}");
     assert!(!exported.contains("tmdb_api_key"), "{exported}");
+    assert!(
+        !exported.contains(OPENSUBTITLES_SECRET),
+        "OpenSubtitles secret leaked: {exported}"
+    );
+    assert!(!exported.contains("opensubtitles_api_key"), "{exported}");
     assert!(!exported.contains(FAKE_PHC), "PIN hash leaked: {exported}");
     assert!(!exported.contains("pin_phc"), "{exported}");
     let envelope: Value = serde_json::from_str(&exported).expect("envelope parses");
@@ -158,6 +165,10 @@ fn export_sanitizes_settings_and_import_roundtrips() {
         .as_object_mut()
         .expect("settings object")
         .remove("tmdb_api_key");
+    expected_settings
+        .as_object_mut()
+        .expect("settings object")
+        .remove("opensubtitles_api_key");
     assert_eq!(read_json(dst.path(), SETTINGS_FILE), expected_settings);
     assert_eq!(
         read_json(dst.path(), PROFILE_FILE),
@@ -203,13 +214,20 @@ fn exported_bytes_contain_no_tmdb_key_value() {
     write(
         src.path(),
         SETTINGS_FILE,
-        &json!({ "tmdb_api_key": SECRET, "volume": 5 }).to_string(),
+        &json!({
+            "tmdb_api_key": SECRET,
+            "opensubtitles_api_key": OPENSUBTITLES_SECRET,
+            "volume": 5,
+        })
+        .to_string(),
     );
     let dest = src.path().join("backup.json");
     export_backup(src.path(), &dest).expect("export");
     let exported = fs::read_to_string(&dest).expect("read backup");
     assert!(!exported.contains(SECRET));
     assert!(!exported.contains("tmdb_api_key"));
+    assert!(!exported.contains(OPENSUBTITLES_SECRET));
+    assert!(!exported.contains("opensubtitles_api_key"));
     let envelope: Value = serde_json::from_str(&exported).expect("parses");
     assert_eq!(envelope["settings"], json!({ "volume": 5 }));
     for section in [
@@ -662,6 +680,7 @@ fn export_strips_pin_material_from_settings_and_profile_json() {
         &json!({
             "theme": "dark",
             "tmdb_api_key": SECRET,
+            "opensubtitles_api_key": OPENSUBTITLES_SECRET,
             "pin_phc": FAKE_PHC,
         })
         .to_string(),
@@ -688,6 +707,14 @@ fn export_strips_pin_material_from_settings_and_profile_json() {
         "pin_phc key leaked: {exported}"
     );
     assert!(!exported.contains(SECRET), "secret leaked: {exported}");
+    assert!(
+        !exported.contains(OPENSUBTITLES_SECRET),
+        "OpenSubtitles secret leaked: {exported}"
+    );
+    assert!(
+        !exported.contains("opensubtitles_api_key"),
+        "OpenSubtitles key name leaked: {exported}"
+    );
     assert!(
         !exported.contains(PROFILE_SECRET),
         "profile secret leaked: {exported}"

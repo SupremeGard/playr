@@ -76,7 +76,7 @@ pub enum ImportMode {
 const BACKUP_APP: &str = "playr";
 const BACKUP_VERSION: u64 = 2;
 const MIN_BACKUP_VERSION: u64 = 1;
-const SECRET_SETTINGS_KEY: &str = "tmdb_api_key";
+const SECRET_SETTINGS_KEYS: [&str; 2] = ["tmdb_api_key", "opensubtitles_api_key"];
 const SECRET_PIN_KEY: &str = "pin_phc";
 const PROFILE_SAFE_KEYS: [&str; 3] = ["display_name", "avatar", "created_at"];
 
@@ -112,7 +112,9 @@ fn valid_recents(value: &Value) -> bool {
 
 fn sanitize_settings(mut value: Value) -> Value {
     if let Value::Object(object) = &mut value {
-        object.remove(SECRET_SETTINGS_KEY);
+        for key in SECRET_SETTINGS_KEYS {
+            object.remove(key);
+        }
         object.remove(SECRET_PIN_KEY);
     }
     value

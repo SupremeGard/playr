@@ -48,6 +48,13 @@ const SUBTITLE_EXTENSIONS: &[&str] = &[
     "srt", "vtt", "ass", "ssa", "sub", "sup", "pgs", "idx", "utf", "utf-8", "utf8", "lrc", "mks",
     "sbv", "scc", "smi", "srv3", "ytt",
 ];
+
+#[must_use]
+pub(crate) fn subtitle_extension_supported(extension: &str) -> bool {
+    SUBTITLE_EXTENSIONS
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
+}
 const WEBVTT_CONVERTIBLE_EXTENSIONS: &[&str] = &["srt", "vtt", "ass", "ssa", "sub"];
 const SIDECAR_DIR_NAMES: &[&str] = &["subs", "subtitles", "sub"];
 const MAX_SIDECAR_SCAN_ENTRIES: usize = 2048;

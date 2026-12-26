@@ -259,6 +259,11 @@ impl VistoraView {
             fallback_reason: offer_external.then_some(note),
             external_allowed: offer_external,
             buffering: false,
+            subtitle_search_available: self
+                .player_ctl
+                .backend
+                .capabilities()
+                .supports(super::super::player_backend::PlayerCapability::SubtitleSearch),
             ..seeded.ui
         };
         self.page = Page::Player;

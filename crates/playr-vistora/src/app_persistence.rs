@@ -362,6 +362,7 @@ impl VistoraView {
         let library_raw = read(&self.settings_ctl.settings_library.clone(), cx);
         let ytdlp = read(&self.settings_ctl.settings_ytdlp.clone(), cx);
         let tmdb = read(&self.settings_ctl.settings_tmdb.clone(), cx);
+        let opensubtitles = read(&self.settings_ctl.settings_opensubtitles.clone(), cx);
         let vpn = read(&self.settings_ctl.settings_vpn.clone(), cx);
         let artwork_cap_raw = read(&self.settings_ctl.settings_artwork_cap.clone(), cx);
         let (settings, cap_invalid) = self.settings_ctl.collect_form(&SettingsFormFields {
@@ -370,6 +371,7 @@ impl VistoraView {
             library_raw: &library_raw,
             ytdlp: &ytdlp,
             tmdb: &tmdb,
+            opensubtitles: &opensubtitles,
             vpn: &vpn,
             artwork_cap_raw: &artwork_cap_raw,
         });

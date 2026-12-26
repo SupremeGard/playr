@@ -11,5 +11,6 @@ pub(crate) mod range_proxy;
 pub(crate) mod ratings_service;
 pub(crate) mod remux_service;
 pub(crate) mod stream_format_service;
+pub(crate) mod subtitle_search_service;
 pub(crate) mod subtitle_service;
 mod title_match;

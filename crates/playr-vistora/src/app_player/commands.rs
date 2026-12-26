@@ -63,10 +63,20 @@ enum EpisodeNavCommand {
     PrevEpisode,
 }
 
+enum SubtitleSearchCommand {
+    Open,
+    Close,
+    Run,
+    Cancel,
+    Result(usize),
+    OpenSettings,
+}
+
 enum PlayerCommandGroup {
     Transport(TransportCommand),
     SubtitleTransport(SubtitleTransportCommand),
     SubtitleStyle(SubtitleStyleCommand),
+    SubtitleSearch(SubtitleSearchCommand),
     SpeedHoldPress,
     SpeedHoldCancel,
     Prefs(PrefsCommand),
@@ -129,6 +139,20 @@ impl PlayerCommandGroup {
                 Self::SubtitleStyle(SubtitleStyleCommand::AssOverride)
             }
             PlayerCommand::ResetSubtitleStyle => Self::SubtitleStyle(SubtitleStyleCommand::Reset),
+            PlayerCommand::OpenSubtitleSearch => Self::SubtitleSearch(SubtitleSearchCommand::Open),
+            PlayerCommand::CloseSubtitleSearch => {
+                Self::SubtitleSearch(SubtitleSearchCommand::Close)
+            }
+            PlayerCommand::RunSubtitleSearch => Self::SubtitleSearch(SubtitleSearchCommand::Run),
+            PlayerCommand::CancelSubtitleSearch => {
+                Self::SubtitleSearch(SubtitleSearchCommand::Cancel)
+            }
+            PlayerCommand::SubtitleSearchResult(index) => {
+                Self::SubtitleSearch(SubtitleSearchCommand::Result(index))
+            }
+            PlayerCommand::OpenSubtitleSettings => {
+                Self::SubtitleSearch(SubtitleSearchCommand::OpenSettings)
+            }
             PlayerCommand::CycleSpeed => Self::Prefs(PrefsCommand::CycleSpeed),
             PlayerCommand::CycleAudioTrack => Self::Prefs(PrefsCommand::CycleAudioTrack),
             PlayerCommand::ToggleChapterList => Self::Prefs(PrefsCommand::ToggleChapterList),
@@ -156,6 +180,10 @@ impl PlayerCommandGroup {
 }
 
 impl VistoraView {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "player command dispatch groups transport, subtitle, menu, and search commands together"
+    )]
     pub(crate) fn handle_player_command(
         &mut self,
         command: PlayerCommand,
@@ -206,6 +234,26 @@ impl VistoraView {
             PlayerCommandGroup::SubtitleStyle(command) => {
                 self.player_command_subtitle_style(command, cx);
             }
+            PlayerCommandGroup::SubtitleSearch(command) => match command {
+                SubtitleSearchCommand::Open => {
+                    self.open_player_subtitle_search(window, cx);
+                }
+                SubtitleSearchCommand::Close => {
+                    self.close_player_subtitle_search(window, cx);
+                }
+                SubtitleSearchCommand::Run => {
+                    self.start_player_subtitle_search(window, cx);
+                }
+                SubtitleSearchCommand::Cancel => {
+                    self.cancel_player_subtitle_search(window, cx);
+                }
+                SubtitleSearchCommand::Result(index) => {
+                    self.download_player_subtitle_result(index, window, cx);
+                }
+                SubtitleSearchCommand::OpenSettings => {
+                    self.open_player_subtitle_settings(window, cx);
+                }
+            },
             PlayerCommandGroup::SpeedHoldPress => {
                 self.press_player_speed_hold(HoldInput::Pointer, cx);
             }
@@ -241,6 +289,10 @@ impl VistoraView {
                 }
             }
             PlayerCommandGroup::Escape => {
+                if self.player_ctl.ui.subtitle_search.open {
+                    self.close_player_subtitle_search(window, cx);
+                    return;
+                }
                 if self.close_player_menus(cx) {
                     return;
                 }
@@ -264,8 +316,14 @@ impl VistoraView {
     }
 
     fn close_player_menus(&mut self, cx: &mut Context<Self>) -> bool {
+        let had_subtitle_search = self.player_ctl.ui.subtitle_search.open;
+        self.reset_player_subtitle_search();
         if !self.player_ctl.ui.close_menus() {
-            return false;
+            if had_subtitle_search {
+                self.sync_player_menu(cx);
+                cx.notify();
+            }
+            return had_subtitle_search;
         }
         self.sync_player_menu(cx);
         cx.notify();
@@ -311,7 +369,7 @@ impl VistoraView {
             };
             let Some(path) = path else { return };
             let _ = this.update(cx, |view, cx| {
-                view.load_subtitle_path(&path, cx);
+                let _ = view.load_subtitle_path(&path, cx);
             });
         })
         .detach();
@@ -501,12 +559,15 @@ impl VistoraView {
                 }
             }
             PrefsCommand::ToggleChapterList => {
+                self.reset_player_subtitle_search();
                 self.player_ctl.ui.toggle_menu(PlayerMenu::Chapters);
             }
             PrefsCommand::ToggleOptions => {
+                self.reset_player_subtitle_search();
                 self.player_ctl.ui.toggle_menu(PlayerMenu::Options);
             }
             PrefsCommand::ToggleTracks => {
+                self.reset_player_subtitle_search();
                 self.player_ctl.ui.toggle_menu(PlayerMenu::Tracks);
             }
             PrefsCommand::SetLoopA | PrefsCommand::SetLoopB => {

@@ -179,6 +179,11 @@ impl VistoraView {
         self.player_ctl.player_rate = seeded.speed;
         self.player_ctl.ui = PlayerUiState {
             buffering: true,
+            subtitle_search_available: self
+                .player_ctl
+                .backend
+                .capabilities()
+                .supports(super::player_backend::PlayerCapability::SubtitleSearch),
             ..seeded.ui
         };
         self.page = Page::Player;

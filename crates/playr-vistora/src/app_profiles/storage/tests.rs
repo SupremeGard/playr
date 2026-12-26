@@ -564,6 +564,7 @@ fn import_invalidates_a_cached_tmdb_key_stripped_from_the_backup(cx: &mut TestAp
     let ctx = ProfileContext::with_state_root(Some("keycache".to_string()), Some(root.clone()));
     let mut settings = settings_service::load(&ctx);
     settings.tmdb_api_key = Some("old-cached-key".to_string());
+    settings.opensubtitles_api_key = Some("old-opensubtitles-key".to_string());
     settings_service::save(&ctx, &settings).expect("seed old TMDB key");
     assert!(
         metadata_service::has_api_key(&ctx),
@@ -573,7 +574,11 @@ fn import_invalidates_a_cached_tmdb_key_stripped_from_the_backup(cx: &mut TestAp
     let backup = root.join("keycache-backup.json");
     write_backup(
         &backup,
-        json!({"profile": "keycache", "player": "imported-player"}),
+        json!({
+            "profile": "keycache",
+            "player": "imported-player",
+            "opensubtitles_api_key": "smuggled-opensubtitles-key",
+        }),
     );
     cx.update_window(harness.handle.into(), |_, window, cx| {
         harness.view.update(cx, |view, cx| {
@@ -589,6 +594,10 @@ fn import_invalidates_a_cached_tmdb_key_stripped_from_the_backup(cx: &mut TestAp
     assert_eq!(loaded.profile, "keycache");
     assert_eq!(loaded.player, "imported-player");
     assert_eq!(loaded.tmdb_api_key, None, "backup strips the API key");
+    assert_eq!(
+        loaded.opensubtitles_api_key, None,
+        "backup strips the OpenSubtitles API key"
+    );
     assert!(
         !metadata_service::has_api_key(&ctx),
         "import must invalidate the old cached TMDB key"

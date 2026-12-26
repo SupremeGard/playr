@@ -168,7 +168,7 @@ impl VistoraView {
         path: &std::path::Path,
         cx: &mut Context<Self>,
     ) {
-        self.load_subtitle_path(path, cx);
+        let _ = self.load_subtitle_path(path, cx);
     }
 
     /// UI-test seam: last subtitle source pushed to the player backend.

@@ -3,9 +3,10 @@ use std::rc::Rc;
 
 use gpui_kit::base::v_flex;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::InputState;
 use gpui_kit::{
-    AnyElement, App, Bounds, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Styled as _, TestSupportExt as _, Window, canvas, div, px,
+    AnyElement, App, Bounds, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Styled as _, TestSupportExt as _, Window, canvas, div, px,
 };
 
 use crate::player_backend::MenuPresentation;
@@ -39,12 +40,19 @@ pub(crate) struct PlayerOverlayPresentation {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct SubtitleSearchInputs {
+    pub(crate) title: Entity<InputState>,
+    pub(crate) language: Entity<InputState>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct PlayerPresentation {
     pub(crate) backdrop: VideoBackdrop,
     pub(crate) control_density: PlayerControlDensity,
     pub(crate) chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) overlay: PlayerOverlayPresentation,
     pub(crate) menu: MenuPresentation,
+    pub(crate) subtitle_search_inputs: Option<SubtitleSearchInputs>,
 }
 
 pub(crate) fn render(
@@ -195,11 +203,12 @@ mod tests {
 
     use super::*;
     use crate::state::player_ui_state::{
-        AssOverride, ChapterUi, PlayerMenu, PlayerTrack, RgbaColor, SUBTITLE_OFFSET_STEP_SECS,
-        SubtitlePosition, SubtitleStyle, TrackId, TrackKind,
+        AssOverride, ChapterUi, FIND_SUBTITLES_LABEL, PlayerMenu, PlayerTrack, RgbaColor,
+        SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SEARCH_EMPTY_MESSAGE, SubtitlePosition,
+        SubtitleSearchPhase, SubtitleStyle, TrackId, TrackKind,
     };
     use gpui_kit::base::Root;
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
         AppContext as _, Context, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
         IntoElement, LayoutId, Render, Role, ScrollDelta, Size, Style, TestAppContext,
@@ -290,6 +299,7 @@ mod tests {
                         seek_preview_fallback: false,
                     },
                     menu: MenuPresentation::WebViewHtml,
+                    subtitle_search_inputs: None,
                 },
                 cx,
             ))
@@ -360,6 +370,8 @@ mod tests {
         menu: MenuPresentation,
         chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
         commands: Rc<RefCell<Vec<PlayerCommand>>>,
+        title_input: Entity<InputState>,
+        language_input: Entity<InputState>,
     }
 
     impl Render for MenuHarness {
@@ -381,6 +393,10 @@ mod tests {
                         seek_preview_fallback: false,
                     },
                     menu: self.menu,
+                    subtitle_search_inputs: Some(SubtitleSearchInputs {
+                        title: self.title_input.clone(),
+                        language: self.language_input.clone(),
+                    }),
                 },
                 cx,
             ))
@@ -409,12 +425,19 @@ mod tests {
         let mut view_slot = None;
         let chrome_for_view = Rc::clone(&chrome_bounds);
         let commands_for_view = Rc::clone(&commands);
+        let initial_query = state.subtitle_search.query.clone();
+        let initial_language = state.subtitle_search.language.clone();
         let handle = cx.open_window(size, |window, cx| {
+            let title_input = cx.new(|cx| InputState::new(window, cx).default_value(initial_query));
+            let language_input =
+                cx.new(|cx| InputState::new(window, cx).default_value(initial_language));
             let view = cx.new(|_| MenuHarness {
                 state,
                 menu,
                 chrome_bounds: chrome_for_view,
                 commands: commands_for_view,
+                title_input,
+                language_input,
             });
             view_slot = Some(view.clone());
             Root::new(view, window, cx)
@@ -433,7 +456,12 @@ mod tests {
         window.render_frame(cx);
     }
 
-    fn scroll_menu_to(window: &mut Window, cx: &mut App, id: &'static str) {
+    fn scroll_panel_to(
+        window: &mut Window,
+        cx: &mut App,
+        panel_id: &'static str,
+        id: &'static str,
+    ) {
         window.render_frame(cx);
         for _ in 0..24 {
             let target = window
@@ -443,8 +471,8 @@ mod tests {
                 return;
             }
             let panel = window
-                .try_find("player-tracks-panel")
-                .unwrap_or_else(|| panic!("{id} is not visible and tracks panel is missing"))
+                .try_find(panel_id)
+                .unwrap_or_else(|| panic!("{id} is not visible and {panel_id} is missing"))
                 .bounds();
             let target_bounds = target.bounds();
             let delta_y = if target_bounds.top() < panel.top() {
@@ -452,14 +480,54 @@ mod tests {
             } else {
                 px(-160.0)
             };
-            window.scroll(
-                "player-tracks-panel",
-                ScrollDelta::Pixels(point(px(0.0), delta_y)),
-                cx,
-            );
+            window.scroll(panel_id, ScrollDelta::Pixels(point(px(0.0), delta_y)), cx);
             window.render_frame(cx);
         }
-        panic!("{id} did not become visible after scrolling the tracks panel");
+        panic!("{id} did not become visible after scrolling {panel_id}");
+    }
+
+    fn scroll_menu_to(window: &mut Window, cx: &mut App, id: &'static str) {
+        scroll_panel_to(window, cx, "player-tracks-panel", id);
+    }
+
+    fn input_value_by_id(window: &Window, id: &str) -> Option<String> {
+        let frame_id = ElementId::from(id.to_owned());
+        let inner_id = ElementId::from("input-state");
+        window.elements().into_iter().find_map(|element| {
+            let path = element.path();
+            if path.last() == Some(&inner_id) && path.iter().rev().nth(2) == Some(&frame_id) {
+                element.value().map(str::to_owned)
+            } else {
+                None
+            }
+        })
+    }
+
+    fn subtitle_search_result(
+        file_id: u64,
+        exact_match: bool,
+    ) -> crate::services::playback::subtitle_search_service::SubtitleSearchResult {
+        crate::services::playback::subtitle_search_service::SubtitleSearchResult {
+            file_id,
+            file_name: format!("GPUI.Menu.2026.{file_id}.en.srt"),
+            language: "en".to_string(),
+            format: "SRT".to_string(),
+            download_count: 50 + file_id,
+            hearing_impaired: false,
+            from_trusted: false,
+            exact_match,
+        }
+    }
+
+    fn search_panel_state(phase: SubtitleSearchPhase) -> PlayerUiState {
+        let mut state = PlayerUiState {
+            subtitle_search_available: true,
+            ..PlayerUiState::new("GPUI Menu")
+        };
+        state.toggle_menu(PlayerMenu::Tracks);
+        state.open_subtitle_search(Some("en"), true);
+        state.subtitle_search.phase = phase;
+        state
     }
 
     fn click_menu_item(window: &mut Window, cx: &mut App, id: &'static str) {
@@ -1473,5 +1541,338 @@ mod tests {
             assert_menu_id_visible(window, "player-chapters-close");
         })
         .expect("narrow panel fit test");
+    }
+
+    #[test]
+    fn gpui_tracks_panel_find_subtitles_row_is_capability_gated() {
+        let mut cx = TestAppContext::single();
+        let unavailable = open_menu_window(
+            &mut cx,
+            tracks_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(unavailable.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-find-subtitles");
+        })
+        .expect("render unavailable find subtitles row");
+
+        let mut state = tracks_menu_state();
+        state.subtitle_search_available = true;
+        state.subtitle_search_note =
+            Some("Loaded “GPUI.Menu.en.srt” from OpenSubtitles".to_string());
+        let available = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(available.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            scroll_menu_to(window, cx, "player-find-subtitles");
+            assert_menu_label(window, "player-find-subtitles", FIND_SUBTITLES_LABEL);
+            scroll_menu_to(window, cx, "player-subtitle-search-note");
+            assert_menu_label(
+                window,
+                "player-subtitle-search-note",
+                "Loaded “GPUI.Menu.en.srt” from OpenSubtitles",
+            );
+            click_menu_item(window, cx, "player-find-subtitles");
+            assert_eq!(
+                recorded_menu_commands(&available),
+                vec![PlayerCommand::OpenSubtitleSearch]
+            );
+        })
+        .expect("render available find subtitles row");
+    }
+
+    #[test]
+    fn gpui_subtitle_search_key_missing_routes_to_settings() {
+        let mut cx = TestAppContext::single();
+        let mut state = PlayerUiState {
+            subtitle_search_available: true,
+            ..PlayerUiState::new("GPUI Menu")
+        };
+        state.toggle_menu(PlayerMenu::Tracks);
+        state.open_subtitle_search(Some("en"), false);
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-subtitle-search-panel");
+            assert_menu_id_absent(window, "player-tracks-panel");
+            assert_menu_id_absent(window, "player-subtitle-search-title");
+            assert_menu_label(
+                window,
+                "player-subtitle-search-panel",
+                "Find subtitles online",
+            );
+            assert_menu_label(
+                window,
+                "player-subtitle-search-close",
+                "Close find subtitles",
+            );
+            assert_menu_label(
+                window,
+                "player-subtitle-search-back",
+                "Back to audio & subtitles",
+            );
+            assert_menu_label(
+                window,
+                "player-subtitle-search-key-missing",
+                crate::state::player_ui_state::SUBTITLE_SEARCH_KEY_MISSING_MESSAGE,
+            );
+            assert_menu_label(window, "player-subtitle-search-settings", "Open Settings");
+            click_menu_item(window, cx, "player-subtitle-search-settings");
+            click_menu_item(window, cx, "player-subtitle-search-back");
+            click_menu_item(window, cx, "player-subtitle-search-close");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::OpenSubtitleSettings,
+                    PlayerCommand::CloseSubtitleSearch,
+                    PlayerCommand::CloseMenu,
+                ]
+            );
+        })
+        .expect("render key missing search panel");
+    }
+
+    #[test]
+    fn gpui_subtitle_search_form_prefills_focuses_and_submits_with_keyboard() {
+        let mut cx = TestAppContext::single();
+        let state = search_panel_state(SubtitleSearchPhase::Idle);
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-subtitle-search-panel");
+            assert_eq!(
+                input_value_by_id(window, "player-subtitle-search-title").as_deref(),
+                Some("GPUI Menu"),
+                "title input is prefilled with the media title"
+            );
+            assert_eq!(
+                input_value_by_id(window, "player-subtitle-search-language").as_deref(),
+                Some("en"),
+                "language input is prefilled from the preference"
+            );
+            assert_menu_label(
+                window,
+                "player-subtitle-search-hint",
+                crate::state::player_ui_state::SUBTITLE_SEARCH_IDLE_HINT,
+            );
+            window.click("player-subtitle-search-title", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("player-subtitle-search-title").focused(),
+                Some(true),
+                "clicking the title input focuses it"
+            );
+            let mut reached_submit = false;
+            for _ in 0..24 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-subtitle-search-submit").focused() == Some(true) {
+                    reached_submit = true;
+                    break;
+                }
+            }
+            assert!(
+                reached_submit,
+                "Tab navigation reaches the search submit row"
+            );
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::RunSubtitleSearch]
+            );
+        })
+        .expect("render idle search form");
+    }
+
+    #[test]
+    fn gpui_subtitle_search_busy_empty_and_failed_states_emit_actions() {
+        let mut cx = TestAppContext::single();
+        let searching = search_panel_state(SubtitleSearchPhase::Searching);
+        let harness = open_menu_window(
+            &mut cx,
+            searching,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_label(
+                window,
+                "player-subtitle-search-status",
+                "Searching OpenSubtitles…",
+            );
+            assert_menu_id_visible(window, "player-subtitle-search-title");
+            assert_menu_id_visible(window, "player-subtitle-search-language");
+            assert_menu_id_visible(window, "player-subtitle-search-cancel");
+            assert_menu_id_absent(window, "player-subtitle-search-submit");
+            click_menu_item(window, cx, "player-subtitle-search-cancel");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::CancelSubtitleSearch]
+            );
+        })
+        .expect("render searching search state");
+
+        let downloading = search_panel_state(SubtitleSearchPhase::Downloading {
+            file_name: "GPUI.Menu.en.srt".to_string(),
+        });
+        let harness = open_menu_window(
+            &mut cx,
+            downloading,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_label(
+                window,
+                "player-subtitle-search-status",
+                "Downloading “GPUI.Menu.en.srt”…",
+            );
+            click_menu_item(window, cx, "player-subtitle-search-cancel");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::CancelSubtitleSearch]
+            );
+        })
+        .expect("render downloading search state");
+
+        let empty = search_panel_state(SubtitleSearchPhase::Empty);
+        let harness = open_menu_window(
+            &mut cx,
+            empty,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_label(
+                window,
+                "player-subtitle-search-status",
+                SUBTITLE_SEARCH_EMPTY_MESSAGE,
+            );
+            click_menu_item(window, cx, "player-subtitle-search-retry");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::RunSubtitleSearch]
+            );
+        })
+        .expect("render empty search state");
+
+        let failed = search_panel_state(SubtitleSearchPhase::Failed {
+            message: "OpenSubtitles request timed out. Check your connection and try again."
+                .to_string(),
+        });
+        let harness = open_menu_window(
+            &mut cx,
+            failed,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_label(
+                window,
+                "player-subtitle-search-status",
+                "OpenSubtitles request timed out. Check your connection and try again.",
+            );
+            assert_menu_id_visible(window, "player-subtitle-search-retry");
+            assert_menu_id_visible(window, "player-subtitle-search-back");
+            click_menu_item(window, cx, "player-subtitle-search-retry");
+            click_menu_item(window, cx, "player-subtitle-search-back");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::RunSubtitleSearch,
+                    PlayerCommand::CloseSubtitleSearch,
+                ]
+            );
+        })
+        .expect("render failed search state");
+    }
+
+    #[test]
+    fn gpui_subtitle_search_results_show_exact_badge_scroll_and_activate() {
+        let mut cx = TestAppContext::single();
+        let results = (0..12)
+            .map(|index| subtitle_search_result(101 + index, index == 0))
+            .collect();
+        let state = search_panel_state(SubtitleSearchPhase::Results(results));
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-subtitle-search-result-101");
+            assert_menu_label(window, "player-subtitle-search-exact-101", "Exact match");
+            assert_menu_id_absent(window, "player-subtitle-search-exact-102");
+            assert_eq!(
+                window.find("player-subtitle-search-exact-101").selected(),
+                None,
+                "exact badge is a label, not a toggle"
+            );
+            let first_label = window
+                .find("player-subtitle-search-result-101")
+                .label()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                first_label.contains("Exact match")
+                    && first_label.contains("GPUI.Menu.2026.101.en.srt"),
+                "{first_label}"
+            );
+            let panel = window.find("player-subtitle-search-panel").bounds();
+            assert!(panel.size.height <= px(420.0), "panel={panel:?}");
+
+            let mut reached = false;
+            for _ in 0..32 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-subtitle-search-result-101").focused() == Some(true) {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "Tab navigation reaches the first result row");
+            window.press("enter", cx);
+            window.render_frame(cx);
+
+            scroll_panel_to(
+                window,
+                cx,
+                "player-subtitle-search-panel",
+                "player-subtitle-search-result-112",
+            );
+            assert_menu_id_visible(window, "player-subtitle-search-result-112");
+            click_menu_item(window, cx, "player-subtitle-search-result-112");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::SubtitleSearchResult(0),
+                    PlayerCommand::SubtitleSearchResult(11),
+                ]
+            );
+        })
+        .expect("render search results panel");
     }
 }

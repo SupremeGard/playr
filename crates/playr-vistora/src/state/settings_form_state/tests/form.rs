@@ -12,6 +12,7 @@ fn settings_collect_form_maps_field_strings(cx: &mut gpui_kit::TestAppContext) {
         library_raw: "a; ;b ;",
         ytdlp: "yt-dlp",
         tmdb: "",
+        opensubtitles: "subtitles-key",
         vpn: "wg0",
         artwork_cap_raw: "1024",
     });
@@ -36,6 +37,11 @@ fn settings_collect_form_maps_field_strings(cx: &mut gpui_kit::TestAppContext) {
     assert_eq!(
         settings.tmdb_api_key, None,
         "an empty TMDB key maps to None"
+    );
+    assert_eq!(
+        settings.opensubtitles_api_key.as_deref(),
+        Some("subtitles-key"),
+        "a present OpenSubtitles key maps to Some"
     );
     assert_eq!(
         settings.vpn_iface.as_deref(),
@@ -103,6 +109,7 @@ fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppCo
         library_raw: "",
         ytdlp: "",
         tmdb: "",
+        opensubtitles: "",
         vpn: "",
         artwork_cap_raw: "256",
     });
@@ -197,6 +204,7 @@ fn settings_collect_form_empty_optionals_invalid_cap_and_normalized(
         library_raw: "",
         ytdlp: "",
         tmdb: "",
+        opensubtitles: "",
         vpn: "",
         artwork_cap_raw: "abc",
     });
@@ -209,6 +217,10 @@ fn settings_collect_form_empty_optionals_invalid_cap_and_normalized(
     assert_eq!(settings.subtitle_lang, None, "empty subtitle maps to None");
     assert_eq!(settings.ytdlp_bin, None, "empty yt-dlp maps to None");
     assert_eq!(settings.tmdb_api_key, None, "empty TMDB key maps to None");
+    assert_eq!(
+        settings.opensubtitles_api_key, None,
+        "empty OpenSubtitles key maps to None"
+    );
     assert_eq!(settings.vpn_iface, None, "empty VPN iface maps to None");
     assert!(
         settings.library_dirs.is_empty(),
@@ -229,6 +241,7 @@ fn settings_collect_form_empty_optionals_invalid_cap_and_normalized(
         library_raw: "",
         ytdlp: "",
         tmdb: "",
+        opensubtitles: "",
         vpn: "",
         artwork_cap_raw: "1",
     });
@@ -246,14 +259,15 @@ fn settings_seed_pairs_values_and_entities_in_order(cx: &mut gpui_kit::TestAppCo
 
     let pairs = state.seed_pairs();
 
-    assert_eq!(pairs.len(), 7, "seven form fields are seeded");
+    assert_eq!(pairs.len(), 8, "eight form fields are seeded");
     assert_eq!(pairs[0].1, "mpv", "player seeds first");
     assert_eq!(pairs[1].1, "", "a missing subtitle language seeds empty");
     assert_eq!(pairs[2].1, "/a; /b", "library dirs join with '; '");
     assert_eq!(pairs[3].1, "yt-dlp", "the yt-dlp override seeds");
     assert_eq!(pairs[4].1, "", "a missing TMDB key seeds empty");
-    assert_eq!(pairs[5].1, "wg0", "the VPN iface seeds");
-    assert_eq!(pairs[6].1, "256", "the artwork cap seeds as its decimal");
+    assert_eq!(pairs[5].1, "", "a missing OpenSubtitles key seeds empty");
+    assert_eq!(pairs[6].1, "wg0", "the VPN iface seeds");
+    assert_eq!(pairs[7].1, "256", "the artwork cap seeds as its decimal");
     assert_eq!(pairs[0].0, state.settings_player, "pair 0 targets player");
     assert_eq!(
         pairs[1].0, state.settings_subtitle,
@@ -262,9 +276,13 @@ fn settings_seed_pairs_values_and_entities_in_order(cx: &mut gpui_kit::TestAppCo
     assert_eq!(pairs[2].0, state.settings_library, "pair 2 targets library");
     assert_eq!(pairs[3].0, state.settings_ytdlp, "pair 3 targets yt-dlp");
     assert_eq!(pairs[4].0, state.settings_tmdb, "pair 4 targets TMDB");
-    assert_eq!(pairs[5].0, state.settings_vpn, "pair 5 targets VPN");
     assert_eq!(
-        pairs[6].0, state.settings_artwork_cap,
-        "pair 6 targets the artwork cap"
+        pairs[5].0, state.settings_opensubtitles,
+        "pair 5 targets OpenSubtitles"
+    );
+    assert_eq!(pairs[6].0, state.settings_vpn, "pair 6 targets VPN");
+    assert_eq!(
+        pairs[7].0, state.settings_artwork_cap,
+        "pair 7 targets the artwork cap"
     );
 }

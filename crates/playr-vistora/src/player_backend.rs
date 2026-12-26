@@ -57,6 +57,7 @@ pub(crate) enum PlayerCapability {
     SecondarySubtitleTrack,
     SubtitleStyle,
     DirectSubtitleSources,
+    SubtitleSearch,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,7 +82,8 @@ impl CapabilitySet {
                 | PlayerCapability::SubtitleTrackSelection.bit()
                 | PlayerCapability::SecondarySubtitleTrack.bit()
                 | PlayerCapability::SubtitleStyle.bit()
-                | PlayerCapability::DirectSubtitleSources.bit(),
+                | PlayerCapability::DirectSubtitleSources.bit()
+                | PlayerCapability::SubtitleSearch.bit(),
         )
     }
 

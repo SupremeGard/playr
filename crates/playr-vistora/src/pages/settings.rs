@@ -31,6 +31,7 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) library_input: &'a Entity<InputState>,
     pub(crate) ytdlp_input: &'a Entity<InputState>,
     pub(crate) tmdb_input: &'a Entity<InputState>,
+    pub(crate) opensubtitles_input: &'a Entity<InputState>,
     pub(crate) vpn_input: &'a Entity<InputState>,
     pub(crate) diagnostics: Option<&'a Diagnostics>,
     pub(crate) profiles: &'a ProfilesSection<'a>,
@@ -56,6 +57,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
     let library_input = inputs.library_input;
     let ytdlp_input = inputs.ytdlp_input;
     let tmdb_input = inputs.tmdb_input;
+    let opensubtitles_input = inputs.opensubtitles_input;
     let vpn_input = inputs.vpn_input;
     let diagnostics = inputs.diagnostics;
     let profiles = inputs.profiles;
@@ -96,6 +98,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
             settings,
             player_input,
             subtitle_input,
+            opensubtitles_input,
             subtitle_anchor,
             on_cycle_playback,
             on_toggle_autoplay,
@@ -166,6 +169,9 @@ mod tests {
             "untagged sidecar",
             "no subtitles are attached when neither exists",
             "overrides any per-title remembered choice",
+            "OpenSubtitles API key enables “Find subtitles online…”",
+            "PLAYR_VISTORA_OPENSUBTITLES_KEY environment variable works too without being saved",
+            "backups strip the key",
             "Library folders are separated by “;” and override PLAYR_LIBRARY while set",
             "stored in plaintext in vistora-settings.json",
             "TMDB_API_KEY environment variable works too, and a saved key here wins over it",
@@ -202,6 +208,8 @@ mod tests {
                 .contains("torrent plays and same-stem sidecar subtitles for local videos")
         );
         assert!(SUBTITLES_HELP.contains("including direct and remuxed playback"));
+        assert!(SUBTITLES_HELP.contains("PLAYR_VISTORA_OPENSUBTITLES_KEY"));
+        assert!(SUBTITLES_HELP.contains("backups strip the key"));
         assert!(LIBRARY_HELP.contains("PLAYR_LIBRARY"));
         assert!(DISCOVERY_HELP.contains("plaintext"));
         assert!(NETWORK_HELP.contains("managed-copy fallback"));

@@ -5,6 +5,7 @@ use super::super::app::VistoraView;
 use super::super::app_helpers::{ProfileInputs, SettingsInputs};
 use super::super::services::settings_service::UserSettings;
 use super::super::services::storage_service;
+use super::super::state::player_ui_state::PlayerCommand;
 
 impl VistoraView {
     pub(super) fn new_explore_query(
@@ -45,6 +46,11 @@ impl VistoraView {
                 .masked(true)
                 .default_value(settings.tmdb_api_key.clone().unwrap_or_default())
         });
+        let opensubtitles_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .default_value(settings.opensubtitles_api_key.clone().unwrap_or_default())
+        });
         let vpn = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(settings.vpn_iface.clone().unwrap_or_default())
@@ -65,10 +71,63 @@ impl VistoraView {
             library,
             ytdlp,
             tmdb_key,
+            opensubtitles_key,
             vpn,
             artwork_cap,
             backup_path,
         }
+    }
+
+    pub(super) fn new_player_subtitle_search_inputs(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Entity<InputState>, Vec<Subscription>) {
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("Movie or show title"));
+        let language =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Language (for example en)"));
+        let title_subscription = cx.subscribe_in(
+            &title,
+            window,
+            |this, state, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.player_ctl.ui.subtitle_search.query =
+                        state.read(cx).value().trim().to_string();
+                    if this.player_ctl.ui.subtitle_search.open {
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    if this.player_ctl.ui.subtitle_search.open {
+                        this.handle_player_command(PlayerCommand::RunSubtitleSearch, window, cx);
+                    }
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
+        let language_subscription = cx.subscribe_in(
+            &language,
+            window,
+            |this, state, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.player_ctl.ui.subtitle_search.language =
+                        state.read(cx).value().trim().to_string();
+                    if this.player_ctl.ui.subtitle_search.open {
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    if this.player_ctl.ui.subtitle_search.open {
+                        this.handle_player_command(PlayerCommand::RunSubtitleSearch, window, cx);
+                    }
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
+        (
+            title,
+            language,
+            vec![title_subscription, language_subscription],
+        )
     }
 
     pub(super) fn new_profile_inputs(window: &mut Window, cx: &mut Context<Self>) -> ProfileInputs {

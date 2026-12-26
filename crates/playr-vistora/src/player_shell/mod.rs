@@ -8,7 +8,12 @@ mod snapshot;
 mod speed_hold;
 mod state;
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
+
+use gpui_kit::Entity;
+use gpui_kit::component::input::InputState;
 
 use super::app::UpNextPending;
 use super::navigation::Page;
@@ -102,6 +107,12 @@ pub(crate) struct PlayerShellState {
     pub(crate) player_subtitle_lang: Option<String>,
     pub(crate) player_subtitle_explicit: bool,
     pub(crate) serve_generation: u64,
+    pub(crate) subtitle_search_title_input: Option<Entity<InputState>>,
+    pub(crate) subtitle_search_language_input: Option<Entity<InputState>>,
+    pub(crate) subtitle_search_cancel: Option<Arc<AtomicBool>>,
+    pub(crate) subtitle_search_task: Option<gpui_kit::Task<()>>,
+    pub(crate) subtitle_search_generation: u64,
+    pub(crate) subtitle_search_base_url_override: Option<String>,
     pub(crate) ui: PlayerUiState,
 }
 

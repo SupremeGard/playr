@@ -5,6 +5,7 @@ mod menu;
 pub(crate) mod preferences;
 mod seek;
 mod state;
+mod subtitle_search;
 #[cfg(test)]
 mod tests;
 
@@ -33,7 +34,9 @@ pub(crate) use media::{
 #[cfg(test)]
 pub(crate) use menu::format_loop_status;
 pub(crate) use menu::{
-    PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, PlayerMenuSubtitleTrack, parse_menu_action,
+    PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, PlayerMenuSubtitleSearchResult,
+    PlayerMenuSubtitleTrack, SubtitleSearchPhaseKind, parse_menu_action,
+    subtitle_search_result_aria_label, subtitle_search_result_detail,
 };
 pub(crate) use preferences::{PlayerPreferences, PlayerSessionOverrides, SubtitleStyle};
 pub use seek::SeekDragState;
@@ -46,3 +49,14 @@ pub(crate) use seek::{
 };
 pub use state::{ChapterUi, PlayerMenu, PlayerUiState, UpNextCard};
 pub(crate) use state::{PlayerCommand, up_next_label};
+pub(crate) use subtitle_search::SubtitleSearchPhase;
+pub(crate) use subtitle_search::{
+    FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL, SUBTITLE_SEARCH_BACK_LABEL,
+    SUBTITLE_SEARCH_CANCEL_LABEL, SUBTITLE_SEARCH_CLOSE_LABEL, SUBTITLE_SEARCH_IDLE_HINT,
+    SUBTITLE_SEARCH_PANEL_LABEL, SUBTITLE_SEARCH_RETRY_LABEL, SUBTITLE_SEARCH_SETTINGS_LABEL,
+    SUBTITLE_SEARCH_SUBMIT_LABEL,
+};
+#[cfg(test)]
+pub(crate) use subtitle_search::{
+    SUBTITLE_SEARCH_EMPTY_MESSAGE, SUBTITLE_SEARCH_KEY_MISSING_MESSAGE,
+};

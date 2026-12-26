@@ -111,6 +111,11 @@ impl VistoraView {
             external_allowed: self.settings_ctl.settings.playback_mode
                 != PlaybackMode::IntegratedOnly,
             buffering: true,
+            subtitle_search_available: self
+                .player_ctl
+                .backend
+                .capabilities()
+                .supports(super::super::player_backend::PlayerCapability::SubtitleSearch),
             ..seeded.ui
         };
         self.page = Page::Player;

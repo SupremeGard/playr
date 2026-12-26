@@ -32,6 +32,7 @@ fn settings_form_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::Sett
                 cx.new(|cx| super::InputState::new(window, cx)),
                 cx.new(|cx| super::InputState::new(window, cx)),
                 cx.new(|cx| super::InputState::new(window, cx)),
+                cx.new(|cx| super::InputState::new(window, cx)),
             ));
             gpui_kit::base::Root::new(view, window, cx)
         },
@@ -42,6 +43,7 @@ fn settings_form_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::Sett
         settings_library,
         settings_ytdlp,
         settings_tmdb,
+        settings_opensubtitles,
         settings_vpn,
         settings_artwork_cap,
         settings_backup_path,
@@ -53,6 +55,7 @@ fn settings_form_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::Sett
             library_dirs: vec!["/a".to_string(), "/b".to_string()],
             ytdlp_bin: Some("yt-dlp".to_string()),
             tmdb_api_key: None,
+            opensubtitles_api_key: None,
             vpn_iface: Some("wg0".to_string()),
             artwork_cache_cap_mib: 256,
             ..super::UserSettings::default()
@@ -62,6 +65,7 @@ fn settings_form_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::Sett
         settings_library,
         settings_ytdlp,
         settings_tmdb,
+        settings_opensubtitles,
         settings_vpn,
         settings_artwork_cap,
         settings_backup_path,

@@ -536,6 +536,7 @@ fn backend_capabilities_default_to_webview_html() {
         PlayerCapability::SecondarySubtitleTrack,
         PlayerCapability::SubtitleStyle,
         PlayerCapability::DirectSubtitleSources,
+        PlayerCapability::SubtitleSearch,
     ] {
         assert!(
             !capabilities.supports(capability),
@@ -580,6 +581,7 @@ fn native_capabilities_report_the_native_feature_set() {
         PlayerCapability::SecondarySubtitleTrack,
         PlayerCapability::SubtitleStyle,
         PlayerCapability::DirectSubtitleSources,
+        PlayerCapability::SubtitleSearch,
     ] {
         assert!(
             capabilities.supports(capability),
@@ -597,6 +599,7 @@ fn webview_test_capability_override_keeps_html_surface_and_subtitle_mode() {
     assert_eq!(capabilities.menu, MenuPresentation::WebViewHtml);
     assert!(capabilities.supports(PlayerCapability::DirectSubtitleSources));
     assert!(!capabilities.supports(PlayerCapability::SubtitleTrackSelection));
+    assert!(!capabilities.supports(PlayerCapability::SubtitleSearch));
 }
 
 #[test]

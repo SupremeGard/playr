@@ -37,6 +37,25 @@ impl PlayerShellState {
         self.player_polling = false;
         self.player_ipc_task = None;
         self.embedded_session_generation = self.embedded_session_generation.saturating_add(1);
+        self.cancel_subtitle_search();
+    }
+
+    pub(crate) fn cancel_subtitle_search(&mut self) {
+        if let Some(cancel) = self.subtitle_search_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.subtitle_search_task = None;
+        self.subtitle_search_generation = self.subtitle_search_generation.wrapping_add(1);
+    }
+
+    pub(crate) fn reset_subtitle_search(&mut self) {
+        self.cancel_subtitle_search();
+        self.ui.reset_subtitle_search();
+    }
+
+    #[must_use]
+    pub(crate) const fn subtitle_search_is_current(&self, generation: u64) -> bool {
+        generation == self.subtitle_search_generation
     }
 
     #[must_use]

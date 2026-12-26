@@ -47,6 +47,7 @@ impl VistoraView {
         self.page = page;
         if leaving_player {
             self.player_ctl.ui.close_menus();
+            self.player_ctl.reset_subtitle_search();
         }
         self.sync_player_menu(cx);
         self.palette_ctl.close_notifications();
