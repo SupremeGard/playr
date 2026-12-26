@@ -15,13 +15,16 @@ use gpui_kit::{
 use crate::motion;
 use crate::pages::player::{PlayerHandler, PlayerPresentation, SubtitleSearchInputs};
 use crate::state::player_ui_state::{
-    FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL, PlayerCommand, PlayerMenuChapter,
-    PlayerMenuKind, PlayerMenuModel, PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack,
+    CUSTOM_VIDEO_FILTERS_INVALID_NOTE, FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL,
+    PlayerCommand, PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel,
+    PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack, PlayerMenuVideo,
     SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_STEP_SECS,
     SUBTITLE_SEARCH_BACK_LABEL, SUBTITLE_SEARCH_CANCEL_LABEL, SUBTITLE_SEARCH_CLOSE_LABEL,
     SUBTITLE_SEARCH_IDLE_HINT, SUBTITLE_SEARCH_PANEL_LABEL, SUBTITLE_SEARCH_RETRY_LABEL,
     SUBTITLE_SEARCH_SETTINGS_LABEL, SUBTITLE_SEARCH_SUBMIT_LABEL, SubtitleSearchPhaseKind,
-    format_clock, subtitle_search_result_aria_label, subtitle_search_result_detail,
+    VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP, VIDEO_HUE_STEP, VIDEO_PAN_STEP,
+    VIDEO_SATURATION_STEP, VideoAdjustControl, format_clock, subtitle_search_result_aria_label,
+    subtitle_search_result_detail,
 };
 
 mod style;
@@ -45,7 +48,7 @@ struct ActionRowSpec<'a> {
 struct IconButtonSpec<'a> {
     id: &'static str,
     icon: IconName,
-    aria_label: &'static str,
+    aria_label: String,
     command: PlayerCommand,
     enabled: bool,
     on_command: &'a PlayerHandler,
@@ -89,6 +92,13 @@ pub(crate) fn menu_elements(
         PlayerMenuKind::Tracks => tracks_panel(model, on_command, placement, cx),
         PlayerMenuKind::Options => options_panel(model, on_command, placement, cx),
         PlayerMenuKind::Chapters => chapters_panel(model, on_command, placement, cx),
+        PlayerMenuKind::Video => video_panel(
+            model,
+            on_command,
+            placement,
+            presentation.video_filter_input.as_ref(),
+            cx,
+        ),
     };
     vec![backdrop(on_command, placement.chrome_height), panel]
 }
@@ -816,7 +826,7 @@ fn subtitle_delay_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &
         IconButtonSpec {
             id: "player-sub-offset-earlier",
             icon: IconName::Minus,
-            aria_label: SUBTITLE_EARLIER_LABEL,
+            aria_label: SUBTITLE_EARLIER_LABEL.to_string(),
             command: PlayerCommand::AdjustSubtitleOffset(-SUBTITLE_OFFSET_STEP_SECS),
             enabled: !model.subtitle_offset_earlier_disabled,
             on_command,
@@ -827,7 +837,7 @@ fn subtitle_delay_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &
         IconButtonSpec {
             id: "player-sub-offset-later",
             icon: IconName::Plus,
-            aria_label: SUBTITLE_LATER_LABEL,
+            aria_label: SUBTITLE_LATER_LABEL.to_string(),
             command: PlayerCommand::AdjustSubtitleOffset(SUBTITLE_OFFSET_STEP_SECS),
             enabled: !model.subtitle_offset_later_disabled,
             on_command,
@@ -1767,4 +1777,499 @@ fn chapter_row(
         children,
         cx,
     )
+}
+
+struct VideoChoiceSpec<'a> {
+    id: &'static str,
+    label: &'static str,
+    aria_label: &'static str,
+    value_id: &'static str,
+    value: &'a str,
+    selected: bool,
+    icon: IconName,
+    command: PlayerCommand,
+}
+
+fn video_choice_row(
+    spec: VideoChoiceSpec<'_>,
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let VideoChoiceSpec {
+        id,
+        label,
+        aria_label,
+        value_id,
+        value,
+        selected,
+        icon,
+        command,
+    } = spec;
+    let children = vec![
+        menu_icon(icon, cx.theme().muted_foreground),
+        row_label_text(label, selected, cx),
+        value_text(value_id, value.to_string(), selected, cx),
+    ];
+    action_row(
+        ActionRowSpec {
+            id: id.into(),
+            aria_label: aria_label.to_string(),
+            command,
+            selected,
+            toggle: true,
+            enabled: model.can_embed,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+struct VideoStepSpec<'a> {
+    row_id: &'static str,
+    label: &'static str,
+    aria_label: &'static str,
+    value_id: &'static str,
+    value: &'a str,
+    decrement_id: &'static str,
+    decrement_label: String,
+    increment_id: &'static str,
+    increment_label: String,
+    icon: IconName,
+    control: VideoAdjustControl,
+    step: f32,
+}
+
+fn video_step_row(
+    spec: VideoStepSpec<'_>,
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let VideoStepSpec {
+        row_id,
+        label,
+        aria_label,
+        value_id,
+        value,
+        decrement_id,
+        decrement_label,
+        increment_id,
+        increment_label,
+        icon,
+        control,
+        step,
+    } = spec;
+    let children = vec![
+        menu_icon(icon, cx.theme().muted_foreground),
+        row_label_text(label, false, cx),
+        value_text(value_id, value.to_string(), false, cx),
+        icon_button(
+            IconButtonSpec {
+                id: decrement_id,
+                icon: IconName::Minus,
+                aria_label: decrement_label,
+                command: PlayerCommand::AdjustVideo(control, -step),
+                enabled: model.can_embed,
+                on_command,
+            },
+            cx,
+        ),
+        icon_button(
+            IconButtonSpec {
+                id: increment_id,
+                icon: IconName::Plus,
+                aria_label: increment_label,
+                command: PlayerCommand::AdjustVideo(control, step),
+                enabled: model.can_embed,
+                on_command,
+            },
+            cx,
+        ),
+    ];
+    static_row(row_id, aria_label.to_string(), children, cx)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "video panel composes every adjustment section, notes, and reset row in one declarative builder"
+)]
+fn video_panel(
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    placement: MenuPlacement,
+    filter_input: Option<&gpui_kit::Entity<gpui_kit::component::input::InputState>>,
+    cx: &App,
+) -> AnyElement {
+    let mut children = vec![panel_header(
+        HeaderSpec {
+            title: "Video adjustments",
+            icon: IconName::Clapperboard,
+            meta: None,
+            close_id: "player-video-close",
+            close_label: "Close video adjustments",
+            on_command,
+        },
+        cx,
+    )];
+    let Some(video) = model.video.as_ref() else {
+        children.push(static_row(
+            "player-video-unavailable",
+            "Video adjustments are not available.",
+            vec![
+                menu_icon(IconName::Clapperboard, cx.theme().muted_foreground),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Video adjustments are not available.")
+                    .into_any_element(),
+            ],
+            cx,
+        ));
+        return panel_root(
+            "player-video-panel",
+            "Video adjustments",
+            placement,
+            children,
+            cx,
+        );
+    };
+    children.push(section_label("Framing", cx));
+    children.push(video_choice_row(
+        VideoChoiceSpec {
+            id: "player-video-aspect",
+            label: "Aspect ratio",
+            aria_label: "Aspect ratio",
+            value_id: "player-video-aspect-value",
+            value: &video.aspect_label,
+            selected: video.aspect_selected,
+            icon: IconName::MonitorPlay,
+            command: PlayerCommand::CycleVideoAspect,
+        },
+        model,
+        on_command,
+        cx,
+    ));
+    children.push(video_choice_row(
+        VideoChoiceSpec {
+            id: "player-video-crop",
+            label: "Crop",
+            aria_label: "Crop",
+            value_id: "player-video-crop-value",
+            value: &video.crop_label,
+            selected: video.crop_selected,
+            icon: IconName::Square,
+            command: PlayerCommand::CycleVideoCrop,
+        },
+        model,
+        on_command,
+        cx,
+    ));
+    children.push(video_choice_row(
+        VideoChoiceSpec {
+            id: "player-video-zoom",
+            label: "Zoom",
+            aria_label: "Zoom",
+            value_id: "player-video-zoom-value",
+            value: &video.zoom_label,
+            selected: video.zoom_selected,
+            icon: IconName::Maximize,
+            command: PlayerCommand::CycleVideoZoom,
+        },
+        model,
+        on_command,
+        cx,
+    ));
+    children.push(video_choice_row(
+        VideoChoiceSpec {
+            id: "player-video-rotation",
+            label: "Rotate",
+            aria_label: "Rotate",
+            value_id: "player-video-rotation-value",
+            value: &video.rotation_label,
+            selected: video.rotation_selected,
+            icon: IconName::RotateCw,
+            command: PlayerCommand::CycleVideoRotation,
+        },
+        model,
+        on_command,
+        cx,
+    ));
+    children.push(video_choice_row(
+        VideoChoiceSpec {
+            id: "player-video-flip",
+            label: "Flip / mirror",
+            aria_label: "Flip or mirror",
+            value_id: "player-video-flip-value",
+            value: &video.flip_label,
+            selected: video.flip_selected,
+            icon: IconName::SlidersHorizontal,
+            command: PlayerCommand::CycleVideoFlip,
+        },
+        model,
+        on_command,
+        cx,
+    ));
+    children.push(section_label("Pan", cx));
+    children.push(video_step_row(
+        VideoStepSpec {
+            row_id: "player-video-pan-x",
+            label: "Pan X",
+            aria_label: "Pan X",
+            value_id: "player-video-pan-x-value",
+            value: &video.pan_x_label,
+            decrement_id: "player-video-pan-x-decrement",
+            decrement_label: "Pan left".to_string(),
+            increment_id: "player-video-pan-x-increment",
+            increment_label: "Pan right".to_string(),
+            icon: IconName::SlidersHorizontal,
+            control: VideoAdjustControl::PanX,
+            step: VIDEO_PAN_STEP,
+        },
+        model,
+        on_command,
+        cx,
+    ));
+    children.push(video_step_row(
+        VideoStepSpec {
+            row_id: "player-video-pan-y",
+            label: "Pan Y",
+            aria_label: "Pan Y",
+            value_id: "player-video-pan-y-value",
+            value: &video.pan_y_label,
+            decrement_id: "player-video-pan-y-decrement",
+            decrement_label: "Pan up".to_string(),
+            increment_id: "player-video-pan-y-increment",
+            increment_label: "Pan down".to_string(),
+            icon: IconName::SlidersHorizontal,
+            control: VideoAdjustControl::PanY,
+            step: VIDEO_PAN_STEP,
+        },
+        model,
+        on_command,
+        cx,
+    ));
+    children.push(section_label("Deinterlace & scaling", cx));
+    children.push(video_choice_row(
+        VideoChoiceSpec {
+            id: "player-video-deinterlace",
+            label: "Deinterlace",
+            aria_label: "Deinterlace",
+            value_id: "player-video-deinterlace-value",
+            value: &video.deinterlace_label,
+            selected: video.deinterlace_selected,
+            icon: IconName::SlidersHorizontal,
+            command: PlayerCommand::CycleVideoDeinterlace,
+        },
+        model,
+        on_command,
+        cx,
+    ));
+    let high_quality_children = vec![
+        menu_icon(IconName::Maximize, cx.theme().muted_foreground),
+        row_label_text("High-quality scaling", video.high_quality_scaling, cx),
+        value_text(
+            "player-video-high-quality-value",
+            video.high_quality_label.clone(),
+            video.high_quality_scaling,
+            cx,
+        ),
+    ];
+    children.push(action_row(
+        ActionRowSpec {
+            id: "player-video-high-quality".into(),
+            aria_label: "High-quality scaling".to_string(),
+            command: PlayerCommand::ToggleVideoHighQualityScaling,
+            selected: video.high_quality_scaling,
+            toggle: true,
+            enabled: model.can_embed,
+            on_command,
+        },
+        high_quality_children,
+        cx,
+    ));
+    children.push(section_label("Color", cx));
+    for spec in video_color_rows(video) {
+        children.push(video_step_row(spec, model, on_command, cx));
+    }
+    children.push(section_label("Custom filters", cx));
+    if let Some(input) = filter_input {
+        children.push(
+            v_flex()
+                .flex_shrink_0()
+                .w_full()
+                .min_w_0()
+                .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
+                .px(rems(style::MENU_SECTION_SIDE_REMS))
+                .pt(rems(style::MENU_SECTION_TOP_REMS))
+                .child(
+                    div()
+                        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+                        .font_semibold()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("FFmpeg filters"),
+                )
+                .child(
+                    Input::new(input)
+                        .id("player-video-filters-input")
+                        .aria_label("Custom video filters"),
+                )
+                .into_any_element(),
+        );
+    }
+    let apply_children = vec![
+        menu_icon(IconName::Check, cx.theme().muted_foreground),
+        row_label_text("Apply custom filters", false, cx),
+    ];
+    children.push(action_row(
+        ActionRowSpec {
+            id: "player-video-filters-apply".into(),
+            aria_label: "Apply custom video filters".to_string(),
+            command: PlayerCommand::ApplyVideoCustomFilters,
+            selected: false,
+            toggle: false,
+            enabled: model.can_embed,
+            on_command,
+        },
+        apply_children,
+        cx,
+    ));
+    if !video.custom_filters.is_empty() {
+        children.push(video_note_box(
+            "player-video-filters-current",
+            &format!("Applied: {}", video.custom_filters),
+            cx,
+        ));
+    }
+    if !video.custom_filters_valid {
+        children.push(video_note_box(
+            "player-video-filters-invalid",
+            CUSTOM_VIDEO_FILTERS_INVALID_NOTE,
+            cx,
+        ));
+    }
+    if let Some(note) = video.note.as_deref() {
+        children.push(video_note_box("player-video-note", note, cx));
+    }
+    children.push(separator(cx));
+    let reset_children = vec![
+        menu_icon(IconName::RotateCcw, cx.theme().muted_foreground),
+        row_label_text("Reset all", false, cx),
+    ];
+    children.push(action_row(
+        ActionRowSpec {
+            id: "player-video-reset".into(),
+            aria_label: "Reset all video adjustments".to_string(),
+            command: PlayerCommand::ResetVideoAdjustments,
+            selected: false,
+            toggle: false,
+            enabled: model.can_embed && video.reset_enabled,
+            on_command,
+        },
+        reset_children,
+        cx,
+    ));
+    panel_root(
+        "player-video-panel",
+        "Video adjustments",
+        placement,
+        children,
+        cx,
+    )
+}
+
+fn video_color_rows(video: &PlayerMenuVideo) -> [VideoStepSpec<'_>; 5] {
+    [
+        VideoStepSpec {
+            row_id: "player-video-brightness",
+            label: "Brightness",
+            aria_label: "Brightness",
+            value_id: "player-video-brightness-value",
+            value: &video.brightness_label,
+            decrement_id: "player-video-brightness-decrement",
+            decrement_label: "Decrease brightness".to_string(),
+            increment_id: "player-video-brightness-increment",
+            increment_label: "Increase brightness".to_string(),
+            icon: IconName::Type,
+            control: VideoAdjustControl::Brightness,
+            step: VIDEO_BRIGHTNESS_STEP,
+        },
+        VideoStepSpec {
+            row_id: "player-video-contrast",
+            label: "Contrast",
+            aria_label: "Contrast",
+            value_id: "player-video-contrast-value",
+            value: &video.contrast_label,
+            decrement_id: "player-video-contrast-decrement",
+            decrement_label: "Decrease contrast".to_string(),
+            increment_id: "player-video-contrast-increment",
+            increment_label: "Increase contrast".to_string(),
+            icon: IconName::Type,
+            control: VideoAdjustControl::Contrast,
+            step: VIDEO_CONTRAST_STEP,
+        },
+        VideoStepSpec {
+            row_id: "player-video-saturation",
+            label: "Saturation",
+            aria_label: "Saturation",
+            value_id: "player-video-saturation-value",
+            value: &video.saturation_label,
+            decrement_id: "player-video-saturation-decrement",
+            decrement_label: "Decrease saturation".to_string(),
+            increment_id: "player-video-saturation-increment",
+            increment_label: "Increase saturation".to_string(),
+            icon: IconName::Type,
+            control: VideoAdjustControl::Saturation,
+            step: VIDEO_SATURATION_STEP,
+        },
+        VideoStepSpec {
+            row_id: "player-video-gamma",
+            label: "Gamma",
+            aria_label: "Gamma",
+            value_id: "player-video-gamma-value",
+            value: &video.gamma_label,
+            decrement_id: "player-video-gamma-decrement",
+            decrement_label: "Decrease gamma".to_string(),
+            increment_id: "player-video-gamma-increment",
+            increment_label: "Increase gamma".to_string(),
+            icon: IconName::Type,
+            control: VideoAdjustControl::Gamma,
+            step: VIDEO_GAMMA_STEP,
+        },
+        VideoStepSpec {
+            row_id: "player-video-hue",
+            label: "Hue",
+            aria_label: "Hue",
+            value_id: "player-video-hue-value",
+            value: &video.hue_label,
+            decrement_id: "player-video-hue-decrement",
+            decrement_label: "Decrease hue".to_string(),
+            increment_id: "player-video-hue-increment",
+            increment_label: "Increase hue".to_string(),
+            icon: IconName::Type,
+            control: VideoAdjustControl::Hue,
+            step: VIDEO_HUE_STEP,
+        },
+    ]
+}
+
+fn video_note_box(id: &'static str, text: &str, cx: &App) -> AnyElement {
+    div()
+        .id(id)
+        .role(Role::Note)
+        .aria_label(text.to_string())
+        .flex_shrink_0()
+        .mt(rems(style::MENU_NOTE_TOP_REMS))
+        .mx(rems(style::MENU_NOTE_SIDE_REMS))
+        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
+        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
+        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+        .bg(cx.theme().muted.alpha(style::MENU_SELECTED_ALPHA))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+        .text_color(cx.theme().muted_foreground)
+        .child(text.to_string())
+        .test_support()
+        .into_any_element()
 }

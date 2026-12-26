@@ -17,13 +17,11 @@ type MpvSetPropertyString =
     unsafe extern "C" fn(*mut MpvHandle, *const c_char, *const c_char) -> c_int;
 type MpvGetProperty =
     unsafe extern "C" fn(*mut MpvHandle, *const c_char, c_int, *mut c_void) -> c_int;
-#[cfg(test)]
 type MpvGetPropertyString = unsafe extern "C" fn(*mut MpvHandle, *const c_char) -> *mut c_char;
 type MpvObserveProperty = unsafe extern "C" fn(*mut MpvHandle, u64, *const c_char, c_int) -> c_int;
 type MpvCommand = unsafe extern "C" fn(*mut MpvHandle, *const *const c_char) -> c_int;
 type MpvWaitEvent = unsafe extern "C" fn(*mut MpvHandle, f64) -> *const MpvEvent;
 type MpvRequestLogMessages = unsafe extern "C" fn(*mut MpvHandle, *const c_char) -> c_int;
-#[cfg(test)]
 type MpvFree = unsafe extern "C" fn(*mut c_void);
 type MpvFreeNodeContents = unsafe extern "C" fn(*mut MpvNode);
 type MpvErrorString = unsafe extern "C" fn(c_int) -> *const c_char;
@@ -45,13 +43,11 @@ pub(crate) struct MpvLibrary {
     pub(super) mpv_set_property: MpvSetProperty,
     pub(super) mpv_set_property_string: MpvSetPropertyString,
     pub(super) mpv_get_property: MpvGetProperty,
-    #[cfg(test)]
     pub(super) mpv_get_property_string: MpvGetPropertyString,
     pub(super) mpv_observe_property: MpvObserveProperty,
     pub(super) mpv_command: MpvCommand,
     pub(super) mpv_wait_event: MpvWaitEvent,
     pub(super) mpv_request_log_messages: MpvRequestLogMessages,
-    #[cfg(test)]
     pub(super) mpv_free: MpvFree,
     pub(super) mpv_free_node_contents: MpvFreeNodeContents,
     pub(super) mpv_error_string: MpvErrorString,
@@ -107,13 +103,11 @@ impl MpvLibrary {
             mpv_set_property: load_symbol(&library, b"mpv_set_property\0")?,
             mpv_set_property_string: load_symbol(&library, b"mpv_set_property_string\0")?,
             mpv_get_property: load_symbol(&library, b"mpv_get_property\0")?,
-            #[cfg(test)]
             mpv_get_property_string: load_symbol(&library, b"mpv_get_property_string\0")?,
             mpv_observe_property: load_symbol(&library, b"mpv_observe_property\0")?,
             mpv_command: load_symbol(&library, b"mpv_command\0")?,
             mpv_wait_event: load_symbol(&library, b"mpv_wait_event\0")?,
             mpv_request_log_messages: load_symbol(&library, b"mpv_request_log_messages\0")?,
-            #[cfg(test)]
             mpv_free: load_symbol(&library, b"mpv_free\0")?,
             mpv_free_node_contents: load_symbol(&library, b"mpv_free_node_contents\0")?,
             mpv_error_string: load_symbol(&library, b"mpv_error_string\0")?,

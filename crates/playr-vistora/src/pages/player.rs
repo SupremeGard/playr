@@ -53,6 +53,7 @@ pub(crate) struct PlayerPresentation {
     pub(crate) overlay: PlayerOverlayPresentation,
     pub(crate) menu: MenuPresentation,
     pub(crate) subtitle_search_inputs: Option<SubtitleSearchInputs>,
+    pub(crate) video_filter_input: Option<Entity<InputState>>,
 }
 
 pub(crate) fn render(
@@ -203,9 +204,13 @@ mod tests {
 
     use super::*;
     use crate::state::player_ui_state::{
-        AssOverride, ChapterUi, FIND_SUBTITLES_LABEL, PlayerMenu, PlayerTrack, RgbaColor,
+        AspectRatio, AssOverride, CUSTOM_VIDEO_FILTERS_INVALID_NOTE, ChapterUi, CropPreset,
+        DeinterlaceMode, FIND_SUBTITLES_LABEL, FlipMode, PlayerMenu, PlayerPreferences,
+        PlayerSessionOverrides, PlayerTrack, RgbaColor, Rotation as VideoRotation,
         SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SEARCH_EMPTY_MESSAGE, SubtitlePosition,
-        SubtitleSearchPhase, SubtitleStyle, TrackId, TrackKind,
+        SubtitleSearchPhase, SubtitleStyle, TrackId, TrackKind, VIDEO_BRIGHTNESS_STEP,
+        VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP, VIDEO_HUE_STEP, VIDEO_PAN_STEP,
+        VIDEO_SATURATION_STEP, VideoAdjustControl, VideoAdjustments, ZoomMode,
     };
     use gpui_kit::base::Root;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -300,6 +305,7 @@ mod tests {
                     },
                     menu: MenuPresentation::WebViewHtml,
                     subtitle_search_inputs: None,
+                    video_filter_input: None,
                 },
                 cx,
             ))
@@ -372,6 +378,7 @@ mod tests {
         commands: Rc<RefCell<Vec<PlayerCommand>>>,
         title_input: Entity<InputState>,
         language_input: Entity<InputState>,
+        video_filter_input: Entity<InputState>,
     }
 
     impl Render for MenuHarness {
@@ -397,6 +404,7 @@ mod tests {
                         title: self.title_input.clone(),
                         language: self.language_input.clone(),
                     }),
+                    video_filter_input: Some(self.video_filter_input.clone()),
                 },
                 cx,
             ))
@@ -427,10 +435,13 @@ mod tests {
         let commands_for_view = Rc::clone(&commands);
         let initial_query = state.subtitle_search.query.clone();
         let initial_language = state.subtitle_search.language.clone();
+        let initial_video_filters = state.effective_video_adjustments().custom_filters;
         let handle = cx.open_window(size, |window, cx| {
             let title_input = cx.new(|cx| InputState::new(window, cx).default_value(initial_query));
             let language_input =
                 cx.new(|cx| InputState::new(window, cx).default_value(initial_language));
+            let video_filter_input =
+                cx.new(|cx| InputState::new(window, cx).default_value(initial_video_filters));
             let view = cx.new(|_| MenuHarness {
                 state,
                 menu,
@@ -438,6 +449,7 @@ mod tests {
                 commands: commands_for_view,
                 title_input,
                 language_input,
+                video_filter_input,
             });
             view_slot = Some(view.clone());
             Root::new(view, window, cx)
@@ -488,6 +500,55 @@ mod tests {
 
     fn scroll_menu_to(window: &mut Window, cx: &mut App, id: &'static str) {
         scroll_panel_to(window, cx, "player-tracks-panel", id);
+    }
+
+    fn scroll_video_to(window: &mut Window, cx: &mut App, id: &'static str) {
+        scroll_panel_to(window, cx, "player-video-panel", id);
+    }
+
+    fn click_video_item(window: &mut Window, cx: &mut App, id: &'static str) {
+        scroll_video_to(window, cx, id);
+        window.click(id, cx);
+        window.render_frame(cx);
+    }
+
+    fn video_adjustments_fixture() -> VideoAdjustments {
+        VideoAdjustments {
+            aspect: AspectRatio::Standard16x9,
+            crop: CropPreset::Standard4x3,
+            zoom: ZoomMode::Double,
+            rotation: VideoRotation::Clockwise90,
+            flip: FlipMode::Horizontal,
+            deinterlace: DeinterlaceMode::Auto,
+            brightness: 0.5,
+            contrast: 1.2,
+            saturation: 0.8,
+            gamma: 1.5,
+            hue: 30.0,
+            pan_x: 0.1,
+            pan_y: -0.05,
+            high_quality_scaling: true,
+            custom_filters: "eq=contrast=1.1".to_string(),
+        }
+    }
+
+    fn video_menu_state() -> PlayerUiState {
+        let adjustments = video_adjustments_fixture();
+        let mut state = PlayerUiState {
+            video_adjust_available: true,
+            preferences: PlayerPreferences {
+                video: adjustments.clone(),
+                ..PlayerPreferences::default()
+            },
+            session_overrides: PlayerSessionOverrides {
+                video: Some(adjustments),
+                ..PlayerSessionOverrides::default()
+            },
+            video_filter_draft: "eq=contrast=1.1".to_string(),
+            ..PlayerUiState::new("GPUI Video")
+        };
+        state.toggle_menu(PlayerMenu::Video);
+        state
     }
 
     fn input_value_by_id(window: &Window, id: &str) -> Option<String> {
@@ -1415,12 +1476,14 @@ mod tests {
                 "player-tracks-panel",
                 "player-options-panel",
                 "player-chapter-list",
+                "player-video-panel",
             ] {
                 assert_menu_id_absent(window, id);
             }
             assert_menu_id_visible(window, "player-toggle-tracks");
             assert_menu_id_visible(window, "player-toggle-options");
             assert_menu_id_visible(window, "player-toggle-chapters");
+            assert_menu_id_absent(window, "player-toggle-video");
         })
         .expect("render WebView menu absence test");
     }
@@ -1874,5 +1937,315 @@ mod tests {
             );
         })
         .expect("render search results panel");
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one video panel flow covers every control label, toggle state, input, and command"
+    )]
+    fn gpui_video_panel_renders_controls_and_emits_commands() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            video_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            for id in [
+                "player-menu-backdrop",
+                "player-video-panel",
+                "player-video-close",
+                "player-video-aspect",
+                "player-video-crop",
+                "player-video-zoom",
+                "player-video-rotation",
+                "player-video-flip",
+            ] {
+                assert_menu_id_visible(window, id);
+            }
+            assert_menu_id_absent(window, "player-tracks-panel");
+            assert_menu_id_absent(window, "player-options-panel");
+            assert_menu_id_absent(window, "player-chapter-list");
+            assert_menu_label(window, "player-video-panel", "Video adjustments");
+            assert_menu_label(window, "player-video-close", "Close video adjustments");
+            assert_menu_label(window, "player-video-aspect", "Aspect ratio");
+            assert_menu_label(window, "player-video-aspect-value", "16:9");
+            assert_menu_label(window, "player-video-crop", "Crop");
+            assert_menu_label(window, "player-video-crop-value", "4:3");
+            assert_menu_label(window, "player-video-zoom", "Zoom");
+            assert_menu_label(window, "player-video-zoom-value", "2:1");
+            assert_menu_label(window, "player-video-rotation", "Rotate");
+            assert_menu_label(window, "player-video-rotation-value", "90°");
+            assert_menu_label(window, "player-video-flip", "Flip or mirror");
+            assert_menu_label(window, "player-video-flip-value", "Horizontal");
+            for id in [
+                "player-video-aspect",
+                "player-video-crop",
+                "player-video-zoom",
+                "player-video-rotation",
+                "player-video-flip",
+            ] {
+                assert_eq!(window.find(id).checked(), Some(true), "{id} toggled on");
+            }
+
+            scroll_video_to(window, cx, "player-video-pan-y");
+            assert_menu_id_visible(window, "player-video-pan-x");
+            assert_menu_label(window, "player-video-pan-x-value", "+0.10");
+            assert_menu_label(window, "player-video-pan-y-value", "-0.05");
+            scroll_video_to(window, cx, "player-video-deinterlace");
+            assert_menu_label(window, "player-video-deinterlace-value", "Auto");
+            assert_eq!(
+                window.find("player-video-deinterlace").checked(),
+                Some(true)
+            );
+            scroll_video_to(window, cx, "player-video-high-quality");
+            assert_menu_label(window, "player-video-high-quality-value", "On");
+            assert_eq!(
+                window.find("player-video-high-quality").checked(),
+                Some(true)
+            );
+            scroll_video_to(window, cx, "player-video-filters-apply");
+            assert_eq!(
+                input_value_by_id(window, "player-video-filters-input").as_deref(),
+                Some("eq=contrast=1.1")
+            );
+            assert_menu_label(
+                window,
+                "player-video-filters-current",
+                "Applied: eq=contrast=1.1",
+            );
+            assert_menu_id_absent(window, "player-video-filters-invalid");
+            scroll_video_to(window, cx, "player-video-reset");
+            assert_eq!(window.find("player-video-reset").checked(), None);
+            assert_ne!(
+                window.find("player-video-reset").disabled(),
+                Some(true),
+                "reset is enabled while adjustments differ from neutral"
+            );
+            assert_menu_label(window, "player-video-reset", "Reset all video adjustments");
+
+            scroll_video_to(window, cx, "player-video-brightness");
+            assert_menu_label(window, "player-video-brightness-value", "+50%");
+            scroll_video_to(window, cx, "player-video-contrast");
+            assert_menu_label(window, "player-video-contrast-value", "120%");
+            scroll_video_to(window, cx, "player-video-saturation");
+            assert_menu_label(window, "player-video-saturation-value", "80%");
+            scroll_video_to(window, cx, "player-video-gamma");
+            assert_menu_label(window, "player-video-gamma-value", "1.50");
+            scroll_video_to(window, cx, "player-video-hue");
+            assert_menu_label(window, "player-video-hue-value", "+30°");
+
+            for id in [
+                "player-video-aspect",
+                "player-video-crop",
+                "player-video-zoom",
+                "player-video-rotation",
+                "player-video-flip",
+                "player-video-pan-x-decrement",
+                "player-video-pan-y-increment",
+                "player-video-deinterlace",
+                "player-video-high-quality",
+                "player-video-brightness-increment",
+                "player-video-contrast-decrement",
+                "player-video-saturation-increment",
+                "player-video-gamma-decrement",
+                "player-video-hue-increment",
+                "player-video-filters-apply",
+                "player-video-reset",
+                "player-video-close",
+            ] {
+                click_video_item(window, cx, id);
+            }
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::CycleVideoAspect,
+                    PlayerCommand::CycleVideoCrop,
+                    PlayerCommand::CycleVideoZoom,
+                    PlayerCommand::CycleVideoRotation,
+                    PlayerCommand::CycleVideoFlip,
+                    PlayerCommand::AdjustVideo(VideoAdjustControl::PanX, -VIDEO_PAN_STEP),
+                    PlayerCommand::AdjustVideo(VideoAdjustControl::PanY, VIDEO_PAN_STEP),
+                    PlayerCommand::CycleVideoDeinterlace,
+                    PlayerCommand::ToggleVideoHighQualityScaling,
+                    PlayerCommand::AdjustVideo(
+                        VideoAdjustControl::Brightness,
+                        VIDEO_BRIGHTNESS_STEP,
+                    ),
+                    PlayerCommand::AdjustVideo(VideoAdjustControl::Contrast, -VIDEO_CONTRAST_STEP,),
+                    PlayerCommand::AdjustVideo(
+                        VideoAdjustControl::Saturation,
+                        VIDEO_SATURATION_STEP,
+                    ),
+                    PlayerCommand::AdjustVideo(VideoAdjustControl::Gamma, -VIDEO_GAMMA_STEP),
+                    PlayerCommand::AdjustVideo(VideoAdjustControl::Hue, VIDEO_HUE_STEP),
+                    PlayerCommand::ApplyVideoCustomFilters,
+                    PlayerCommand::ResetVideoAdjustments,
+                    PlayerCommand::CloseMenu,
+                ]
+            );
+        })
+        .expect("render video panel test");
+    }
+
+    #[test]
+    fn gpui_video_panel_rows_accept_keyboard_focus_and_activation() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            video_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let mut reached = false;
+            for _ in 0..96 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-video-aspect").focused() == Some(true) {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "Tab navigation reaches the video aspect row");
+            window.press("enter", cx);
+            window.render_frame(cx);
+            window.press("space", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::CycleVideoAspect,
+                    PlayerCommand::CycleVideoAspect,
+                ],
+                "Enter and Space activate the focused video panel row"
+            );
+        })
+        .expect("video panel keyboard activation test");
+    }
+
+    #[test]
+    fn gpui_video_panel_fits_narrow_window_and_scrolls() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            video_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let viewport = window.viewport_size();
+            let chrome = harness
+                .chrome_bounds
+                .get()
+                .expect("chrome bounds recorded for narrow video panel");
+            let panel = window.find("player-video-panel").bounds();
+            assert!(
+                panel.left() >= px(0.0) && panel.right() <= viewport.width - px(8.0),
+                "video panel fits the 390px viewport; panel={panel:?} viewport={viewport:?}"
+            );
+            assert!(
+                panel.size.height <= px(420.0),
+                "video panel clamps to the menu max height; panel={panel:?}"
+            );
+            assert!(
+                panel.bottom() <= chrome.top() - px(7.0),
+                "narrow video panel clears the measured chrome; panel={panel:?} chrome={chrome:?}"
+            );
+            assert_menu_id_visible(window, "player-video-aspect");
+            scroll_video_to(window, cx, "player-video-filters-input");
+            assert_menu_id_visible(window, "player-video-filters-input");
+            scroll_video_to(window, cx, "player-video-reset");
+            assert_menu_id_visible(window, "player-video-reset");
+            let panel_after = window.find("player-video-panel").bounds();
+            assert!(
+                panel_after.size.height <= px(420.0)
+                    && panel_after.bottom() <= chrome.top() - px(7.0),
+                "scrolled narrow video panel still fits; panel={panel_after:?} chrome={chrome:?}"
+            );
+        })
+        .expect("narrow video panel fit test");
+    }
+
+    #[test]
+    fn gpui_video_panel_shows_invalid_custom_filter_and_apply_notes() {
+        let mut cx = TestAppContext::single();
+        let mut state = video_menu_state();
+        let invalid = VideoAdjustments {
+            custom_filters: "hflip;quit".to_string(),
+            ..VideoAdjustments::default()
+        };
+        state.preferences.video = invalid.clone();
+        state.session_overrides.video = Some(invalid);
+        state.video_note = Some("Custom filters were not applied: bad.".to_string());
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            scroll_video_to(window, cx, "player-video-note");
+            assert_menu_label(
+                window,
+                "player-video-filters-invalid",
+                CUSTOM_VIDEO_FILTERS_INVALID_NOTE,
+            );
+            assert_menu_label(
+                window,
+                "player-video-note",
+                "Custom filters were not applied: bad.",
+            );
+            scroll_video_to(window, cx, "player-video-reset");
+            assert_ne!(
+                window.find("player-video-reset").disabled(),
+                Some(true),
+                "reset is available for invalid custom filters"
+            );
+        })
+        .expect("video panel notes test");
+    }
+
+    #[test]
+    fn gpui_video_controls_are_hidden_when_capability_is_unsupported() {
+        let mut cx = TestAppContext::single();
+        let mut state = video_menu_state();
+        state.video_adjust_available = false;
+        state.active_menu = Some(PlayerMenu::Video);
+        let native_like = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(native_like.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-video-panel");
+            assert_menu_id_absent(window, "player-toggle-video");
+            assert_menu_id_visible(window, "player-toggle-tracks");
+        })
+        .expect("unsupported video capability hidden with GPUI presentation");
+
+        let mut webview_state = video_menu_state();
+        webview_state.video_adjust_available = false;
+        webview_state.active_menu = None;
+        let webview_like = open_menu_window(
+            &mut cx,
+            webview_state,
+            MenuPresentation::WebViewHtml,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(webview_like.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-video-panel");
+            assert_menu_id_absent(window, "player-toggle-video");
+        })
+        .expect("WebView hides video adjustments panel");
     }
 }

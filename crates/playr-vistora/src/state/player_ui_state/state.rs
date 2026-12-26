@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::subtitle_search::SubtitleSearchUi;
+use super::video_adjust::VideoAdjustControl;
 use super::{
     MediaInfo, PlayerPreferences, PlayerSessionOverrides, PlayerTrack, SeekDragEvent,
     SeekDragState, TrackId, ab_marker_after_set,
@@ -91,6 +92,17 @@ pub(crate) enum PlayerCommand {
     ToggleChapterList,
     ToggleOptions,
     ToggleTracks,
+    ToggleVideoAdjustments,
+    CycleVideoAspect,
+    CycleVideoCrop,
+    CycleVideoZoom,
+    CycleVideoRotation,
+    CycleVideoFlip,
+    CycleVideoDeinterlace,
+    ToggleVideoHighQualityScaling,
+    AdjustVideo(VideoAdjustControl, f32),
+    ApplyVideoCustomFilters,
+    ResetVideoAdjustments,
     /// Set loop point A at the current position.
     /// Rejected (state unchanged) when it would not stay strictly
     /// before an existing B.
@@ -169,6 +181,8 @@ pub enum PlayerMenu {
     Options,
     /// Probed chapter list.
     Chapters,
+    /// Per-video geometry, color, and custom filter adjustments.
+    Video,
 }
 
 /// Render state for the embedded player.
@@ -233,6 +247,11 @@ pub struct PlayerUiState {
     /// Whether this session's backend can run online subtitle search.
     pub subtitle_search_available: bool,
     pub(crate) subtitle_search: SubtitleSearchUi,
+    /// Whether this session's backend can apply video adjustments.
+    pub video_adjust_available: bool,
+    pub(crate) video_filter_draft: String,
+    /// Non-fatal custom video filter validation note for this session.
+    pub video_note: Option<String>,
     /// Playback speed, seeded by the shell from settings at
     /// session start and reconciled from the page's reported rate.
     pub speed: f32,
@@ -311,6 +330,9 @@ impl PlayerUiState {
             subtitle_search_note: None,
             subtitle_search_available: false,
             subtitle_search: SubtitleSearchUi::default(),
+            video_adjust_available: false,
+            video_filter_draft: String::new(),
+            video_note: None,
             speed: 1.0,
             audio_track_count: -1,
             audio_active: None,
@@ -381,13 +403,18 @@ impl PlayerUiState {
             (Some(PlayerMenu::Tracks), PlayerMenu::Tracks)
                 | (Some(PlayerMenu::Options), PlayerMenu::Options)
                 | (Some(PlayerMenu::Chapters), PlayerMenu::Chapters)
+                | (Some(PlayerMenu::Video), PlayerMenu::Video)
         )
     }
 
     /// Toggle `menu`; switches from any other open menu, closes when
-    /// already open, and is a no-op for an empty chapter list.
+    /// already open, and is a no-op for an empty chapter list or when the
+    /// backend does not support video adjustments.
     pub const fn toggle_menu(&mut self, menu: PlayerMenu) {
         if matches!(menu, PlayerMenu::Chapters) && self.chapters.is_empty() {
+            return;
+        }
+        if matches!(menu, PlayerMenu::Video) && !self.video_adjust_available {
             return;
         }
         self.active_menu = if self.is_menu_open(menu) {

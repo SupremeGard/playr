@@ -1,6 +1,6 @@
 use super::super::state::player_ui_state::{
-    SubtitleStyle, TrackId, TrackKind, next_audio_track, next_speed, next_subtitle_offset,
-    next_subtitle_size,
+    SubtitleStyle, TrackId, TrackKind, VideoAdjustments, next_audio_track, next_speed,
+    next_subtitle_offset, next_subtitle_size,
 };
 use super::PlayerShellState;
 
@@ -84,6 +84,34 @@ impl PlayerShellState {
         let style = self.ui.reset_session_subtitle_style();
         self.player_subtitle_explicit = true;
         style
+    }
+
+    pub(crate) fn mutate_video_adjustments(
+        &mut self,
+        mutate: impl FnOnce(&mut VideoAdjustments),
+    ) -> VideoAdjustments {
+        let mut adjustments = self.ui.effective_video_adjustments();
+        mutate(&mut adjustments);
+        let adjustments = self.ui.set_session_video_adjustments(adjustments);
+        self.ui.video_note = None;
+        adjustments
+    }
+
+    pub(crate) fn set_video_custom_filters(&mut self, filters: String) -> VideoAdjustments {
+        let mut adjustments = self.ui.effective_video_adjustments();
+        adjustments.custom_filters = filters;
+        let adjustments = self.ui.set_session_video_adjustments(adjustments);
+        self.ui
+            .video_filter_draft
+            .clone_from(&adjustments.custom_filters);
+        self.ui.video_note = None;
+        adjustments
+    }
+
+    pub(crate) fn reset_video_adjustments(&mut self) -> VideoAdjustments {
+        self.ui.video_filter_draft.clear();
+        self.ui.video_note = None;
+        self.ui.reset_session_video_adjustments()
     }
 
     pub(crate) const fn select_secondary_subtitle_track(
@@ -178,6 +206,45 @@ mod tests {
         assert!(ctl.toggle_subtitles());
         assert!(ctl.ui.subtitles_enabled);
         assert!(ctl.player_subtitle_explicit);
+    }
+
+    #[test]
+    fn player_ctl_video_mutations_use_session_overrides_and_reset_neutral() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.ui = PlayerUiState {
+            preferences: crate::state::player_ui_state::PlayerPreferences {
+                video: VideoAdjustments {
+                    brightness: 0.25,
+                    ..VideoAdjustments::default()
+                },
+                ..Default::default()
+            },
+            video_note: Some("old note".to_string()),
+            ..PlayerUiState::default()
+        };
+        let adjusted = ctl.mutate_video_adjustments(|video| {
+            video.zoom = crate::state::player_ui_state::ZoomMode::Double;
+            video.pan_x = 9.0;
+        });
+        assert_eq!(adjusted.brightness, 0.25, "persisted default survives");
+        assert_eq!(
+            adjusted.zoom,
+            crate::state::player_ui_state::ZoomMode::Double
+        );
+        assert_eq!(adjusted.pan_x, 1.0, "mutations are sanitized");
+        assert_eq!(ctl.ui.session_overrides.video, Some(adjusted.clone()));
+        assert_eq!(ctl.ui.video_note, None);
+
+        ctl.ui.video_filter_draft = "hflip".to_string();
+        let filtered = ctl.set_video_custom_filters("hflip".to_string());
+        assert_eq!(filtered.custom_filters, "hflip");
+        assert_eq!(ctl.ui.video_filter_draft, "hflip");
+
+        let reset = ctl.reset_video_adjustments();
+        assert_eq!(reset, VideoAdjustments::default());
+        assert_eq!(ctl.ui.effective_video_adjustments(), reset);
+        assert_eq!(ctl.ui.video_filter_draft, "");
+        assert_eq!(ctl.ui.video_note, None);
     }
 
     #[test]

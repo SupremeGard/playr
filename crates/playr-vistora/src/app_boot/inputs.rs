@@ -5,7 +5,7 @@ use super::super::app::VistoraView;
 use super::super::app_helpers::{ProfileInputs, SettingsInputs};
 use super::super::services::settings_service::UserSettings;
 use super::super::services::storage_service;
-use super::super::state::player_ui_state::PlayerCommand;
+use super::super::state::player_ui_state::{PlayerCommand, PlayerMenu};
 
 impl VistoraView {
     pub(super) fn new_explore_query(
@@ -128,6 +128,39 @@ impl VistoraView {
             language,
             vec![title_subscription, language_subscription],
         )
+    }
+
+    pub(super) fn new_player_video_filter_input(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("FFmpeg filters, e.g. hflip,eq=contrast=1.2")
+        });
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, state, event, window, cx| match event {
+                    InputEvent::Change => {
+                        this.player_ctl.ui.video_filter_draft = state.read(cx).value().to_string();
+                        if this.player_ctl.ui.is_menu_open(PlayerMenu::Video) {
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if this.player_ctl.ui.is_menu_open(PlayerMenu::Video) {
+                            this.handle_player_command(
+                                PlayerCommand::ApplyVideoCustomFilters,
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            );
+        (input, subscription)
     }
 
     pub(super) fn new_profile_inputs(window: &mut Window, cx: &mut Context<Self>) -> ProfileInputs {

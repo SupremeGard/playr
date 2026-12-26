@@ -264,6 +264,11 @@ impl VistoraView {
                 .backend
                 .capabilities()
                 .supports(super::super::player_backend::PlayerCapability::SubtitleSearch),
+            video_adjust_available: self
+                .player_ctl
+                .backend
+                .capabilities()
+                .supports(super::super::player_backend::PlayerCapability::VideoAdjustments),
             ..seeded.ui
         };
         self.page = Page::Player;

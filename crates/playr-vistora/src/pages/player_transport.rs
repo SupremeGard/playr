@@ -322,6 +322,23 @@ fn tracks_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Bu
         })
 }
 
+fn video_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
+    let open = state.is_menu_open(PlayerMenu::Video);
+    let handler = on_command.clone();
+    Button::new("player-toggle-video")
+        .ghost()
+        .small()
+        .icon(IconName::Clapperboard)
+        .accessibility_label("Video adjustments")
+        .selected(open)
+        .toggled(open)
+        .aria_expanded(open)
+        .disabled(!state.can_embed)
+        .on_click(move |_, window, cx| {
+            handler(PlayerCommand::ToggleVideoAdjustments, window, cx);
+        })
+}
+
 fn options_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.is_menu_open(PlayerMenu::Options);
     let handler = on_command.clone();
@@ -386,6 +403,9 @@ pub(crate) fn right_controls(
 
     let mut controls = vec![speed_button.into_any_element()];
     controls.push(tracks_toggle_button(state, on_command).into_any_element());
+    if state.video_adjust_available {
+        controls.push(video_toggle_button(state, on_command).into_any_element());
+    }
     controls.push(options_toggle_button(state, on_command).into_any_element());
     if !state.chapters.is_empty() {
         controls.push(chapters_toggle_button(state, on_command).into_any_element());

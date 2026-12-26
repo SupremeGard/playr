@@ -7,3 +7,4 @@ mod drag;
 mod media;
 mod menu;
 mod state;
+mod video;

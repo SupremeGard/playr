@@ -11,9 +11,12 @@ use super::super::navigation::Page;
 use super::super::player_backend::{PlayerLoopAction, TrackSelection};
 use super::super::player_shell::{ChromePhase, HoldClick, HoldInput};
 use super::super::state::player_ui_state::{
-    PlayerCommand, PlayerMenu, SeekDragEvent, TrackId, display_fraction,
-    next_subtitle_ass_override, next_subtitle_background_color, next_subtitle_outline_px,
-    next_subtitle_position, next_subtitle_shadow_px, next_subtitle_text_color,
+    PlayerCommand, PlayerMenu, SeekDragEvent, TrackId, VideoAdjustControl, adjust_video_control,
+    display_fraction, next_subtitle_ass_override, next_subtitle_background_color,
+    next_subtitle_outline_px, next_subtitle_position, next_subtitle_shadow_px,
+    next_subtitle_text_color, next_video_aspect, next_video_crop, next_video_deinterlace,
+    next_video_flip, next_video_rotation, next_video_zoom, sanitize_custom_video_filters,
+    validate_filter_chain,
 };
 
 enum TransportCommand {
@@ -56,6 +59,21 @@ enum PrefsCommand {
 }
 
 #[derive(Clone, Copy)]
+enum VideoCommand {
+    ToggleMenu,
+    CycleAspect,
+    CycleCrop,
+    CycleZoom,
+    CycleRotation,
+    CycleFlip,
+    CycleDeinterlace,
+    ToggleHighQualityScaling,
+    Adjust(VideoAdjustControl, f32),
+    ApplyCustomFilters,
+    Reset,
+}
+
+#[derive(Clone, Copy)]
 enum EpisodeNavCommand {
     CancelUpNext,
     PlayUpNextNow,
@@ -81,6 +99,7 @@ enum PlayerCommandGroup {
     SpeedHoldCancel,
     Prefs(PrefsCommand),
     EpisodeNav(EpisodeNavCommand),
+    Video(VideoCommand),
     PickSubtitleFile,
     OpenEpisodes,
     Fullscreen,
@@ -161,6 +180,21 @@ impl PlayerCommandGroup {
             PlayerCommand::SetLoopA => Self::Prefs(PrefsCommand::SetLoopA),
             PlayerCommand::SetLoopB => Self::Prefs(PrefsCommand::SetLoopB),
             PlayerCommand::ClearLoop => Self::Prefs(PrefsCommand::ClearLoop),
+            PlayerCommand::ToggleVideoAdjustments => Self::Video(VideoCommand::ToggleMenu),
+            PlayerCommand::CycleVideoAspect => Self::Video(VideoCommand::CycleAspect),
+            PlayerCommand::CycleVideoCrop => Self::Video(VideoCommand::CycleCrop),
+            PlayerCommand::CycleVideoZoom => Self::Video(VideoCommand::CycleZoom),
+            PlayerCommand::CycleVideoRotation => Self::Video(VideoCommand::CycleRotation),
+            PlayerCommand::CycleVideoFlip => Self::Video(VideoCommand::CycleFlip),
+            PlayerCommand::CycleVideoDeinterlace => Self::Video(VideoCommand::CycleDeinterlace),
+            PlayerCommand::ToggleVideoHighQualityScaling => {
+                Self::Video(VideoCommand::ToggleHighQualityScaling)
+            }
+            PlayerCommand::AdjustVideo(control, delta) => {
+                Self::Video(VideoCommand::Adjust(control, delta))
+            }
+            PlayerCommand::ApplyVideoCustomFilters => Self::Video(VideoCommand::ApplyCustomFilters),
+            PlayerCommand::ResetVideoAdjustments => Self::Video(VideoCommand::Reset),
             PlayerCommand::CancelUpNext => Self::EpisodeNav(EpisodeNavCommand::CancelUpNext),
             PlayerCommand::PlayUpNextNow => Self::EpisodeNav(EpisodeNavCommand::PlayUpNextNow),
             PlayerCommand::NextEpisode => Self::EpisodeNav(EpisodeNavCommand::NextEpisode),
@@ -261,6 +295,9 @@ impl VistoraView {
             PlayerCommandGroup::Prefs(command) => self.player_command_prefs(command, cx),
             PlayerCommandGroup::EpisodeNav(command) => {
                 self.player_command_episode_nav(command, window, cx);
+            }
+            PlayerCommandGroup::Video(command) => {
+                self.player_command_video(command, window, cx);
             }
             PlayerCommandGroup::PickSubtitleFile => Self::pick_player_subtitle_file(cx),
             PlayerCommandGroup::OpenEpisodes => self.open_player_episodes(window, cx),
@@ -584,6 +621,134 @@ impl VistoraView {
                     .apply_loop(PlayerLoopAction::Clear, cx);
             }
         }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "video command dispatch keeps every adjustment mutation and input sync in one owner"
+    )]
+    fn player_command_video(
+        &mut self,
+        command: VideoCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            VideoCommand::ToggleMenu => {
+                self.reset_player_subtitle_search();
+                self.player_ctl.ui.toggle_menu(PlayerMenu::Video);
+                if self.player_ctl.ui.is_menu_open(PlayerMenu::Video) {
+                    let filters = self
+                        .player_ctl
+                        .ui
+                        .effective_video_adjustments()
+                        .custom_filters;
+                    self.player_ctl.ui.video_filter_draft.clone_from(&filters);
+                    self.sync_player_video_filter_input(window, cx, filters);
+                }
+            }
+            VideoCommand::CycleAspect => {
+                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                    video.aspect = next_video_aspect(video.aspect);
+                });
+                self.player_ctl
+                    .backend
+                    .set_video_adjustments(&adjustments, cx);
+            }
+            VideoCommand::CycleCrop => {
+                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                    video.crop = next_video_crop(video.crop);
+                });
+                self.player_ctl
+                    .backend
+                    .set_video_adjustments(&adjustments, cx);
+            }
+            VideoCommand::CycleZoom => {
+                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                    video.zoom = next_video_zoom(video.zoom);
+                });
+                self.player_ctl
+                    .backend
+                    .set_video_adjustments(&adjustments, cx);
+            }
+            VideoCommand::CycleRotation => {
+                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                    video.rotation = next_video_rotation(video.rotation);
+                });
+                self.player_ctl
+                    .backend
+                    .set_video_adjustments(&adjustments, cx);
+            }
+            VideoCommand::CycleFlip => {
+                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                    video.flip = next_video_flip(video.flip);
+                });
+                self.player_ctl
+                    .backend
+                    .set_video_adjustments(&adjustments, cx);
+            }
+            VideoCommand::CycleDeinterlace => {
+                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                    video.deinterlace = next_video_deinterlace(video.deinterlace);
+                });
+                self.player_ctl
+                    .backend
+                    .set_video_adjustments(&adjustments, cx);
+            }
+            VideoCommand::ToggleHighQualityScaling => {
+                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                    video.high_quality_scaling = !video.high_quality_scaling;
+                });
+                self.player_ctl
+                    .backend
+                    .set_video_adjustments(&adjustments, cx);
+            }
+            VideoCommand::Adjust(control, delta) => {
+                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                    adjust_video_control(video, control, delta);
+                });
+                self.player_ctl
+                    .backend
+                    .set_video_adjustments(&adjustments, cx);
+            }
+            VideoCommand::ApplyCustomFilters => {
+                let sanitized =
+                    sanitize_custom_video_filters(&self.player_ctl.ui.video_filter_draft);
+                match validate_filter_chain(&sanitized) {
+                    Ok(()) => {
+                        let adjustments =
+                            self.player_ctl.set_video_custom_filters(sanitized.clone());
+                        self.sync_player_video_filter_input(window, cx, sanitized);
+                        self.player_ctl
+                            .backend
+                            .set_video_adjustments(&adjustments, cx);
+                    }
+                    Err(error) => {
+                        self.player_ctl.ui.video_note =
+                            Some(format!("Custom filters were not applied: {error}."));
+                    }
+                }
+            }
+            VideoCommand::Reset => {
+                let adjustments = self.player_ctl.reset_video_adjustments();
+                self.sync_player_video_filter_input(window, cx, String::new());
+                self.player_ctl
+                    .backend
+                    .set_video_adjustments(&adjustments, cx);
+            }
+        }
+    }
+
+    fn sync_player_video_filter_input(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        value: String,
+    ) {
+        let Some(input) = self.player_ctl.video_filter_input.clone() else {
+            return;
+        };
+        input.update(cx, |state, cx| state.set_value(value, window, cx));
     }
 
     fn player_command_episode_nav(

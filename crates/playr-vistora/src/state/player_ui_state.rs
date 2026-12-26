@@ -8,6 +8,7 @@ mod state;
 mod subtitle_search;
 #[cfg(test)]
 mod tests;
+mod video_adjust;
 
 pub(crate) use crate::services::playback::player_preferences::{
     AssOverride, RgbaColor, SubtitlePosition,
@@ -35,10 +36,16 @@ pub(crate) use media::{
 pub(crate) use menu::format_loop_status;
 pub(crate) use menu::{
     PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, PlayerMenuSubtitleSearchResult,
-    PlayerMenuSubtitleTrack, SubtitleSearchPhaseKind, parse_menu_action,
+    PlayerMenuSubtitleTrack, PlayerMenuVideo, SubtitleSearchPhaseKind, parse_menu_action,
     subtitle_search_result_aria_label, subtitle_search_result_detail,
 };
-pub(crate) use preferences::{PlayerPreferences, PlayerSessionOverrides, SubtitleStyle};
+#[cfg(test)]
+pub(crate) use preferences::{
+    AspectRatio, CropPreset, DeinterlaceMode, FlipMode, Rotation, ZoomMode,
+};
+pub(crate) use preferences::{
+    PlayerPreferences, PlayerSessionOverrides, SubtitleStyle, VideoAdjustments,
+};
 pub use seek::SeekDragState;
 #[cfg(test)]
 use seek::seek_target_for_fraction;
@@ -59,4 +66,16 @@ pub(crate) use subtitle_search::{
 #[cfg(test)]
 pub(crate) use subtitle_search::{
     SUBTITLE_SEARCH_EMPTY_MESSAGE, SUBTITLE_SEARCH_KEY_MISSING_MESSAGE,
+};
+pub(crate) use video_adjust::{
+    CUSTOM_VIDEO_FILTERS_INVALID_NOTE, VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP,
+    VIDEO_GAMMA_STEP, VIDEO_HUE_STEP, VIDEO_PAN_STEP, VIDEO_SATURATION_STEP, VideoAdjustControl,
+    adjust_video_control, custom_video_filters_valid, format_video_brightness,
+    format_video_contrast, format_video_gamma, format_video_hue, format_video_pan,
+    format_video_saturation, next_video_aspect, next_video_crop, next_video_deinterlace,
+    next_video_flip, next_video_rotation, next_video_zoom, sanitize_custom_video_filters,
+    validate_filter_chain, video_aspect_is_default, video_aspect_label, video_crop_is_default,
+    video_crop_label, video_deinterlace_is_default, video_deinterlace_label, video_flip_is_default,
+    video_flip_label, video_rotation_is_default, video_rotation_label, video_zoom_is_default,
+    video_zoom_label,
 };

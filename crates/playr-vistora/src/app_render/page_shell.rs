@@ -121,6 +121,7 @@ impl VistoraView {
                         title,
                         language,
                     }),
+                video_filter_input: self.player_ctl.video_filter_input.clone(),
             },
             cx,
         )

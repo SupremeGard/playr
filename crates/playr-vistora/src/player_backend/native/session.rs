@@ -13,11 +13,15 @@ use super::observed::{
     parse_tracks,
 };
 use super::render::{DecodeMode, RenderBackend, RenderThread, SourceControl};
-use super::rotation::{Rotation, RotationMechanism, RotationPlan};
+use super::rotation::RotationMechanism;
+use super::video_adjust::{
+    VideoAdjustPlan, VideoPlanAttempt, VideoPlanOutcome, decode_mode_for_video_plan,
+    plan_video_attempt, reconcile_video_plan_attempt,
+};
 use crate::services::stream_format_service::mpv_source_path;
 use crate::state::player_ui_state::{
     AssOverride, ChapterUi, MediaInfo, PlayerTrack, RgbaColor, SubtitlePosition, SubtitleStyle,
-    TrackKind, clamp_speed, clamp_volume, next_subtitle_offset,
+    TrackKind, VideoAdjustments, clamp_speed, clamp_volume, next_subtitle_offset,
 };
 
 pub(crate) use super::observed::summarize_track_list;
@@ -351,6 +355,7 @@ pub(crate) enum NativeCommand {
     SetSubtitleOffset(f64),
     SetSubtitleSize(u32),
     SetSubtitleStyle(Box<SubtitleStyle>),
+    SetVideoAdjustments(Box<VideoAdjustments>),
     SetSpeed(f32),
     SelectTrack(TrackSelection),
     ApplyLoop(PlayerLoopAction),
@@ -528,6 +533,16 @@ fn send_reply(reply: Sender<PlayerStatePayload>, json: String) {
     }
 }
 
+struct ScalerBaseline {
+    scale: Option<String>,
+    dscale: Option<String>,
+    cscale: Option<String>,
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent native session flags track load, subtitles, end state, hwdec logs, and video scaling"
+)]
 struct NativeSession {
     render: Option<RenderThread>,
     mpv: Mpv,
@@ -544,7 +559,12 @@ struct NativeSession {
     ended: bool,
     hwdec_current: Option<String>,
     rotation_mechanism: RotationMechanism,
-    applied_rotation: RotationPlan,
+    base_decode_mode: DecodeMode,
+    active_decode_mode: DecodeMode,
+    video_adjustments: VideoAdjustments,
+    applied_video_plan: Option<VideoAdjustPlan>,
+    high_quality_scaler_active: bool,
+    scaler_baseline: ScalerBaseline,
 }
 
 impl NativeSession {
@@ -560,10 +580,14 @@ impl NativeSession {
         let source_control = backend.source_control();
         let mpv = create_mpv(decode_mode)?;
         if rotation_mechanism == RotationMechanism::VideoRotateProperty {
-            let initial_value = RotationPlan::default().user_video_rotate_property_value();
-            mpv.set_property_string("video-rotate", initial_value)
+            mpv.set_property_string("video-rotate", "0")
                 .map_err(NativeFailure::decoder_init)?;
         }
+        let scaler_baseline = ScalerBaseline {
+            scale: mpv.get_property_string("scale"),
+            dscale: mpv.get_property_string("dscale"),
+            cscale: mpv.get_property_string("cscale"),
+        };
         observe_properties(&mpv);
         let render =
             RenderThread::spawn(mpv.handle_addr(), backend).map_err(NativeFailure::decoder_init)?;
@@ -588,7 +612,12 @@ impl NativeSession {
             ended: false,
             hwdec_current: None,
             rotation_mechanism,
-            applied_rotation: RotationPlan::default(),
+            base_decode_mode: decode_mode,
+            active_decode_mode: decode_mode,
+            video_adjustments: VideoAdjustments::default(),
+            applied_video_plan: None,
+            high_quality_scaler_active: false,
+            scaler_baseline,
         };
         if let Err(error) = session.wait_render_ready() {
             if let Err(cleanup) = session.shutdown_render() {
@@ -690,7 +719,8 @@ impl NativeSession {
         self.apply_subtitle_style_properties();
         self.apply_subtitle_margin();
         self.apply_pending_subtitle();
-        self.refresh_rotation();
+        self.applied_video_plan = None;
+        self.apply_video_plan();
     }
 
     fn handle_property_change(&mut self, name: &str, value: NodeValue) {
@@ -713,82 +743,168 @@ impl NativeSession {
         if matches!(name, "track-list" | "chapter-list") {
             tracing::info!(property = name, "native observed property updated");
         }
-        let rotation_related = matches!(name, "track-list" | "video-params" | "vid");
+        let video_plan_related = matches!(
+            name,
+            "track-list" | "video-params" | "vid" | "width" | "height"
+        );
         self.properties.apply(name, value);
-        if rotation_related && self.file_loaded {
-            self.refresh_rotation();
+        if video_plan_related && self.file_loaded {
+            self.apply_video_plan();
         }
     }
 
-    fn apply_rotation_plan(&mut self, plan: RotationPlan) {
-        if self.applied_rotation == plan {
+    fn current_video_plan_attempt(&self) -> VideoPlanAttempt {
+        plan_video_attempt(
+            &self.video_adjustments,
+            self.rotation_mechanism,
+            observed_video_rotation(&self.properties),
+            self.observed_video_size(),
+        )
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "observed mpv video dimensions are checked finite, positive, and rounded to u32"
+    )]
+    fn observed_video_size(&self) -> Option<(u32, u32)> {
+        let width = self
+            .properties
+            .width
+            .filter(|value| value.is_finite() && *value >= 2.0)?;
+        let height = self
+            .properties
+            .height
+            .filter(|value| value.is_finite() && *value >= 2.0)?;
+        Some((width.round() as u32, height.round() as u32))
+    }
+
+    fn apply_video_plan(&mut self) {
+        let attempt = self.current_video_plan_attempt();
+        self.apply_video_plan_attempt(attempt);
+    }
+
+    fn apply_video_plan_attempt(&mut self, attempt: VideoPlanAttempt) {
+        let primary_target = decode_mode_for_video_plan(self.base_decode_mode, &attempt.primary);
+        if self.applied_video_plan.as_ref() == Some(&attempt.primary)
+            && self.active_decode_mode == primary_target
+            && attempt.primary.high_quality_scaling == self.high_quality_scaler_active
+        {
             return;
         }
-        match self.rotation_mechanism {
-            RotationMechanism::VideoRotateProperty => {
-                let value = plan.user_video_rotate_property_value();
-                if self.applied_rotation.user_video_rotate_property_value() == value {
-                    self.applied_rotation = plan;
-                    let rotation = plan.effective();
-                    if rotation != Rotation::None {
-                        tracing::info!(
-                            rotation_degrees = rotation.degrees(),
-                            property = "video-rotate",
-                            value,
-                            "native video rotation uses container metadata"
-                        );
-                    }
-                    return;
-                }
-                match self.mpv.set_property_string("video-rotate", value) {
+        let previous_plan = self.applied_video_plan.clone();
+        let outcome = {
+            let mpv = &self.mpv;
+            reconcile_video_plan_attempt(
+                self.base_decode_mode,
+                self.active_decode_mode,
+                previous_plan.as_ref(),
+                &attempt,
+                |mode| match mpv.set_property_string("hwdec", mode.hwdec()) {
                     Ok(()) => {
-                        self.applied_rotation = plan;
-                        let rotation = plan.effective();
-                        if rotation != Rotation::None {
-                            tracing::info!(
-                                rotation_degrees = rotation.degrees(),
-                                property = "video-rotate",
-                                value,
-                                "native video rotation property applied"
-                            );
-                        }
+                        tracing::info!(
+                            hwdec = mode.hwdec(),
+                            "native video decode mode changed for video adjustments"
+                        );
+                        true
                     }
                     Err(error) => {
                         tracing::warn!(
-                            "native video rotation property video-rotate={value:?} failed: {error}"
+                            %error,
+                            hwdec = mode.hwdec(),
+                            "native video hwdec update failed"
                         );
+                        false
                     }
-                }
-            }
-            RotationMechanism::TransposeFilter => {
-                if self.applied_rotation.filter_string() == plan.filter_string() {
-                    self.applied_rotation = plan;
-                    return;
-                }
-                let value = plan.filter_string().unwrap_or("");
-                match self.mpv.set_property_string("vf", value) {
-                    Ok(()) => {
-                        self.applied_rotation = plan;
-                        let rotation = plan.effective();
-                        if rotation != Rotation::None {
-                            tracing::info!(
-                                rotation_degrees = rotation.degrees(),
-                                filter = value,
-                                "native video rotation filter applied"
-                            );
-                        }
-                    }
+                },
+                |filters| match mpv.set_property_string("vf", filters) {
+                    Ok(()) => true,
                     Err(error) => {
-                        tracing::warn!("native video rotation filter {value:?} failed: {error}");
+                        tracing::warn!(
+                            %error,
+                            filters = %filters,
+                            "native video filter chain rejected"
+                        );
+                        false
                     }
+                },
+            )
+        };
+        let (plan, used_fallback) = match outcome {
+            VideoPlanOutcome::Applied {
+                plan,
+                decode_mode,
+                used_fallback,
+            } => {
+                self.active_decode_mode = decode_mode;
+                (plan, used_fallback)
+            }
+            VideoPlanOutcome::RolledBack {
+                decode_mode,
+                restored,
+            } => {
+                self.active_decode_mode = decode_mode;
+                if !restored {
+                    self.applied_video_plan = None;
                 }
+                tracing::warn!(
+                    restored,
+                    "native video adjustments could not be applied; restored previous video state"
+                );
+                return;
+            }
+        };
+        if used_fallback {
+            tracing::warn!(
+                filters = ?plan.filter_chain,
+                "native custom video filters rejected by mpv; applied fallback without custom filters"
+            );
+        }
+        if !plan.high_quality_scaling && self.high_quality_scaler_active {
+            self.restore_scaler_baseline();
+        }
+        for (property, value) in &plan.properties {
+            if let Err(error) = self.mpv.set_property_string(property, value) {
+                tracing::warn!(
+                    property = %property,
+                    value = %value,
+                    %error,
+                    "native video adjustment property rejected"
+                );
             }
         }
+        if plan.high_quality_scaling {
+            self.high_quality_scaler_active = true;
+        }
+        let target_hwdec = decode_mode_for_video_plan(self.base_decode_mode, &plan).hwdec();
+        tracing::info!(
+            filters = ?plan.filter_chain,
+            hwdec = target_hwdec,
+            high_quality_scaling = plan.high_quality_scaling,
+            fallback = used_fallback,
+            "native video adjustments applied"
+        );
+        self.applied_video_plan = Some(plan);
     }
 
-    fn refresh_rotation(&mut self) {
-        let metadata = observed_video_rotation(&self.properties);
-        self.apply_rotation_plan(RotationPlan::new(metadata, Rotation::None));
+    fn restore_scaler_baseline(&mut self) {
+        let baseline = [
+            ("scale", self.scaler_baseline.scale.clone()),
+            ("dscale", self.scaler_baseline.dscale.clone()),
+            ("cscale", self.scaler_baseline.cscale.clone()),
+        ];
+        for (property, value) in baseline {
+            let Some(value) = value else { continue };
+            if let Err(error) = self.mpv.set_property_string(property, &value) {
+                tracing::warn!(
+                    property,
+                    value = %value,
+                    %error,
+                    "native video scaler reset rejected"
+                );
+            }
+        }
+        self.high_quality_scaler_active = false;
     }
 
     fn apply_subtitle_margin(&self) {
@@ -881,10 +997,13 @@ impl NativeSession {
             .subtitle_url
             .as_deref()
             .and_then(subtitle_source_path);
-        self.apply_rotation_plan(RotationPlan::default());
         self.properties.track_list = None;
         self.properties.video_params = None;
         self.properties.vid = None;
+        self.properties.width = None;
+        self.properties.height = None;
+        self.applied_video_plan = None;
+        self.apply_video_plan();
         log_command_error(
             "clear secondary subtitle",
             self.mpv.set_property_string("secondary-sid", "no"),
@@ -946,6 +1065,9 @@ impl NativeSession {
                 );
             }
             NativeCommand::SetSubtitleStyle(style) => self.apply_subtitle_style(&style),
+            NativeCommand::SetVideoAdjustments(adjustments) => {
+                self.apply_video_adjustments(&adjustments);
+            }
             NativeCommand::SetSpeed(speed) => {
                 log_command_error(
                     "set speed",
@@ -1097,6 +1219,12 @@ impl NativeSession {
         let mut style = prefs.preferences.subtitle_style.clone();
         style.size_percent = prefs.subtitle_size_percent;
         self.apply_subtitle_style(&style);
+        self.apply_video_adjustments(&prefs.preferences.video);
+    }
+
+    fn apply_video_adjustments(&mut self, adjustments: &VideoAdjustments) {
+        self.video_adjustments = adjustments.sanitized();
+        self.apply_video_plan();
     }
 
     fn observe_state(&mut self) -> NativeObservations {

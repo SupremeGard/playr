@@ -3,7 +3,8 @@ use super::state::PlayerUiState;
 use crate::services::settings_service::sanitize_subtitle_delay_secs;
 
 pub(crate) use crate::services::playback::player_preferences::{
-    AudioEffects, PlaybackExtras, PlayerPreferences, SubtitleStyle, VideoAdjustments,
+    AspectRatio, AudioEffects, CropPreset, DeinterlaceMode, FlipMode, PlaybackExtras,
+    PlayerPreferences, Rotation, SubtitleStyle, VideoAdjustments, ZoomMode,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -73,12 +74,72 @@ impl PlayerUiState {
                 .unwrap_or(self.subtitle_offset_secs),
         )
     }
+
+    pub(crate) fn effective_video_adjustments(&self) -> VideoAdjustments {
+        self.effective_preferences().video
+    }
+
+    pub(crate) fn set_session_video_adjustments(
+        &mut self,
+        adjustments: VideoAdjustments,
+    ) -> VideoAdjustments {
+        let adjustments = adjustments.sanitized();
+        self.session_overrides.video = Some(adjustments.clone());
+        adjustments
+    }
+
+    pub(crate) fn reset_session_video_adjustments(&mut self) -> VideoAdjustments {
+        let mut neutral = self.effective_video_adjustments();
+        neutral.reset();
+        self.session_overrides.video = Some(neutral.clone());
+        neutral
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::player_ui_state::SubtitlePosition;
+
+    #[test]
+    fn video_session_overrides_resolve_sanitize_and_reset_to_neutral() {
+        let defaults = PlayerPreferences {
+            video: VideoAdjustments {
+                aspect: AspectRatio::Wide21x9,
+                brightness: 0.25,
+                ..VideoAdjustments::default()
+            },
+            ..PlayerPreferences::default()
+        };
+        let mut state = PlayerUiState {
+            preferences: defaults,
+            ..PlayerUiState::default()
+        };
+        assert_eq!(
+            state.effective_video_adjustments().aspect,
+            AspectRatio::Wide21x9,
+            "persisted defaults seed the effective video adjustments"
+        );
+        let changed = state.set_session_video_adjustments(VideoAdjustments {
+            flip: FlipMode::Both,
+            pan_x: 9.0,
+            custom_filters: "  hflip\r\nvflip ".to_string(),
+            ..VideoAdjustments::default()
+        });
+        assert_eq!(changed.pan_x, 1.0, "session adjustments are sanitized");
+        assert_eq!(changed.custom_filters, "hflip vflip");
+        assert_eq!(state.session_overrides.video, Some(changed.clone()));
+        assert_eq!(state.effective_video_adjustments(), changed);
+
+        let reset = state.reset_session_video_adjustments();
+        assert_eq!(
+            reset,
+            VideoAdjustments::default(),
+            "reset all returns neutral values"
+        );
+        assert_eq!(state.effective_video_adjustments(), reset);
+        assert_eq!(state.session_overrides.video, Some(reset));
+    }
 
     #[test]
     fn resolved_uses_defaults_until_session_overrides_are_set() {

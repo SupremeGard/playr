@@ -79,6 +79,9 @@ pub(crate) struct VideoAdjustments {
     pub(crate) saturation: f32,
     pub(crate) gamma: f32,
     pub(crate) hue: f32,
+    pub(crate) pan_x: f32,
+    pub(crate) pan_y: f32,
+    pub(crate) high_quality_scaling: bool,
     pub(crate) custom_filters: String,
 }
 
@@ -96,6 +99,9 @@ impl Default for VideoAdjustments {
             saturation: 1.0,
             gamma: 1.0,
             hue: 0.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            high_quality_scaling: false,
             custom_filters: String::new(),
         }
     }
@@ -115,9 +121,190 @@ impl VideoAdjustments {
             saturation: clamp_finite(self.saturation, 1.0, 0.0, 2.0),
             gamma: clamp_finite(self.gamma, 1.0, 0.1, 3.0),
             hue: clamp_finite(self.hue, 0.0, -180.0, 180.0),
+            pan_x: clamp_finite(self.pan_x, 0.0, -1.0, 1.0),
+            pan_y: clamp_finite(self.pan_y, 0.0, -1.0, 1.0),
+            high_quality_scaling: self.high_quality_scaling,
             custom_filters: sanitize_filter_text(&self.custom_filters),
         }
     }
+
+    pub(crate) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    #[must_use]
+    pub(crate) fn is_neutral(&self) -> bool {
+        self.sanitized() == Self::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VideoFilterError {
+    ControlCharacter,
+    ForbiddenCharacter(char),
+    UnbalancedParentheses,
+    EmptyFilter,
+    InvalidFilterName,
+    ForbiddenFilter,
+    EmptyFilterArgument,
+    ForbiddenFilterArgument,
+    UrlNotAllowed,
+    TooLong,
+}
+
+impl VideoFilterError {
+    #[must_use]
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
+            Self::ControlCharacter => "filter text cannot contain control characters",
+            Self::ForbiddenCharacter(_) => "filter text contains a disallowed character",
+            Self::UnbalancedParentheses => "filter text has unbalanced parentheses",
+            Self::EmptyFilter => "filter chain contains an empty filter",
+            Self::InvalidFilterName => "filter names must use letters, digits, `_`, or `-`",
+            Self::ForbiddenFilter => "this filter is not allowed in custom video filters",
+            Self::EmptyFilterArgument => "filter arguments cannot be empty",
+            Self::ForbiddenFilterArgument => "filter arguments contain disallowed characters",
+            Self::UrlNotAllowed => "URLs are not allowed in custom video filters",
+            Self::TooLong => "filter text is too long",
+        }
+    }
+}
+
+impl std::fmt::Display for VideoFilterError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ForbiddenCharacter(ch) => write!(
+                formatter,
+                "filter text contains a disallowed character ({ch:?})"
+            ),
+            _ => formatter.write_str(self.message()),
+        }
+    }
+}
+
+impl std::error::Error for VideoFilterError {}
+
+const FORBIDDEN_FILTER_NAME_PARTS: [&str; 18] = [
+    "movie",
+    "amovie",
+    "subtitles",
+    "ass",
+    "sub",
+    "drawtext",
+    "sendcmd",
+    "asendcmd",
+    "zmq",
+    "opencl",
+    "vulkan",
+    "frei0r",
+    "ladspa",
+    "lv2",
+    "dnn",
+    "lavfi",
+    "concat",
+    "streamselect",
+];
+const FORBIDDEN_FILTER_ARG_CHARS: [char; 12] =
+    [';', '|', '&', '$', '`', '\\', '<', '>', '[', ']', '{', '}'];
+const FORBIDDEN_FILTER_SCHEMES: [&str; 9] = [
+    "://", "http:", "https:", "ftp:", "file:", "smb:", "data:", "concat:", "av:",
+];
+
+pub(crate) fn validate_filter_chain(value: &str) -> Result<(), VideoFilterError> {
+    if value.chars().count() > MAX_FILTER_CHARS {
+        return Err(VideoFilterError::TooLong);
+    }
+    if value.chars().any(char::is_control) {
+        return Err(VideoFilterError::ControlCharacter);
+    }
+    if value.trim().is_empty() {
+        return Ok(());
+    }
+    for ch in value.chars() {
+        if FORBIDDEN_FILTER_ARG_CHARS.contains(&ch) || ch == '"' || ch == '\'' {
+            return Err(VideoFilterError::ForbiddenCharacter(ch));
+        }
+    }
+    let mut depth: i32 = 0;
+    for ch in value.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(VideoFilterError::UnbalancedParentheses);
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return Err(VideoFilterError::UnbalancedParentheses);
+    }
+    let lower = value.to_ascii_lowercase();
+    if FORBIDDEN_FILTER_SCHEMES
+        .iter()
+        .any(|scheme| lower.contains(scheme))
+    {
+        return Err(VideoFilterError::UrlNotAllowed);
+    }
+    for segment in value.split(',') {
+        let filter = segment.trim();
+        if filter.is_empty() {
+            return Err(VideoFilterError::EmptyFilter);
+        }
+        if filter.chars().any(char::is_whitespace) {
+            return Err(VideoFilterError::InvalidFilterName);
+        }
+        let (name, args) = match filter.split_once('=') {
+            Some((name, args)) => (name, Some(args)),
+            None => (filter, None),
+        };
+        if !valid_filter_name(name) {
+            return Err(VideoFilterError::InvalidFilterName);
+        }
+        if FORBIDDEN_FILTER_NAME_PARTS
+            .iter()
+            .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
+        {
+            return Err(VideoFilterError::ForbiddenFilter);
+        }
+        if let Some(args) = args {
+            if args.is_empty() {
+                return Err(VideoFilterError::EmptyFilterArgument);
+            }
+            if args.chars().any(|ch| !safe_filter_argument_char(ch)) {
+                return Err(VideoFilterError::ForbiddenFilterArgument);
+            }
+            let args_lower = args.to_ascii_lowercase();
+            if FORBIDDEN_FILTER_SCHEMES
+                .iter()
+                .any(|scheme| args_lower.contains(scheme))
+            {
+                return Err(VideoFilterError::UrlNotAllowed);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn valid_filter_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name.as_bytes()[0].is_ascii_alphabetic()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+const fn safe_filter_argument_char(ch: char) -> bool {
+    !ch.is_whitespace()
+        && !ch.is_control()
+        && (ch.is_ascii_alphanumeric()
+            || matches!(
+                ch,
+                ':' | '=' | ',' | '.' | '_' | '-' | '+' | '*' | '/' | '(' | ')' | '%' | '^' | '~'
+            ))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,7 +620,7 @@ fn sanitize_text(value: &str, max_chars: usize) -> String {
         .to_string()
 }
 
-fn sanitize_filter_text(value: &str) -> String {
+pub(crate) fn sanitize_filter_text(value: &str) -> String {
     let flattened: String = value
         .chars()
         .map(|ch| if ch.is_control() { ' ' } else { ch })
@@ -457,6 +644,9 @@ mod tests {
         assert_eq!(defaults.video.saturation, 1.0);
         assert_eq!(defaults.video.gamma, 1.0);
         assert_eq!(defaults.video.hue, 0.0);
+        assert_eq!(defaults.video.pan_x, 0.0);
+        assert_eq!(defaults.video.pan_y, 0.0);
+        assert!(!defaults.video.high_quality_scaling);
         assert_eq!(defaults.subtitle_style.size_percent, 100);
         assert_eq!(defaults.subtitle_style.position, SubtitlePosition::Bottom);
         assert_eq!(defaults.subtitle_style.ass_override, AssOverride::Scale);
@@ -478,6 +668,9 @@ mod tests {
                 saturation: -2.0,
                 gamma: f32::INFINITY,
                 hue: -999.0,
+                pan_x: 4.0,
+                pan_y: f32::NAN,
+                high_quality_scaling: true,
                 custom_filters: "  scale=2\r\n\tcrop=1:1  ".to_string(),
                 ..VideoAdjustments::default()
             },
@@ -512,6 +705,9 @@ mod tests {
         assert_eq!(raw.video.saturation, 0.0);
         assert_eq!(raw.video.gamma, 1.0);
         assert_eq!(raw.video.hue, -180.0);
+        assert_eq!(raw.video.pan_x, 1.0);
+        assert_eq!(raw.video.pan_y, 0.0);
+        assert!(raw.video.high_quality_scaling);
         assert_eq!(raw.video.custom_filters, "scale=2 crop=1:1");
         assert_eq!(raw.subtitle_style.font_family, "FiraSans");
         assert_eq!(raw.subtitle_style.size_percent, 300);
@@ -528,6 +724,121 @@ mod tests {
         assert_eq!(raw.audio_effects.pitch_semitones, 12.0);
         assert_eq!(raw.audio_effects.custom_filters, "volume=2");
         assert_eq!(raw.playback.seek_step_secs, 10);
+    }
+
+    #[test]
+    fn video_filter_validation_accepts_safe_chains_and_rejects_unsafe_or_malformed() {
+        for valid in [
+            "",
+            "hflip",
+            "vflip",
+            "transpose=clock,hflip,yadif",
+            "scale=2,crop=1:1",
+            "eq=brightness=0.1:contrast=1.2:saturation=1.1",
+            "hflip, vflip",
+            "rotate=PI/2:ow=rotw(PI/2):oh=roth(PI/2)",
+        ] {
+            assert_eq!(
+                validate_filter_chain(valid),
+                Ok(()),
+                "valid chain {valid:?}"
+            );
+        }
+
+        for (invalid, expected) in [
+            ("hflip\r\nvflip", VideoFilterError::ControlCharacter),
+            ("hflip;quit", VideoFilterError::ForbiddenCharacter(';')),
+            ("hflip|quit", VideoFilterError::ForbiddenCharacter('|')),
+            ("hflip && quit", VideoFilterError::ForbiddenCharacter('&')),
+            ("hflip,$(cmd)", VideoFilterError::ForbiddenCharacter('$')),
+            ("hflip,`cmd`", VideoFilterError::ForbiddenCharacter('`')),
+            ("movie=/tmp/a.mp4", VideoFilterError::ForbiddenFilter),
+            ("amovie=/tmp/a.wav", VideoFilterError::ForbiddenFilter),
+            ("subtitles=/tmp/a.srt", VideoFilterError::ForbiddenFilter),
+            ("drawtext=text=hi", VideoFilterError::ForbiddenFilter),
+            ("lavfi=[hflip]", VideoFilterError::ForbiddenCharacter('[')),
+            ("sendcmd=c=/tmp/a", VideoFilterError::ForbiddenFilter),
+            ("scale=2,http://evil", VideoFilterError::UrlNotAllowed),
+            ("scale=2,file:///tmp/x", VideoFilterError::UrlNotAllowed),
+            ("scale=(2", VideoFilterError::UnbalancedParentheses),
+            ("scale=2)", VideoFilterError::UnbalancedParentheses),
+            ("hflip,,vflip", VideoFilterError::EmptyFilter),
+            (",hflip", VideoFilterError::EmptyFilter),
+            ("hflip,", VideoFilterError::EmptyFilter),
+            ("scale=2 crop=1:1", VideoFilterError::InvalidFilterName),
+            ("9bad=1", VideoFilterError::InvalidFilterName),
+            ("bad name=1", VideoFilterError::InvalidFilterName),
+            ("scale=", VideoFilterError::EmptyFilterArgument),
+            ("scale=2\"x\"", VideoFilterError::ForbiddenCharacter('"')),
+            ("scale=2;crop=1", VideoFilterError::ForbiddenCharacter(';')),
+        ] {
+            assert_eq!(
+                validate_filter_chain(invalid),
+                Err(expected),
+                "invalid chain {invalid:?}"
+            );
+        }
+        let too_long = "h".repeat(MAX_FILTER_CHARS + 1);
+        assert_eq!(
+            validate_filter_chain(&too_long),
+            Err(VideoFilterError::TooLong)
+        );
+        assert_ne!(VideoFilterError::InvalidFilterName.to_string(), "");
+    }
+
+    #[test]
+    fn video_adjust_reset_returns_to_neutral_defaults() {
+        let mut video = VideoAdjustments {
+            aspect: AspectRatio::Wide21x9,
+            crop: CropPreset::Fill,
+            zoom: ZoomMode::Double,
+            rotation: Rotation::Clockwise180,
+            flip: FlipMode::Both,
+            deinterlace: DeinterlaceMode::Yadif,
+            brightness: 0.5,
+            contrast: 1.4,
+            saturation: 1.3,
+            gamma: 1.6,
+            hue: 45.0,
+            pan_x: 0.4,
+            pan_y: -0.3,
+            high_quality_scaling: true,
+            custom_filters: "hflip".to_string(),
+        };
+        assert!(!video.is_neutral());
+        video.reset();
+        assert_eq!(video, VideoAdjustments::default());
+        assert!(video.is_neutral());
+    }
+
+    #[test]
+    fn json_roundtrip_video_pan_quality_and_legacy_defaults() {
+        let custom = PlayerPreferences {
+            video: VideoAdjustments {
+                aspect: AspectRatio::Wide21x9,
+                pan_x: 0.5,
+                pan_y: -0.25,
+                high_quality_scaling: true,
+                custom_filters: "hflip,eq=contrast=1.1".to_string(),
+                ..VideoAdjustments::default()
+            },
+            ..PlayerPreferences::default()
+        };
+        let value = custom.to_json_value();
+        assert_eq!(value["video"]["pan_x"], 0.5);
+        assert_eq!(value["video"]["pan_y"], -0.25);
+        assert_eq!(value["video"]["high_quality_scaling"], true);
+        assert_eq!(value["video"]["custom_filters"], "hflip,eq=contrast=1.1");
+        assert_eq!(PlayerPreferences::from_json_value(Some(&value)), custom);
+
+        let legacy = PlayerPreferences::from_json_value(Some(&json!({
+            "video": { "aspect": "wide21x9", "brightness": 0.1 }
+        })));
+        assert_eq!(legacy.video.aspect, AspectRatio::Wide21x9);
+        assert_eq!(legacy.video.pan_x, 0.0);
+        assert_eq!(legacy.video.pan_y, 0.0);
+        assert!(!legacy.video.high_quality_scaling);
+        assert_eq!(legacy.video.custom_filters, "");
     }
 
     #[test]

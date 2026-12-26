@@ -4,10 +4,15 @@ use serde::Serialize;
 
 use super::{
     ChapterUi, PlayerCommand, PlayerMenu, PlayerTrack, PlayerUiState, SUBTITLE_OFFSET_MAX_SECS,
-    SUBTITLE_OFFSET_STEP_SECS, SubtitleSearchPhase, TrackId, TrackKind, current_chapter_index,
-    format_audio_track_label_with_tracks, format_clock, format_subtitle_offset, format_subtitle_px,
-    format_subtitle_size_percent, subtitle_ass_override_label, subtitle_background_color_label,
-    subtitle_position_label, subtitle_text_color_label,
+    SUBTITLE_OFFSET_STEP_SECS, SubtitleSearchPhase, TrackId, TrackKind, VideoAdjustments,
+    current_chapter_index, format_audio_track_label_with_tracks, format_clock,
+    format_subtitle_offset, format_subtitle_px, format_subtitle_size_percent,
+    format_video_brightness, format_video_contrast, format_video_gamma, format_video_hue,
+    format_video_pan, format_video_saturation, subtitle_ass_override_label,
+    subtitle_background_color_label, subtitle_position_label, subtitle_text_color_label,
+    video_aspect_is_default, video_aspect_label, video_crop_is_default, video_crop_label,
+    video_deinterlace_is_default, video_deinterlace_label, video_flip_is_default, video_flip_label,
+    video_rotation_is_default, video_rotation_label, video_zoom_is_default, video_zoom_label,
 };
 use crate::services::playback::subtitle_search_service::SubtitleSearchResult;
 
@@ -44,6 +49,7 @@ pub(crate) enum PlayerMenuKind {
     Tracks,
     Options,
     Chapters,
+    Video,
 }
 
 impl From<PlayerMenu> for PlayerMenuKind {
@@ -52,6 +58,7 @@ impl From<PlayerMenu> for PlayerMenuKind {
             PlayerMenu::Tracks => Self::Tracks,
             PlayerMenu::Options => Self::Options,
             PlayerMenu::Chapters => Self::Chapters,
+            PlayerMenu::Video => Self::Video,
         }
     }
 }
@@ -154,6 +161,78 @@ pub(crate) fn subtitle_search_result_aria_label(result: &PlayerMenuSubtitleSearc
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
+    reason = "flat serializable video menu model carries independent toggle flags"
+)]
+pub(crate) struct PlayerMenuVideo {
+    pub(crate) aspect_label: String,
+    pub(crate) aspect_selected: bool,
+    pub(crate) crop_label: String,
+    pub(crate) crop_selected: bool,
+    pub(crate) zoom_label: String,
+    pub(crate) zoom_selected: bool,
+    pub(crate) rotation_label: String,
+    pub(crate) rotation_selected: bool,
+    pub(crate) flip_label: String,
+    pub(crate) flip_selected: bool,
+    pub(crate) deinterlace_label: String,
+    pub(crate) deinterlace_selected: bool,
+    pub(crate) pan_x_label: String,
+    pub(crate) pan_y_label: String,
+    pub(crate) brightness_label: String,
+    pub(crate) contrast_label: String,
+    pub(crate) saturation_label: String,
+    pub(crate) gamma_label: String,
+    pub(crate) hue_label: String,
+    pub(crate) high_quality_scaling: bool,
+    pub(crate) high_quality_label: String,
+    pub(crate) custom_filters: String,
+    pub(crate) custom_filters_valid: bool,
+    pub(crate) reset_enabled: bool,
+    pub(crate) note: Option<String>,
+}
+
+impl PlayerMenuVideo {
+    pub(crate) fn from_adjustments(adjustments: &VideoAdjustments, note: Option<String>) -> Self {
+        let adjustments = adjustments.sanitized();
+        let custom_filters_valid = super::custom_video_filters_valid(&adjustments.custom_filters);
+        let reset_enabled = !adjustments.is_neutral();
+        Self {
+            aspect_label: video_aspect_label(adjustments.aspect).to_string(),
+            aspect_selected: !video_aspect_is_default(adjustments.aspect),
+            crop_label: video_crop_label(adjustments.crop).to_string(),
+            crop_selected: !video_crop_is_default(adjustments.crop),
+            zoom_label: video_zoom_label(adjustments.zoom).to_string(),
+            zoom_selected: !video_zoom_is_default(adjustments.zoom),
+            rotation_label: video_rotation_label(adjustments.rotation).to_string(),
+            rotation_selected: !video_rotation_is_default(adjustments.rotation),
+            flip_label: video_flip_label(adjustments.flip).to_string(),
+            flip_selected: !video_flip_is_default(adjustments.flip),
+            deinterlace_label: video_deinterlace_label(adjustments.deinterlace).to_string(),
+            deinterlace_selected: !video_deinterlace_is_default(adjustments.deinterlace),
+            pan_x_label: format_video_pan(adjustments.pan_x),
+            pan_y_label: format_video_pan(adjustments.pan_y),
+            brightness_label: format_video_brightness(adjustments.brightness),
+            contrast_label: format_video_contrast(adjustments.contrast),
+            saturation_label: format_video_saturation(adjustments.saturation),
+            gamma_label: format_video_gamma(adjustments.gamma),
+            hue_label: format_video_hue(adjustments.hue),
+            high_quality_scaling: adjustments.high_quality_scaling,
+            high_quality_label: if adjustments.high_quality_scaling {
+                "On".to_string()
+            } else {
+                "Off".to_string()
+            },
+            custom_filters: adjustments.custom_filters,
+            custom_filters_valid,
+            reset_enabled,
+            note,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
     reason = "independent menu state flags (embed, subtitle availability/enabled, two offset limits) sent as a flat view model"
 )]
 pub(crate) struct PlayerMenuModel {
@@ -199,6 +278,8 @@ pub(crate) struct PlayerMenuModel {
     pub(crate) loop_status: Option<String>,
     pub(crate) chapters: Vec<PlayerMenuChapter>,
     pub(crate) current_chapter: Option<usize>,
+    pub(crate) video_adjust_available: bool,
+    pub(crate) video: Option<PlayerMenuVideo>,
 }
 
 impl PlayerMenuModel {
@@ -217,6 +298,14 @@ impl PlayerMenuModel {
         let loop_b = usable_marker(state.loop_b);
         let is_chapters = matches!(menu, PlayerMenu::Chapters);
         let is_tracks = matches!(menu, PlayerMenu::Tracks);
+        let is_video = matches!(menu, PlayerMenu::Video);
+        let video_adjust_available = state.video_adjust_available;
+        let video = (is_video && video_adjust_available).then(|| {
+            PlayerMenuVideo::from_adjustments(
+                &state.effective_video_adjustments(),
+                state.video_note.clone(),
+            )
+        });
         let selected_subtitle_id = state.selected_subtitle_track.or_else(|| {
             state
                 .tracks
@@ -378,6 +467,8 @@ impl PlayerMenuModel {
             loop_status: format_loop_status(loop_a, loop_b),
             chapters,
             current_chapter,
+            video_adjust_available,
+            video,
         }
     }
 }
@@ -447,6 +538,9 @@ pub(crate) fn format_loop_status(a: Option<f64>, b: Option<f64>) -> Option<Strin
 impl PlayerUiState {
     pub(crate) fn active_menu_model(&self) -> Option<PlayerMenuModel> {
         let menu = self.active_menu?;
+        if matches!(menu, PlayerMenu::Video) && !self.video_adjust_available {
+            return None;
+        }
         self.can_embed
             .then(|| PlayerMenuModel::from_state(self, menu))
     }

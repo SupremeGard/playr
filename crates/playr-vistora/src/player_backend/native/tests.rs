@@ -30,6 +30,11 @@ use super::session::{
     summarize_track_list, track_selection_change, volume_to_mpv,
 };
 use super::sizing::{FrameLayout, RenderTargetSize, TargetSizeError};
+use super::video_adjust::{
+    HIGH_QUALITY_CSCALE_SCALER, HIGH_QUALITY_DSCALE_SCALER, HIGH_QUALITY_SCALE_SCALER,
+    VideoPlanOutcome, decode_mode_for_video_plan, plan_video_adjustments, plan_video_attempt,
+    reconcile_video_plan_attempt,
+};
 use crate::player_snapshot::PlayerSnapshot;
 use crate::services::diagnostics_service::WebViewBuildOutcome;
 use crate::services::remux_service::RemuxInput;
@@ -38,7 +43,10 @@ use crate::services::remux_service::hardware::GpuBackend;
 use crate::services::remux_service::progressive::{
     ProgressiveOptions, ProgressivePlan, ProgressiveSeekPlan, ProgressiveTimeline,
 };
-use crate::state::player_ui_state::{ChapterUi, MediaInfo, PlayerTrack, TrackId, TrackKind};
+use crate::state::player_ui_state::{
+    AspectRatio, ChapterUi, CropPreset, DeinterlaceMode, FlipMode, MediaInfo, PlayerTrack,
+    Rotation as VideoRotation, TrackId, TrackKind, VideoAdjustments, ZoomMode,
+};
 
 fn decoded_snapshot(decode: PlayerStateDecode) -> PlayerSnapshot {
     match decode {
@@ -1965,5 +1973,976 @@ fn native_mpv_accepts_native_rotation_property_for_gpu_presentation() {
             Some(expected),
             "native rotation property must report {expected}"
         );
+    }
+}
+
+#[test]
+fn video_plan_neutral_gpu_keeps_zero_copy_path_and_neutral_properties() {
+    let plan = plan_video_adjustments(
+        &VideoAdjustments::default(),
+        RotationMechanism::VideoRotateProperty,
+        Some(90),
+        Some((1920, 1080)),
+    );
+    assert_eq!(plan.filter_chain, None);
+    assert!(!plan.requires_copy_back);
+    assert!(!plan.high_quality_scaling);
+    assert!(!plan.custom_filters_rejected);
+    for (property, expected) in [
+        ("video-rotate", "0"),
+        ("video-aspect-override", "no"),
+        ("video-crop", ""),
+        ("video-zoom", "0"),
+        ("video-unscaled", "no"),
+        ("panscan", "0"),
+        ("video-pan-x", "0"),
+        ("video-pan-y", "0"),
+        ("video-align-x", "0"),
+        ("video-align-y", "0"),
+        ("brightness", "0"),
+        ("contrast", "0"),
+        ("saturation", "0"),
+        ("gamma", "0"),
+        ("hue", "0"),
+        ("deinterlace", "no"),
+    ] {
+        assert_eq!(
+            plan.property(property),
+            Some(expected),
+            "neutral GPU property {property}"
+        );
+    }
+    for scaler in ["scale", "dscale", "cscale"] {
+        assert_eq!(plan.property(scaler), None, "no scaler work when neutral");
+    }
+}
+
+#[test]
+fn video_plan_gpu_maps_properties_filter_chain_and_color_ranges() {
+    let adjustments = VideoAdjustments {
+        aspect: AspectRatio::Standard16x9,
+        crop: CropPreset::Standard4x3,
+        zoom: ZoomMode::Half,
+        rotation: VideoRotation::Clockwise90,
+        flip: FlipMode::Both,
+        deinterlace: DeinterlaceMode::Bwdif,
+        brightness: 0.5,
+        contrast: 1.2,
+        saturation: 0.8,
+        gamma: 2.0,
+        hue: 45.0,
+        pan_x: 0.25,
+        pan_y: -0.5,
+        high_quality_scaling: true,
+        custom_filters: "scale=2,eq=contrast=1.1".to_string(),
+    };
+    let plan = plan_video_adjustments(
+        &adjustments,
+        RotationMechanism::VideoRotateProperty,
+        Some(270),
+        Some((1920, 1080)),
+    );
+    assert_eq!(plan.property("video-rotate"), Some("90"));
+    assert_eq!(plan.property("video-aspect-override"), Some("16:9"));
+    assert_eq!(plan.property("video-crop"), Some("4:3"));
+    assert_eq!(plan.property("video-zoom"), Some("-1"));
+    assert_eq!(plan.property("video-unscaled"), Some("yes"));
+    assert_eq!(plan.property("panscan"), Some("0"));
+    assert_eq!(plan.property("video-pan-x"), Some("0.25"));
+    assert_eq!(plan.property("video-pan-y"), Some("-0.5"));
+    assert_eq!(plan.property("brightness"), Some("50"));
+    assert_eq!(plan.property("contrast"), Some("20"));
+    assert_eq!(plan.property("saturation"), Some("-20"));
+    assert_eq!(plan.property("gamma"), Some("50"));
+    assert_eq!(plan.property("hue"), Some("25"));
+    assert_eq!(plan.property("deinterlace"), Some("no"));
+    assert_eq!(plan.property("scale"), Some(HIGH_QUALITY_SCALE_SCALER));
+    assert_eq!(plan.property("dscale"), Some(HIGH_QUALITY_DSCALE_SCALER));
+    assert_eq!(plan.property("cscale"), Some(HIGH_QUALITY_CSCALE_SCALER));
+    assert_eq!(
+        plan.filter_chain.as_deref(),
+        Some("hflip,vflip,bwdif,scale=2,eq=contrast=1.1")
+    );
+    assert!(plan.requires_copy_back);
+    assert!(plan.high_quality_scaling);
+    assert!(!plan.custom_filters_rejected);
+
+    let extreme = VideoAdjustments {
+        brightness: 99.0,
+        contrast: -5.0,
+        saturation: 99.0,
+        gamma: 0.0,
+        hue: -999.0,
+        ..VideoAdjustments::default()
+    };
+    let plan = plan_video_adjustments(&extreme, RotationMechanism::VideoRotateProperty, None, None);
+    assert_eq!(plan.property("brightness"), Some("100"));
+    assert_eq!(plan.property("contrast"), Some("-100"));
+    assert_eq!(plan.property("saturation"), Some("100"));
+    assert_eq!(plan.property("gamma"), Some("-100"));
+    assert_eq!(plan.property("hue"), Some("-100"));
+}
+
+#[test]
+fn video_plan_gamma_equalizer_maps_neutral_and_endpoints() {
+    for (gamma, expected) in [(1.0, "0"), (0.1, "-100"), (3.0, "100"), (2.0, "50")] {
+        let plan = plan_video_adjustments(
+            &VideoAdjustments {
+                gamma,
+                ..VideoAdjustments::default()
+            },
+            RotationMechanism::VideoRotateProperty,
+            None,
+            None,
+        );
+        assert_eq!(
+            plan.property("gamma"),
+            Some(expected),
+            "gamma {gamma} maps to mpv range"
+        );
+    }
+    for gamma in [0.0_f32, -1.0] {
+        let plan = plan_video_adjustments(
+            &VideoAdjustments {
+                gamma,
+                ..VideoAdjustments::default()
+            },
+            RotationMechanism::VideoRotateProperty,
+            None,
+            None,
+        );
+        assert_eq!(plan.property("gamma"), Some("-100"), "gamma {gamma} clamps");
+    }
+    for gamma in [3.5_f32, 99.0] {
+        let plan = plan_video_adjustments(
+            &VideoAdjustments {
+                gamma,
+                ..VideoAdjustments::default()
+            },
+            RotationMechanism::VideoRotateProperty,
+            None,
+            None,
+        );
+        assert_eq!(plan.property("gamma"), Some("100"), "gamma {gamma} clamps");
+    }
+    for gamma in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+        let plan = plan_video_adjustments(
+            &VideoAdjustments {
+                gamma,
+                ..VideoAdjustments::default()
+            },
+            RotationMechanism::VideoRotateProperty,
+            None,
+            None,
+        );
+        assert_eq!(
+            plan.property("gamma"),
+            Some("0"),
+            "non-finite gamma {gamma} uses the neutral default"
+        );
+    }
+}
+
+#[test]
+fn video_plan_gpu_maps_zoom_aspect_crop_and_deinterlace_choices() {
+    let plan_with = |adjustments: VideoAdjustments| {
+        plan_video_adjustments(
+            &adjustments,
+            RotationMechanism::VideoRotateProperty,
+            None,
+            Some((640, 360)),
+        )
+    };
+    for (zoom, expected) in [
+        (ZoomMode::Fit, ("0", "no", "0")),
+        (ZoomMode::Fill, ("0", "no", "1")),
+        (ZoomMode::Half, ("-1", "yes", "0")),
+        (ZoomMode::Native, ("0", "yes", "0")),
+        (ZoomMode::Double, ("1", "yes", "0")),
+    ] {
+        let plan = plan_with(VideoAdjustments {
+            zoom,
+            ..VideoAdjustments::default()
+        });
+        assert_eq!(plan.property("video-zoom"), Some(expected.0), "{zoom:?}");
+        assert_eq!(
+            plan.property("video-unscaled"),
+            Some(expected.1),
+            "{zoom:?}"
+        );
+        assert_eq!(plan.property("panscan"), Some(expected.2), "{zoom:?}");
+    }
+    let fill_crop = plan_with(VideoAdjustments {
+        crop: CropPreset::Fill,
+        ..VideoAdjustments::default()
+    });
+    assert_eq!(fill_crop.property("video-crop"), Some(""));
+    assert_eq!(fill_crop.property("panscan"), Some("1"));
+
+    for (aspect, expected) in [
+        (AspectRatio::Auto, "no"),
+        (AspectRatio::Standard16x9, "16:9"),
+        (AspectRatio::Standard4x3, "4:3"),
+        (AspectRatio::Wide21x9, "21:9"),
+        (AspectRatio::Square, "1:1"),
+    ] {
+        let plan = plan_with(VideoAdjustments {
+            aspect,
+            ..VideoAdjustments::default()
+        });
+        assert_eq!(
+            plan.property("video-aspect-override"),
+            Some(expected),
+            "{aspect:?}"
+        );
+    }
+    for (crop, expected) in [
+        (CropPreset::Off, ""),
+        (CropPreset::Fill, ""),
+        (CropPreset::Standard16x9, "16:9"),
+        (CropPreset::Standard4x3, "4:3"),
+        (CropPreset::Wide21x9, "21:9"),
+        (CropPreset::Square, "1:1"),
+    ] {
+        let plan = plan_with(VideoAdjustments {
+            crop,
+            ..VideoAdjustments::default()
+        });
+        assert_eq!(plan.property("video-crop"), Some(expected), "{crop:?}");
+    }
+    for (deinterlace, expected, filter, copy_back) in [
+        (DeinterlaceMode::Off, "no", None, false),
+        (DeinterlaceMode::Auto, "auto", None, true),
+        (DeinterlaceMode::Yadif, "no", Some("yadif"), true),
+        (DeinterlaceMode::Bwdif, "no", Some("bwdif"), true),
+    ] {
+        let plan = plan_with(VideoAdjustments {
+            deinterlace,
+            ..VideoAdjustments::default()
+        });
+        assert_eq!(
+            plan.property("deinterlace"),
+            Some(expected),
+            "{deinterlace:?}"
+        );
+        assert_eq!(plan.filter_chain.as_deref(), filter, "{deinterlace:?}");
+        assert_eq!(plan.requires_copy_back, copy_back, "{deinterlace:?}");
+    }
+}
+
+#[test]
+fn video_plan_gpu_keeps_metadata_rotation_out_of_the_numeric_property() {
+    for metadata in [Some(0_i64), Some(90), Some(180), Some(270), None] {
+        for (user, expected) in [
+            (VideoRotation::None, "0"),
+            (VideoRotation::Clockwise90, "90"),
+            (VideoRotation::Clockwise180, "180"),
+            (VideoRotation::Clockwise270, "270"),
+        ] {
+            let plan = plan_video_adjustments(
+                &VideoAdjustments {
+                    rotation: user,
+                    ..VideoAdjustments::default()
+                },
+                RotationMechanism::VideoRotateProperty,
+                metadata,
+                Some((640, 360)),
+            );
+            assert_eq!(
+                plan.property("video-rotate"),
+                Some(expected),
+                "metadata {metadata:?} user {user:?} must only map the user turn"
+            );
+            assert_eq!(plan.filter_chain, None);
+            assert!(!plan.requires_copy_back);
+        }
+    }
+}
+
+#[test]
+fn video_plan_sw_folds_metadata_and_user_rotation_into_filter_chain() {
+    for (metadata, user, expected_filter, copy_back) in [
+        (Some(0), VideoRotation::None, None, false),
+        (Some(90), VideoRotation::None, Some("transpose=clock"), true),
+        (
+            Some(90),
+            VideoRotation::Clockwise90,
+            Some("transpose=clock,transpose=clock"),
+            true,
+        ),
+        (Some(270), VideoRotation::Clockwise90, None, false),
+        (
+            Some(270),
+            VideoRotation::None,
+            Some("transpose=cclock"),
+            true,
+        ),
+        (
+            Some(180),
+            VideoRotation::Clockwise270,
+            Some("transpose=clock"),
+            true,
+        ),
+        (
+            None,
+            VideoRotation::Clockwise180,
+            Some("transpose=clock,transpose=clock"),
+            true,
+        ),
+        (
+            Some(45),
+            VideoRotation::Clockwise270,
+            Some("transpose=cclock"),
+            true,
+        ),
+        (Some(360), VideoRotation::None, None, false),
+    ] {
+        let plan = plan_video_adjustments(
+            &VideoAdjustments {
+                rotation: user,
+                ..VideoAdjustments::default()
+            },
+            RotationMechanism::TransposeFilter,
+            metadata,
+            Some((640, 360)),
+        );
+        assert_eq!(
+            plan.filter_chain.as_deref(),
+            expected_filter,
+            "metadata {metadata:?} user {user:?}"
+        );
+        assert_eq!(plan.property("video-rotate"), None);
+        assert_eq!(
+            plan.requires_copy_back, copy_back,
+            "metadata {metadata:?} user {user:?}"
+        );
+    }
+    let combined = plan_video_adjustments(
+        &VideoAdjustments {
+            rotation: VideoRotation::Clockwise90,
+            flip: FlipMode::Horizontal,
+            deinterlace: DeinterlaceMode::Yadif,
+            custom_filters: "eq=contrast=1.1".to_string(),
+            ..VideoAdjustments::default()
+        },
+        RotationMechanism::TransposeFilter,
+        Some(90),
+        Some((640, 360)),
+    );
+    assert_eq!(
+        combined.filter_chain.as_deref(),
+        Some("transpose=clock,transpose=clock,hflip,yadif,eq=contrast=1.1")
+    );
+    assert!(combined.requires_copy_back);
+    assert_eq!(combined.property("video-rotate"), None);
+}
+
+#[test]
+fn video_plan_sw_crop_centers_rect_and_waits_for_geometry() {
+    let plan_with = |crop, size| {
+        plan_video_adjustments(
+            &VideoAdjustments {
+                crop,
+                ..VideoAdjustments::default()
+            },
+            RotationMechanism::TransposeFilter,
+            None,
+            size,
+        )
+    };
+    assert_eq!(
+        plan_with(CropPreset::Standard16x9, Some((1920, 1080))).property("video-crop"),
+        Some("1920x1080+0+0")
+    );
+    assert_eq!(
+        plan_with(CropPreset::Square, Some((640, 360))).property("video-crop"),
+        Some("360x360+140+0")
+    );
+    assert_eq!(
+        plan_with(CropPreset::Wide21x9, Some((640, 360))).property("video-crop"),
+        Some("640x274+0+43")
+    );
+    assert_eq!(
+        plan_with(CropPreset::Standard4x3, Some((640, 360))).property("video-crop"),
+        Some("480x360+80+0")
+    );
+    assert_eq!(
+        plan_with(CropPreset::Square, Some((640, 359))).property("video-crop"),
+        Some("359x359+140+0")
+    );
+    assert_eq!(
+        plan_with(CropPreset::Square, None).property("video-crop"),
+        Some(""),
+        "SW crop waits until mpv reports video geometry"
+    );
+    assert_eq!(
+        plan_with(CropPreset::Square, Some((1, 1))).property("video-crop"),
+        Some(""),
+        "degenerate geometry does not emit an invalid crop"
+    );
+    for ((width, height), crop, expected) in [
+        ((2, 2), CropPreset::Square, "2x2+0+0"),
+        ((3, 3), CropPreset::Square, "3x3+0+0"),
+        ((15, 9), CropPreset::Square, "9x9+3+0"),
+        ((9, 15), CropPreset::Standard16x9, "9x5+0+5"),
+        ((2, 3), CropPreset::Standard16x9, "2x1+0+1"),
+        ((17, 9), CropPreset::Wide21x9, "17x7+0+1"),
+    ] {
+        let plan = plan_with(crop, Some((width, height)));
+        assert_eq!(
+            plan.property("video-crop"),
+            Some(expected),
+            "tiny or odd source {width}x{height} with {crop:?}"
+        );
+    }
+    assert_eq!(
+        plan_video_adjustments(
+            &VideoAdjustments {
+                crop: CropPreset::Wide21x9,
+                ..VideoAdjustments::default()
+            },
+            RotationMechanism::VideoRotateProperty,
+            None,
+            Some((640, 360)),
+        )
+        .property("video-crop"),
+        Some("21:9"),
+        "GPU keeps mpv's hardware-safe crop property"
+    );
+}
+
+#[test]
+fn video_plan_rejects_unsafe_custom_filters_without_dropping_other_filters() {
+    let plan = plan_video_adjustments(
+        &VideoAdjustments {
+            flip: FlipMode::Vertical,
+            custom_filters: "hflip;quit".to_string(),
+            ..VideoAdjustments::default()
+        },
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    assert!(plan.custom_filters_rejected);
+    assert_eq!(plan.filter_chain.as_deref(), Some("vflip"));
+    assert!(plan.requires_copy_back);
+
+    let only_bad = plan_video_adjustments(
+        &VideoAdjustments {
+            custom_filters: "movie=/tmp/a.mp4".to_string(),
+            ..VideoAdjustments::default()
+        },
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    assert!(only_bad.custom_filters_rejected);
+    assert_eq!(only_bad.filter_chain, None);
+    assert!(!only_bad.requires_copy_back);
+}
+
+#[test]
+fn video_decode_mode_uses_copy_back_only_when_filters_need_system_frames() {
+    let neutral = plan_video_adjustments(
+        &VideoAdjustments::default(),
+        RotationMechanism::VideoRotateProperty,
+        Some(90),
+        None,
+    );
+    assert_eq!(
+        decode_mode_for_video_plan(DecodeMode::HardwareSafe, &neutral),
+        DecodeMode::HardwareSafe,
+        "neutral GPU adjustments keep zero-copy auto-safe decode"
+    );
+    assert_eq!(
+        decode_mode_for_video_plan(DecodeMode::HardwareCopy, &neutral),
+        DecodeMode::HardwareCopy,
+        "explicit copy-back override stays copy-back"
+    );
+    assert_eq!(
+        decode_mode_for_video_plan(DecodeMode::Software, &neutral),
+        DecodeMode::Software,
+        "forced software decode stays software"
+    );
+
+    let filtered = plan_video_adjustments(
+        &VideoAdjustments {
+            flip: FlipMode::Horizontal,
+            ..VideoAdjustments::default()
+        },
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    assert_eq!(
+        decode_mode_for_video_plan(DecodeMode::HardwareSafe, &filtered),
+        DecodeMode::HardwareCopy,
+        "filters switch GPU presentation to copy-back without losing hardware decode"
+    );
+    assert_eq!(
+        decode_mode_for_video_plan(DecodeMode::HardwareCopy, &filtered),
+        DecodeMode::HardwareCopy
+    );
+    assert_eq!(
+        decode_mode_for_video_plan(DecodeMode::Software, &filtered),
+        DecodeMode::Software
+    );
+
+    let sw_rotation = plan_video_adjustments(
+        &VideoAdjustments::default(),
+        RotationMechanism::TransposeFilter,
+        Some(90),
+        Some((640, 360)),
+    );
+    assert!(sw_rotation.requires_copy_back);
+    assert_eq!(
+        decode_mode_for_video_plan(DecodeMode::HardwareSafe, &sw_rotation),
+        DecodeMode::HardwareCopy
+    );
+
+    let reset = plan_video_adjustments(
+        &VideoAdjustments::default(),
+        RotationMechanism::VideoRotateProperty,
+        Some(90),
+        None,
+    );
+    assert_eq!(
+        decode_mode_for_video_plan(DecodeMode::HardwareSafe, &reset),
+        DecodeMode::HardwareSafe,
+        "reset returns to auto-safe zero-copy decode"
+    );
+}
+
+#[test]
+fn video_plan_attempt_builds_fallback_without_custom_filters_and_reconciles_decode() {
+    let valid_custom = VideoAdjustments {
+        custom_filters: "eq=contrast=1.1".to_string(),
+        ..VideoAdjustments::default()
+    };
+    let attempt = plan_video_attempt(
+        &valid_custom,
+        RotationMechanism::VideoRotateProperty,
+        None,
+        Some((640, 360)),
+    );
+    assert_eq!(
+        attempt.primary.filter_chain.as_deref(),
+        Some("eq=contrast=1.1")
+    );
+    assert!(!attempt.primary.custom_filters_rejected);
+    assert!(attempt.primary.requires_copy_back);
+    let fallback = attempt.fallback.as_ref().expect("fallback plan");
+    assert_eq!(fallback.filter_chain, None);
+    assert!(fallback.custom_filters_rejected);
+    assert!(!fallback.requires_copy_back);
+    assert_eq!(fallback.properties, attempt.primary.properties);
+    assert_eq!(
+        decode_mode_for_video_plan(DecodeMode::HardwareSafe, &attempt.primary),
+        DecodeMode::HardwareCopy
+    );
+    assert_eq!(
+        decode_mode_for_video_plan(DecodeMode::HardwareSafe, fallback),
+        DecodeMode::HardwareSafe,
+        "custom-only fallback restores the zero-copy path"
+    );
+
+    let with_other_filters = plan_video_attempt(
+        &VideoAdjustments {
+            flip: FlipMode::Horizontal,
+            custom_filters: "not_a_real_filter".to_string(),
+            ..VideoAdjustments::default()
+        },
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    let fallback = with_other_filters.fallback.as_ref().expect("fallback");
+    assert_eq!(fallback.filter_chain.as_deref(), Some("hflip"));
+    assert!(fallback.custom_filters_rejected);
+    assert_eq!(
+        decode_mode_for_video_plan(DecodeMode::HardwareSafe, fallback),
+        DecodeMode::HardwareCopy,
+        "fallback keeps copy-back while generated filters remain"
+    );
+
+    let invalid_pure = plan_video_attempt(
+        &VideoAdjustments {
+            custom_filters: "hflip;quit".to_string(),
+            ..VideoAdjustments::default()
+        },
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    assert!(invalid_pure.primary.custom_filters_rejected);
+    assert!(invalid_pure.fallback.is_none());
+
+    let neutral = plan_video_attempt(
+        &VideoAdjustments::default(),
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    assert!(neutral.fallback.is_none());
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one reconcile fixture covers primary, fallback, rollback, and failed rollback transitions"
+)]
+fn video_plan_reconcile_handles_fallback_and_atomic_rollback() {
+    let custom_only = plan_video_attempt(
+        &VideoAdjustments {
+            custom_filters: "not_a_real_filter".to_string(),
+            ..VideoAdjustments::default()
+        },
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    let fallback = custom_only.fallback.clone().expect("fallback plan");
+    let primary_filters = custom_only
+        .primary
+        .filter_chain
+        .clone()
+        .expect("primary filter chain");
+    let fallback_filters = fallback.filter_chain.clone().unwrap_or_default();
+
+    let events = std::cell::RefCell::new(Vec::new());
+    let outcome = reconcile_video_plan_attempt(
+        DecodeMode::HardwareSafe,
+        DecodeMode::HardwareSafe,
+        None,
+        &custom_only,
+        |mode| {
+            events.borrow_mut().push(format!("decode:{mode:?}"));
+            true
+        },
+        |filters| {
+            events.borrow_mut().push(format!("filter:{filters}"));
+            filters != primary_filters
+        },
+    );
+    assert_eq!(
+        outcome,
+        VideoPlanOutcome::Applied {
+            plan: fallback.clone(),
+            decode_mode: DecodeMode::HardwareSafe,
+            used_fallback: true,
+        }
+    );
+    assert_eq!(
+        events.into_inner(),
+        vec![
+            "decode:HardwareCopy".to_string(),
+            format!("filter:{primary_filters}"),
+            "decode:HardwareSafe".to_string(),
+            format!("filter:{fallback_filters}"),
+        ],
+        "fallback restores auto-safe decode and filters together"
+    );
+
+    let filtered = plan_video_attempt(
+        &VideoAdjustments {
+            flip: FlipMode::Horizontal,
+            custom_filters: "not_a_real_filter".to_string(),
+            ..VideoAdjustments::default()
+        },
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    let filtered_fallback = filtered.fallback.clone().expect("flip fallback");
+    let filtered_primary_filters = filtered.primary.filter_chain.clone().unwrap();
+    let events = std::cell::RefCell::new(Vec::new());
+    let outcome = reconcile_video_plan_attempt(
+        DecodeMode::HardwareSafe,
+        DecodeMode::HardwareSafe,
+        None,
+        &filtered,
+        |mode| {
+            events.borrow_mut().push(format!("decode:{mode:?}"));
+            true
+        },
+        |filters| {
+            events.borrow_mut().push(format!("filter:{filters}"));
+            filters != filtered_primary_filters
+        },
+    );
+    assert_eq!(
+        outcome,
+        VideoPlanOutcome::Applied {
+            plan: filtered_fallback,
+            decode_mode: DecodeMode::HardwareCopy,
+            used_fallback: true,
+        },
+        "fallback keeps copy-back when other filters still need it"
+    );
+    assert_eq!(
+        events.into_inner(),
+        vec![
+            "decode:HardwareCopy".to_string(),
+            format!("filter:{filtered_primary_filters}"),
+            "filter:hflip".to_string(),
+        ]
+    );
+
+    let previous = plan_video_adjustments(
+        &VideoAdjustments {
+            flip: FlipMode::Vertical,
+            ..VideoAdjustments::default()
+        },
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    let events = std::cell::RefCell::new(Vec::new());
+    let outcome = reconcile_video_plan_attempt(
+        DecodeMode::HardwareSafe,
+        DecodeMode::HardwareCopy,
+        Some(&previous),
+        &custom_only,
+        |mode| {
+            events.borrow_mut().push(format!("decode:{mode:?}"));
+            true
+        },
+        |filters| {
+            events.borrow_mut().push(format!("filter:{filters}"));
+            filters == "vflip"
+        },
+    );
+    assert_eq!(
+        outcome,
+        VideoPlanOutcome::RolledBack {
+            decode_mode: DecodeMode::HardwareCopy,
+            restored: true,
+        }
+    );
+    assert_eq!(
+        events.into_inner(),
+        vec![
+            format!("filter:{primary_filters}"),
+            "decode:HardwareSafe".to_string(),
+            format!("filter:{fallback_filters}"),
+            "decode:HardwareCopy".to_string(),
+            "filter:vflip".to_string(),
+        ]
+    );
+
+    let events = std::cell::RefCell::new(Vec::new());
+    let outcome = reconcile_video_plan_attempt(
+        DecodeMode::HardwareSafe,
+        DecodeMode::HardwareSafe,
+        None,
+        &custom_only,
+        |mode| {
+            events.borrow_mut().push(format!("decode:{mode:?}"));
+            mode == DecodeMode::HardwareCopy
+        },
+        |filters| {
+            events.borrow_mut().push(format!("filter:{filters}"));
+            filters.is_empty()
+        },
+    );
+    assert_eq!(
+        outcome,
+        VideoPlanOutcome::RolledBack {
+            decode_mode: DecodeMode::HardwareCopy,
+            restored: false,
+        },
+        "rollback failure reports the actual promoted decode mode"
+    );
+    assert_eq!(
+        events.into_inner(),
+        vec![
+            "decode:HardwareCopy".to_string(),
+            format!("filter:{primary_filters}"),
+            "decode:HardwareSafe".to_string(),
+            "decode:HardwareSafe".to_string(),
+            "filter:".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn native_mpv_rejects_unknown_custom_filter_and_accepts_fallback_plan() {
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
+    let custom_only = plan_video_attempt(
+        &VideoAdjustments {
+            custom_filters: "not_a_real_filter".to_string(),
+            ..VideoAdjustments::default()
+        },
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    let primary = &custom_only.primary;
+    let fallback = custom_only
+        .fallback
+        .as_ref()
+        .expect("custom filter has a fallback plan");
+    let mpv = create_mpv(DecodeMode::HardwareSafe)
+        .expect("native mpv initializes without devices or display");
+    let primary_hwdec = decode_mode_for_video_plan(DecodeMode::HardwareSafe, primary).hwdec();
+    mpv.set_property_string("hwdec", primary_hwdec)
+        .expect("copy-back promotion is accepted");
+    assert_eq!(
+        mpv.get_property_string("hwdec").as_deref(),
+        Some("auto-copy")
+    );
+    assert!(
+        mpv.set_property_string("vf", primary.filter_chain.as_deref().unwrap_or(""))
+            .is_err(),
+        "unknown custom filter is rejected by mpv"
+    );
+    let fallback_hwdec = decode_mode_for_video_plan(DecodeMode::HardwareSafe, fallback).hwdec();
+    assert_eq!(fallback_hwdec, "auto-safe");
+    mpv.set_property_string("hwdec", fallback_hwdec)
+        .expect("fallback restores auto-safe decode");
+    assert_eq!(
+        mpv.get_property_string("hwdec").as_deref(),
+        Some("auto-safe")
+    );
+    mpv.set_property_string("vf", fallback.filter_chain.as_deref().unwrap_or(""))
+        .expect("fallback filter chain clears");
+
+    let with_flip = plan_video_attempt(
+        &VideoAdjustments {
+            flip: FlipMode::Horizontal,
+            custom_filters: "not_a_real_filter".to_string(),
+            ..VideoAdjustments::default()
+        },
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    assert!(
+        mpv.set_property_string(
+            "vf",
+            with_flip.primary.filter_chain.as_deref().unwrap_or("")
+        )
+        .is_err()
+    );
+    let flip_fallback = with_flip.fallback.as_ref().expect("flip fallback");
+    assert_eq!(flip_fallback.filter_chain.as_deref(), Some("hflip"));
+    mpv.set_property_string("hwdec", "auto-copy")
+        .expect("copy-back for flip fallback");
+    mpv.set_property_string("vf", flip_fallback.filter_chain.as_deref().unwrap_or(""))
+        .expect("generated flip filter survives dropped custom filter");
+}
+
+#[test]
+fn video_plan_high_quality_scaling_maps_verified_scaler_profiles() {
+    let neutral = plan_video_adjustments(
+        &VideoAdjustments::default(),
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    assert!(!neutral.high_quality_scaling);
+    assert_eq!(neutral.property("scale"), None);
+
+    let high = plan_video_adjustments(
+        &VideoAdjustments {
+            high_quality_scaling: true,
+            ..VideoAdjustments::default()
+        },
+        RotationMechanism::VideoRotateProperty,
+        None,
+        None,
+    );
+    assert!(high.high_quality_scaling);
+    assert_eq!(high.property("scale"), Some(HIGH_QUALITY_SCALE_SCALER));
+    assert_eq!(high.property("dscale"), Some(HIGH_QUALITY_DSCALE_SCALER));
+    assert_eq!(high.property("cscale"), Some(HIGH_QUALITY_CSCALE_SCALER));
+    assert_eq!(high.filter_chain, None);
+    assert!(!high.requires_copy_back);
+}
+
+#[test]
+fn native_mpv_accepts_video_adjustments_and_rejects_unknown_filters_cleanly() {
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
+    let adjustments = VideoAdjustments {
+        aspect: AspectRatio::Standard4x3,
+        crop: CropPreset::Standard4x3,
+        zoom: ZoomMode::Half,
+        rotation: VideoRotation::Clockwise270,
+        flip: FlipMode::Both,
+        deinterlace: DeinterlaceMode::Bwdif,
+        brightness: -0.5,
+        contrast: 1.4,
+        saturation: 0.7,
+        gamma: 1.5,
+        hue: -45.0,
+        pan_x: 0.5,
+        pan_y: -0.25,
+        high_quality_scaling: true,
+        custom_filters: "hflip,eq=brightness=0.1".to_string(),
+    };
+    let plan = plan_video_adjustments(
+        &adjustments,
+        RotationMechanism::VideoRotateProperty,
+        Some(90),
+        Some((640, 360)),
+    );
+    let mpv = create_mpv(DecodeMode::HardwareSafe)
+        .expect("native mpv initializes without devices or display");
+    for (name, value) in &plan.properties {
+        mpv.set_property_string(name, value)
+            .unwrap_or_else(|error| panic!("{name}={value} rejected: {error}"));
+    }
+    let vf = plan.filter_chain.as_deref().unwrap_or("");
+    mpv.set_property_string("vf", vf)
+        .unwrap_or_else(|error| panic!("vf={vf} rejected: {error}"));
+    mpv.set_property_string("hwdec", "auto-copy")
+        .expect("runtime hwdec switch to copy-back is accepted");
+    assert_eq!(
+        mpv.get_property_string("hwdec").as_deref(),
+        Some("auto-copy")
+    );
+    mpv.set_property_string("hwdec", "auto-safe")
+        .expect("runtime hwdec restore to auto-safe is accepted");
+    assert_eq!(
+        mpv.get_property_string("hwdec").as_deref(),
+        Some("auto-safe")
+    );
+    assert!(
+        mpv.set_property_string("vf", "definitely_not_a_real_filter")
+            .is_err(),
+        "unknown filters return an error instead of crashing playback"
+    );
+    mpv.set_property_string("vf", "")
+        .expect("empty vf clears filters");
+    for deinterlace in ["no", "auto", "yes"] {
+        mpv.set_property_string("deinterlace", deinterlace)
+            .unwrap_or_else(|error| panic!("deinterlace={deinterlace} rejected: {error}"));
+    }
+    mpv.set_property_string("video-crop", "")
+        .expect("empty video-crop restores container crop");
+    assert_eq!(
+        mpv.get_property_string("scale").as_deref(),
+        Some(HIGH_QUALITY_SCALE_SCALER)
+    );
+    assert_eq!(
+        mpv.get_property_string("video-rotate").as_deref(),
+        Some("270"),
+        "GPU numeric rotation maps only the user rotation"
+    );
+    let sw_crop = plan_video_adjustments(
+        &adjustments,
+        RotationMechanism::TransposeFilter,
+        Some(90),
+        Some((640, 360)),
+    );
+    if let Some(crop) = sw_crop.property("video-crop")
+        && !crop.is_empty()
+    {
+        mpv.set_property_string("video-crop", crop)
+            .unwrap_or_else(|error| panic!("SW video-crop={crop} rejected: {error}"));
     }
 }

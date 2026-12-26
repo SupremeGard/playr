@@ -14,7 +14,8 @@ use super::services::remux_service::progressive::{
 };
 use super::services::stream_format_service;
 use super::state::player_ui_state::{
-    PlayerCommand, PlayerPreferences, PlayerSessionOverrides, PlayerUiState, SubtitleStyle, TrackId,
+    PlayerCommand, PlayerPreferences, PlayerSessionOverrides, PlayerUiState, SubtitleStyle,
+    TrackId, VideoAdjustments,
 };
 #[cfg(feature = "native-player")]
 pub(crate) use native::NativeBackend;
@@ -58,6 +59,7 @@ pub(crate) enum PlayerCapability {
     SubtitleStyle,
     DirectSubtitleSources,
     SubtitleSearch,
+    VideoAdjustments,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,7 +85,8 @@ impl CapabilitySet {
                 | PlayerCapability::SecondarySubtitleTrack.bit()
                 | PlayerCapability::SubtitleStyle.bit()
                 | PlayerCapability::DirectSubtitleSources.bit()
-                | PlayerCapability::SubtitleSearch.bit(),
+                | PlayerCapability::SubtitleSearch.bit()
+                | PlayerCapability::VideoAdjustments.bit(),
         )
     }
 
@@ -541,6 +544,7 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn set_subtitle_offset(&mut self, secs: f64, cx: &mut App);
     fn set_subtitle_size(&mut self, percent: u32, cx: &mut App);
     fn set_subtitle_style(&mut self, _style: &SubtitleStyle, _cx: &mut App) {}
+    fn set_video_adjustments(&mut self, _adjustments: &VideoAdjustments, _cx: &mut App) {}
     fn set_subtitle_source(&mut self, _url: Option<&str>, _enabled: bool, _cx: &mut App) {}
     fn set_speed(&mut self, speed: f32, cx: &mut App);
     fn select_track(&mut self, selection: TrackSelection, cx: &mut App);

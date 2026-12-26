@@ -105,6 +105,8 @@ impl VistoraView {
         let (downloads_input, downloads_subscription) = Self::new_downloads_input(window, cx);
         let (subtitle_search_title, subtitle_search_language, subtitle_search_subscriptions) =
             Self::new_player_subtitle_search_inputs(window, cx);
+        let (video_filter_input, video_filter_subscription) =
+            Self::new_player_video_filter_input(window, cx);
 
         let visibility = visibility_service::VisibilityPolicy::from_env();
         let boot_plan = ProfilesState::boot_plan(visibility);
@@ -154,6 +156,7 @@ impl VistoraView {
             ]
             .into_iter()
             .chain(subtitle_search_subscriptions)
+            .chain(std::iter::once(video_filter_subscription))
             .collect(),
             search_debounce_task: None,
             history_ctl: HistoryState::new(Self::boot_history_state(boot_blocked)),
@@ -170,6 +173,7 @@ impl VistoraView {
                 presentation,
                 subtitle_search_title,
                 subtitle_search_language,
+                video_filter_input,
             ),
             watchlist_ctl: Self::new_watchlist_ctl(initial_watchlist),
             collections_ctl: CollectionsState::new(

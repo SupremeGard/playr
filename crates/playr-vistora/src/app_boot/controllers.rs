@@ -211,6 +211,7 @@ impl VistoraView {
         presentation: PresentationMode,
         subtitle_search_title_input: Entity<InputState>,
         subtitle_search_language_input: Entity<InputState>,
+        video_filter_input: Entity<InputState>,
     ) -> PlayerShellState {
         PlayerShellState {
             ui: PlayerUiState::default(),
@@ -267,6 +268,7 @@ impl VistoraView {
             serve_generation: 0,
             subtitle_search_title_input: Some(subtitle_search_title_input),
             subtitle_search_language_input: Some(subtitle_search_language_input),
+            video_filter_input: Some(video_filter_input),
             subtitle_search_cancel: None,
             subtitle_search_task: None,
             subtitle_search_generation: 0,

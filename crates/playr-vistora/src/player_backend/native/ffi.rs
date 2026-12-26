@@ -335,7 +335,6 @@ impl Mpv {
         check(rc, &format!("set property {name:?}"))
     }
 
-    #[cfg(test)]
     #[expect(
         unsafe_code,
         reason = "reads and frees a libmpv-allocated property string"

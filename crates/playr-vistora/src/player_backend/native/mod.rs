@@ -11,6 +11,7 @@ mod sizing;
 mod surface;
 #[cfg(test)]
 mod tests;
+mod video_adjust;
 #[cfg(target_os = "linux")]
 mod wayland_video;
 
@@ -24,7 +25,7 @@ use std::time::Duration;
 
 use gpui_kit::{AnyElement, App, AppContext as _, Entity, IntoElement as _, Window};
 
-use crate::state::player_ui_state::SubtitleStyle;
+use crate::state::player_ui_state::{SubtitleStyle, VideoAdjustments};
 
 use super::super::services::diagnostics_service::WebViewBuildOutcome;
 use super::{
@@ -433,6 +434,12 @@ impl PlayerBackend for NativeBackend {
 
     fn set_subtitle_style(&mut self, style: &SubtitleStyle, _cx: &mut App) {
         self.send_command(NativeCommand::SetSubtitleStyle(Box::new(style.sanitized())));
+    }
+
+    fn set_video_adjustments(&mut self, adjustments: &VideoAdjustments, _cx: &mut App) {
+        self.send_command(NativeCommand::SetVideoAdjustments(Box::new(
+            adjustments.sanitized(),
+        )));
     }
 
     fn set_subtitle_source(&mut self, url: Option<&str>, enabled: bool, _cx: &mut App) {
