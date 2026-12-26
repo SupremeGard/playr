@@ -8,6 +8,7 @@ use super::super::super::catalog_service::{
 };
 use super::super::super::error::{Result, ServiceError};
 use super::super::super::playback_decision::PlaybackMode;
+use super::super::super::player_preferences::PlayerPreferences;
 use super::super::super::{ProfileContext, decode_string_array, save_json_to};
 use super::model::UserSettings;
 use super::paths::{SETTINGS_FILE, canonical_settings_path, settings_path_for_profile};
@@ -155,6 +156,7 @@ pub(crate) fn to_json_value(settings: &UserSettings) -> Value {
         "audio_track": settings.audio_track,
         "subtitle_size": settings.subtitle_size,
         "subtitle_delay_secs": settings.subtitle_delay_secs,
+        "player_preferences": settings.player_preferences.to_json_value(),
         "catalog_filters": settings.catalog_filters.to_json_value(),
         "filter_presets": filter_presets_to_json_value(&settings.filter_presets),
         "hash_duplicates": settings.hash_duplicates,
@@ -203,6 +205,15 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
             .filter(|text| !text.is_empty())
             .map(ToString::to_string)
     };
+    let subtitle_size = object
+        .get("subtitle_size")
+        .and_then(Value::as_u64)
+        .and_then(|size| u32::try_from(size).ok())
+        .map_or(100, sanitize_subtitle_size);
+    let player_preferences = object.get("player_preferences").map_or_else(
+        || PlayerPreferences::from_legacy_flat(subtitle_size),
+        |value| PlayerPreferences::from_json_value(Some(value)),
+    );
     UserSettings {
         player: string("player")
             .map(str::trim)
@@ -253,15 +264,12 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
             .get("audio_track")
             .and_then(Value::as_u64)
             .and_then(|index| usize::try_from(index).ok()),
-        subtitle_size: object
-            .get("subtitle_size")
-            .and_then(Value::as_u64)
-            .and_then(|size| u32::try_from(size).ok())
-            .map_or(100, sanitize_subtitle_size),
+        subtitle_size,
         subtitle_delay_secs: object
             .get("subtitle_delay_secs")
             .and_then(Value::as_f64)
             .map_or(0.0, sanitize_subtitle_delay_secs),
+        player_preferences,
         catalog_filters: object
             .get("catalog_filters")
             .map_or_else(CatalogFilters::default, CatalogFilters::from_json_value),

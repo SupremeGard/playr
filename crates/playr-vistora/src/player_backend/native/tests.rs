@@ -1,20 +1,24 @@
 use super::super::PlayerLoopAction;
+use std::time::{Duration, Instant};
+
 use super::super::{
-    BackendCapabilities, MenuPresentation, PlayerBackend, PlayerStateDecode,
+    BackendCapabilities, PlayerBackend, PlayerCapability, PlayerPrefsApply, PlayerStateDecode,
     PlayerStateDecodeRequest, PlayerStatePayload, PlayerStateResponse, PresentationMode,
-    SurfaceKind, SurfaceSource,
+    SurfaceKind, SurfaceSource, TrackSelection,
 };
 use super::NativeBackend;
-use super::ffi::{MPV_ERROR_AO_INIT_FAILED, MPV_ERROR_VO_INIT_FAILED, NodeValue, RenderBuffer};
+use super::ffi::{
+    Event, MPV_ERROR_AO_INIT_FAILED, MPV_ERROR_VO_INIT_FAILED, Mpv, NodeValue, RenderBuffer,
+};
 use super::render::{
     DecodeMode, FRAME_BYTES, FrameMailbox, force_opaque_alpha, platform_decode_mode,
 };
 use super::session::{
-    NativeFailure, NativeObservations, buffered_value, create_mpv, error_code_for_mpv,
-    failure_payload_json, loop_properties, mpv_log_level_is_warn, mpv_volume_to_fraction,
-    seek_target_secs, speed_to_mpv, subtitle_add_args, subtitle_delay_value,
-    subtitle_margin_for_inset, subtitle_scale_for_percent, subtitle_source_path,
-    summarize_track_list, volume_to_mpv,
+    NativeFailure, NativeObservations, TrackPropertyChange, buffered_value, create_mpv,
+    error_code_for_mpv, failure_payload_json, loop_properties, mpv_log_level_is_warn,
+    mpv_volume_to_fraction, seek_target_secs, speed_to_mpv, subtitle_add_args,
+    subtitle_delay_value, subtitle_margin_for_inset, subtitle_scale_for_percent,
+    subtitle_source_path, summarize_track_list, track_selection_change, volume_to_mpv,
 };
 use crate::player_snapshot::PlayerSnapshot;
 use crate::services::diagnostics_service::WebViewBuildOutcome;
@@ -24,6 +28,7 @@ use crate::services::remux_service::hardware::GpuBackend;
 use crate::services::remux_service::progressive::{
     ProgressiveOptions, ProgressivePlan, ProgressiveSeekPlan, ProgressiveTimeline,
 };
+use crate::state::player_ui_state::{ChapterUi, MediaInfo, PlayerTrack, TrackId, TrackKind};
 
 fn decoded_snapshot(decode: PlayerStateDecode) -> PlayerSnapshot {
     match decode {
@@ -72,6 +77,66 @@ fn full_observations() -> NativeObservations {
         ended: false,
         speed: Some(1.5),
         error: None,
+        tracks: Some(vec![
+            PlayerTrack {
+                id: TrackId(1),
+                kind: TrackKind::Video,
+                title: Some("Main".to_string()),
+                language: None,
+                codec: Some("h264".to_string()),
+                external_path: None,
+                rotation: Some(90),
+                width: Some(1920),
+                height: Some(1080),
+                albumart: false,
+                selected: true,
+            },
+            PlayerTrack {
+                id: TrackId(2),
+                kind: TrackKind::Audio,
+                title: Some("Commentary".to_string()),
+                language: Some("eng".to_string()),
+                codec: Some("ac3".to_string()),
+                external_path: Some("/tmp/commentary.ac3".to_string()),
+                rotation: None,
+                width: None,
+                height: None,
+                albumart: false,
+                selected: true,
+            },
+        ]),
+        chapters: Some(vec![
+            ChapterUi {
+                start_secs: 0.0,
+                title: "Opening".to_string(),
+            },
+            ChapterUi {
+                start_secs: 30.0,
+                title: "Part Two".to_string(),
+            },
+        ]),
+        media_info: Some(MediaInfo {
+            container: Some("matroska,webm".to_string()),
+            video_codec: Some("h264".to_string()),
+            video_width: Some(1920),
+            video_height: Some(1080),
+            video_fps: Some(23.976),
+            video_bitrate_bps: Some(8_000_000),
+            video_pixel_format: Some("yuv420p".to_string()),
+            video_color_matrix: Some("bt709".to_string()),
+            video_color_transfer: Some("bt709".to_string()),
+            video_color_primaries: Some("bt709".to_string()),
+            video_color_range: Some("tv".to_string()),
+            video_decoder: Some("vaapi".to_string()),
+            audio_codec: Some("aac".to_string()),
+            audio_channels: Some(6),
+            audio_sample_rate: Some(48_000),
+            audio_bitrate_bps: Some(384_000),
+            dropped_frames: Some(2),
+            decoder_dropped_frames: Some(1),
+            buffered_secs: Some(8.0),
+            av_sync_secs: Some(-0.012),
+        }),
     }
 }
 
@@ -111,6 +176,35 @@ fn native_observations_map_into_player_snapshot_fields() {
     assert_eq!(snapshot.ended, Some(false));
     assert_eq!(snapshot.rate, Some(1.5));
     assert_eq!(snapshot.idle_ms, None);
+    let tracks = snapshot.tracks.as_deref().expect("rich tracks parsed");
+    assert_eq!(tracks.len(), 2);
+    assert_eq!(tracks[0].rotation, Some(90));
+    assert_eq!(tracks[1].title.as_deref(), Some("Commentary"));
+    assert_eq!(
+        tracks[1].external_path.as_deref(),
+        Some("/tmp/commentary.ac3")
+    );
+    assert_eq!(
+        snapshot.chapters.as_deref(),
+        Some(
+            &[
+                ChapterUi {
+                    start_secs: 0.0,
+                    title: "Opening".to_string(),
+                },
+                ChapterUi {
+                    start_secs: 30.0,
+                    title: "Part Two".to_string(),
+                },
+            ][..]
+        )
+    );
+    let media = snapshot.media_info.as_ref().expect("media info parsed");
+    assert_eq!(media.container.as_deref(), Some("matroska,webm"));
+    assert_eq!(media.video_codec.as_deref(), Some("h264"));
+    assert_eq!(media.video_width, Some(1920));
+    assert_eq!(media.audio_channels, Some(6));
+    assert_eq!(media.video_decoder.as_deref(), Some("vaapi"));
 
     let mut paused_for_cache = full_observations();
     paused_for_cache.paused_for_cache = true;
@@ -448,15 +542,15 @@ fn native_backend_defaults_and_source_mismatch_are_safe() {
     assert!(backend.surface_element().is_none());
     assert_eq!(backend.build_outcome(), WebViewBuildOutcome::NotAttempted);
     assert_eq!(backend.surface_kind(), SurfaceKind::DirectMedia);
-    assert_eq!(
-        backend.capabilities(),
-        BackendCapabilities {
-            surface: SurfaceKind::DirectMedia,
-            menu: MenuPresentation::GpuiPanel,
-            external_subtitle_file: true,
-            native_surface: true,
-        }
-    );
+    assert_eq!(backend.capabilities(), BackendCapabilities::native());
+    let capabilities = backend.capabilities();
+    assert!(capabilities.is_native_surface());
+    assert!(capabilities.supports(PlayerCapability::ExternalSubtitleFile));
+    assert!(capabilities.supports(PlayerCapability::RichTrackMetadata));
+    assert!(capabilities.supports(PlayerCapability::BackendChapters));
+    assert!(capabilities.supports(PlayerCapability::MediaInfo));
+    assert!(capabilities.supports(PlayerCapability::SubtitleTrackSelection));
+    assert!(capabilities.supports(PlayerCapability::SecondarySubtitleTrack));
     assert!(backend.take_ipc_commands().is_none());
     assert!(backend.request_state_poll().is_none());
     assert!(matches!(
@@ -671,6 +765,124 @@ fn native_mpv_identifies_audio_client_and_accepts_info_logs() {
     );
     mpv.request_log_messages("info")
         .expect("requesting info log messages succeeds");
+}
+
+fn wait_for_property(mpv: &Mpv, property: &str, timeout: Duration) -> Option<NodeValue> {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        match mpv.next_event(0.05) {
+            Some(Event::PropertyChange { name, value }) if name == property => return Some(value),
+            Some(_) | None => {}
+        }
+    }
+    None
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "test helper converts small mpv integer scalar values for comparison"
+)]
+fn numeric_value(value: &NodeValue) -> Option<f64> {
+    match value {
+        NodeValue::Float(number) => Some(*number),
+        NodeValue::Int(number) => Some(*number as f64),
+        _ => None,
+    }
+}
+
+#[test]
+fn native_mpv_observes_property_change_events() {
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
+    let mpv = create_mpv(DecodeMode::Software).expect("native mpv initializes without display");
+    mpv.observe_property_node(0, "volume")
+        .expect("observing volume succeeds");
+    let initial = wait_for_property(&mpv, "volume", Duration::from_secs(2))
+        .expect("initial observed property notification");
+    assert!(
+        numeric_value(&initial).is_some_and(f64::is_finite),
+        "volume is observed as a number: {initial:?}"
+    );
+
+    mpv.set_property_f64("volume", 42.0)
+        .expect("setting volume succeeds");
+    let changed = wait_for_property(&mpv, "volume", Duration::from_secs(2))
+        .expect("changed observed property notification");
+    let changed = numeric_value(&changed).expect("changed volume is numeric");
+    assert!(
+        (changed - 42.0).abs() < 0.001,
+        "observed volume tracks the changed value: {changed}"
+    );
+}
+
+#[test]
+fn native_track_selection_maps_to_mpv_properties() {
+    assert_eq!(
+        track_selection_change(TrackSelection::Audio { index: 1 }, &[2, 4]),
+        Some(TrackPropertyChange::Set {
+            property: "aid",
+            track_id: 4,
+        })
+    );
+    assert_eq!(
+        track_selection_change(TrackSelection::Audio { index: 5 }, &[2, 4]),
+        None
+    );
+    assert_eq!(
+        track_selection_change(
+            TrackSelection::Subtitle {
+                track_id: Some(TrackId(3)),
+            },
+            &[],
+        ),
+        Some(TrackPropertyChange::Set {
+            property: "sid",
+            track_id: 3,
+        })
+    );
+    assert_eq!(
+        track_selection_change(TrackSelection::Subtitle { track_id: None }, &[]),
+        Some(TrackPropertyChange::Clear { property: "sid" })
+    );
+    assert_eq!(
+        track_selection_change(
+            TrackSelection::SecondarySubtitle {
+                track_id: Some(TrackId(8)),
+            },
+            &[],
+        ),
+        Some(TrackPropertyChange::Set {
+            property: "secondary-sid",
+            track_id: 8,
+        })
+    );
+    assert_eq!(
+        track_selection_change(TrackSelection::SecondarySubtitle { track_id: None }, &[],),
+        Some(TrackPropertyChange::Clear {
+            property: "secondary-sid",
+        })
+    );
+}
+
+#[test]
+fn native_prefs_apply_from_ui_carries_effective_preferences() {
+    use crate::state::player_ui_state::preferences::{PlayerSessionOverrides, VideoAdjustments};
+
+    let mut ui = crate::state::player_ui_state::PlayerUiState::default();
+    ui.preferences.video.brightness = 0.25;
+    ui.session_overrides = PlayerSessionOverrides {
+        video: Some(VideoAdjustments {
+            brightness: 0.75,
+            ..VideoAdjustments::default()
+        }),
+        ..PlayerSessionOverrides::default()
+    };
+    let prefs = PlayerPrefsApply::from_ui(&ui);
+    assert_eq!(prefs.preferences.video.brightness, 0.75);
+    assert_eq!(prefs.preferences.video.contrast, 1.0);
+    assert_eq!(prefs.session_overrides, ui.session_overrides);
+    assert_eq!(prefs.volume, 1.0);
 }
 
 #[test]

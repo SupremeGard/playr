@@ -97,6 +97,9 @@ mod tests {
 
     use super::super::super::super::catalog_service::CatalogFilters;
     use super::super::super::super::playback_decision::PlaybackMode;
+    use super::super::super::super::player_preferences::{
+        PlaybackExtras, PlayerPreferences, RepeatMode, VideoAdjustments,
+    };
     use super::super::model::UserSettings;
     use super::super::{from_json_value, to_json_value};
     use super::*;
@@ -122,6 +125,7 @@ mod tests {
             audio_track: Some(1),
             subtitle_size: 125,
             subtitle_delay_secs: 2.5,
+            player_preferences: PlayerPreferences::default(),
             catalog_filters: CatalogFilters::default(),
             filter_presets: Vec::new(),
             hash_duplicates: true,
@@ -347,6 +351,78 @@ mod tests {
         assert_eq!(sanitize_subtitle_delay_secs(f64::NAN), 0.0);
         assert_eq!(sanitize_subtitle_delay_secs(0.26), 0.5);
         assert_eq!(sanitize_subtitle_delay_secs(-99.0), -10.0);
+    }
+
+    #[test]
+    fn player_preferences_default_sanitize_and_legacy_roundtrip() {
+        let defaults = UserSettings::default();
+        assert_eq!(defaults.player_preferences, PlayerPreferences::default());
+
+        let legacy = from_json_value(&json!({ "player": "mpv", "subtitle_size": 150 }));
+        assert_eq!(
+            legacy.player_preferences.subtitle_style.size_percent, 150,
+            "legacy flat subtitle size seeds the typed subtitle style"
+        );
+        assert_eq!(from_json_value(&to_json_value(&legacy)), legacy);
+
+        let nested = from_json_value(&json!({
+            "player": "mpv",
+            "player_preferences": {
+                "video": {
+                    "brightness": 9.0,
+                    "rotation": "clockwise90",
+                    "custom_filters": "  scale=2\n\t",
+                },
+                "subtitle_style": { "size_percent": 0, "font_family": "  Inter  " },
+                "audio_effects": { "stereo_widen": 9.0, "pitch_semitones": -99.0 },
+                "playback": { "seek_step_secs": 15, "exact_seek": true, "repeat": "file" }
+            }
+        }));
+        assert_eq!(nested.player_preferences.video.brightness, 1.0);
+        assert_eq!(nested.player_preferences.video.custom_filters, "scale=2");
+        assert_eq!(nested.player_preferences.subtitle_style.size_percent, 50);
+        assert_eq!(
+            nested.player_preferences.subtitle_style.font_family,
+            "Inter"
+        );
+        assert_eq!(nested.player_preferences.audio_effects.stereo_widen, 1.0);
+        assert_eq!(
+            nested.player_preferences.audio_effects.pitch_semitones,
+            -12.0
+        );
+        assert_eq!(
+            nested.player_preferences.playback,
+            PlaybackExtras {
+                repeat: RepeatMode::File,
+                exact_seek: true,
+                seek_step_secs: 15,
+            }
+        );
+        assert_eq!(from_json_value(&to_json_value(&nested)), nested);
+        let stored = to_json_value(&nested);
+        assert_eq!(
+            stored["player_preferences"]["playback"]["seek_step_secs"],
+            15
+        );
+        assert_eq!(
+            stored["player_preferences"]["video"]["rotation"],
+            "clockwise90"
+        );
+
+        let malformed = from_json_value(&json!({
+            "player_preferences": {
+                "video": "bad",
+                "playback": { "seek_step_secs": 12 },
+            }
+        }));
+        assert_eq!(
+            malformed.player_preferences.video,
+            VideoAdjustments::default()
+        );
+        assert_eq!(
+            malformed.player_preferences.playback.seek_step_secs, 10,
+            "an unsupported seek step falls back to the 10s default"
+        );
     }
 
     #[test]

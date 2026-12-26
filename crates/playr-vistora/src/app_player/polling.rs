@@ -7,7 +7,7 @@ use super::super::app_helpers::mini_player_should_show;
 use super::super::navigation::Page;
 use super::super::player_backend::{
     MenuPresentation, PlayerPrefsApply, PlayerStateDecode, PlayerStateDecodeRequest,
-    PlayerStatePollResult, PlayerStateResponse,
+    PlayerStatePollResult, PlayerStateResponse, TrackSelection,
 };
 use super::super::player_shell::{
     AudioSeed, ChromePhase, HOLD_SPEED, SnapshotTracker, serve_generation_is_current,
@@ -237,7 +237,9 @@ impl VistoraView {
             .player_ctl
             .consume_audio_seed(snapshot.audio_count, self.settings_ctl.settings.audio_track)
         {
-            self.player_ctl.backend.select_audio_track(index, cx);
+            self.player_ctl
+                .backend
+                .select_track(TrackSelection::Audio { index }, cx);
             self.player_ctl.ui.audio_active = Some(index);
         }
         for command in pending {

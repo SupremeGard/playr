@@ -6,7 +6,9 @@ use super::super::services::remux_service::progressive::{
     self, ProgressiveOptions, ProgressivePlan, ProgressiveSeekPlan, ProgressiveTimeline,
 };
 use super::super::services::remux_service::{RemuxCancel, StreamMetadata};
-use super::super::state::player_ui_state::PlayerUiState;
+use super::super::state::player_ui_state::{
+    PlayerPreferences, PlayerSessionOverrides, PlayerUiState, TrackId,
+};
 use super::*;
 
 const PROGRESSIVE_URL: &str = "http://127.0.0.1:1/never.mkv";
@@ -336,6 +338,8 @@ fn prefs_apply_from_ui_reads_player_ui_fields() {
             speed: 1.5,
             subtitle_size_percent: 125,
             subtitle_offset_secs: 0.5,
+            preferences: PlayerPreferences::default(),
+            session_overrides: PlayerSessionOverrides::default(),
         }
     );
 }
@@ -520,17 +524,64 @@ fn surface_sources_reject_mismatched_kinds_without_panicking() {
 #[test]
 fn backend_capabilities_default_to_webview_html() {
     let backend = WebViewBackend::new();
-    assert_eq!(
-        backend.capabilities(),
-        BackendCapabilities {
-            surface: SurfaceKind::HtmlPage,
-            menu: MenuPresentation::WebViewHtml,
-            external_subtitle_file: false,
-            native_surface: false,
-        }
-    );
+    assert_eq!(backend.capabilities(), BackendCapabilities::webview());
+    let capabilities = backend.capabilities();
+    assert!(!capabilities.is_native_surface());
+    for capability in [
+        PlayerCapability::ExternalSubtitleFile,
+        PlayerCapability::RichTrackMetadata,
+        PlayerCapability::BackendChapters,
+        PlayerCapability::MediaInfo,
+        PlayerCapability::SubtitleTrackSelection,
+        PlayerCapability::SecondarySubtitleTrack,
+    ] {
+        assert!(
+            !capabilities.supports(capability),
+            "WebView must report {capability:?} unsupported"
+        );
+    }
     assert_eq!(backend.surface_kind(), SurfaceKind::HtmlPage);
     assert!(!backend.uses_native_underlay());
+}
+
+#[test]
+fn track_selection_keeps_primary_and_secondary_targets_distinct() {
+    let track_id = TrackId(3);
+    let primary = TrackSelection::Subtitle {
+        track_id: Some(track_id),
+    };
+    let secondary = TrackSelection::SecondarySubtitle {
+        track_id: Some(track_id),
+    };
+    assert_ne!(
+        primary, secondary,
+        "primary and secondary subtitle selectors are distinct"
+    );
+    assert!(matches!(
+        TrackSelection::Audio { index: 0 },
+        TrackSelection::Audio { .. }
+    ));
+}
+
+#[test]
+fn native_capabilities_report_the_native_feature_set() {
+    let capabilities = BackendCapabilities::native();
+    assert_eq!(capabilities.surface, SurfaceKind::DirectMedia);
+    assert_eq!(capabilities.menu, MenuPresentation::GpuiPanel);
+    assert!(capabilities.is_native_surface());
+    for capability in [
+        PlayerCapability::ExternalSubtitleFile,
+        PlayerCapability::RichTrackMetadata,
+        PlayerCapability::BackendChapters,
+        PlayerCapability::MediaInfo,
+        PlayerCapability::SubtitleTrackSelection,
+        PlayerCapability::SecondarySubtitleTrack,
+    ] {
+        assert!(
+            capabilities.supports(capability),
+            "native backend must report {capability:?} supported"
+        );
+    }
 }
 
 #[test]
@@ -541,7 +592,7 @@ fn select_player_backend_falls_back_to_webview_when_native_unavailable() {
     assert_eq!(backend.capabilities(), BackendCapabilities::default());
     assert_eq!(backend.capabilities().menu, MenuPresentation::WebViewHtml);
     assert_eq!(backend.surface_kind(), SurfaceKind::HtmlPage);
-    assert!(!backend.capabilities().native_surface);
+    assert!(!backend.capabilities().is_native_surface());
     assert!(backend.surface_element().is_none());
 }
 
@@ -567,8 +618,12 @@ fn select_player_backend_uses_native_backend_when_builder_succeeds() {
     });
     assert_eq!(backend.capabilities().menu, MenuPresentation::GpuiPanel);
     assert_eq!(backend.surface_kind(), SurfaceKind::DirectMedia);
-    assert!(backend.capabilities().external_subtitle_file);
-    assert!(backend.capabilities().native_surface);
+    assert!(
+        backend
+            .capabilities()
+            .supports(PlayerCapability::ExternalSubtitleFile)
+    );
+    assert!(backend.capabilities().is_native_surface());
 }
 
 #[cfg(all(feature = "native-player", target_os = "linux"))]

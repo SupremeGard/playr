@@ -80,6 +80,8 @@ fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppCo
     state.settings.audio_track = Some(2);
     state.settings.subtitle_size = 150;
     state.settings.subtitle_delay_secs = 1.5;
+    state.settings.player_preferences.video.brightness = 0.25;
+    state.settings.player_preferences.playback.exact_seek = true;
     state.settings.catalog_filters = super::CatalogFilters {
         genres: vec!["Drama".to_string()],
         min_rating: Some(7.0),
@@ -147,6 +149,14 @@ fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppCo
     assert_eq!(
         settings.subtitle_delay_secs, 1.5,
         "the preferred subtitle delay is preserved"
+    );
+    assert_eq!(
+        settings.player_preferences.video.brightness, 0.25,
+        "typed video preference defaults are preserved"
+    );
+    assert!(
+        settings.player_preferences.playback.exact_seek,
+        "typed playback preference defaults are preserved"
     );
     assert_eq!(
         settings.catalog_filters, filters_before,

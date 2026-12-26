@@ -8,7 +8,7 @@ use super::super::app_helpers::{
     apply_seek_drag, external_handoff_should_close_player, resolve_player_return_page,
 };
 use super::super::navigation::Page;
-use super::super::player_backend::PlayerLoopAction;
+use super::super::player_backend::{PlayerLoopAction, TrackSelection};
 use super::super::player_shell::{ChromePhase, HoldClick, HoldInput};
 use super::super::state::player_ui_state::{
     PlayerCommand, PlayerMenu, SeekDragEvent, display_fraction,
@@ -383,7 +383,9 @@ impl VistoraView {
             }
             PrefsCommand::CycleAudioTrack => {
                 if let Some(index) = self.player_ctl.cycle_audio_track() {
-                    self.player_ctl.backend.select_audio_track(index, cx);
+                    self.player_ctl
+                        .backend
+                        .select_track(TrackSelection::Audio { index }, cx);
                     self.persist_audio_track(index, cx);
                 }
             }

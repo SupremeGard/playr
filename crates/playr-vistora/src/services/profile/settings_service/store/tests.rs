@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::super::super::super::error::ServiceError;
 use super::super::super::super::playback_decision::PlaybackMode;
+use super::super::super::super::player_preferences::PlayerPreferences;
 use super::super::super::super::{ProfileContext, StateHomeGuard, corrupt_backups};
 use super::super::paths::SETTINGS_FILE;
 use super::*;
@@ -30,6 +31,7 @@ fn populated() -> UserSettings {
         audio_track: Some(1),
         subtitle_size: 125,
         subtitle_delay_secs: 2.5,
+        player_preferences: PlayerPreferences::default(),
         catalog_filters: CatalogFilters::default(),
         filter_presets: Vec::new(),
         hash_duplicates: true,

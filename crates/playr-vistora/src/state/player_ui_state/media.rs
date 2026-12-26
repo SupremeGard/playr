@@ -1,3 +1,5 @@
+use super::{PlayerTrack, TrackKind};
+
 pub(crate) const SUBTITLE_OFFSET_STEP_SECS: f64 = 0.5;
 pub(crate) const SUBTITLE_OFFSET_MAX_SECS: f64 = 10.0;
 pub(crate) const SUBTITLE_EARLIER_LABEL: &str = "Subtitles earlier (0.5s)";
@@ -94,4 +96,45 @@ pub(crate) fn format_audio_track_label(count: i32, active: Option<usize>) -> Opt
         .filter(|index| *index < count)
         .map_or_else(|| "?".to_string(), |index| (index + 1).to_string());
     Some(format!("{current}/{count}"))
+}
+
+fn audio_track_descriptor(track: &PlayerTrack) -> Option<String> {
+    let primary = track
+        .title
+        .as_deref()
+        .or(track.language.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let codec = track
+        .codec
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    match (primary, codec) {
+        (Some(primary), Some(codec)) => Some(format!("{primary} · {codec}")),
+        (Some(primary), None) => Some(primary.to_string()),
+        (None, Some(codec)) => Some(codec.to_string()),
+        (None, None) => None,
+    }
+}
+
+#[must_use]
+pub(crate) fn format_audio_track_label_with_tracks(
+    tracks: &[PlayerTrack],
+    count: i32,
+    active: Option<usize>,
+) -> Option<String> {
+    let label = format_audio_track_label(count, active)?;
+    let descriptor = active
+        .filter(|index| usize::try_from(count).is_ok_and(|count| *index < count))
+        .and_then(|index| {
+            tracks
+                .iter()
+                .filter(|track| track.kind == TrackKind::Audio)
+                .nth(index)
+        })
+        .and_then(audio_track_descriptor);
+    Some(descriptor.map_or(label.clone(), |descriptor| {
+        format!("{label} · {descriptor}")
+    }))
 }

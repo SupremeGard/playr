@@ -131,6 +131,46 @@ mod tests {
     use super::super::player_shell_state_fixture;
     use super::*;
     #[test]
+    fn player_shell_state_apply_snapshot_updates_tracks_chapters_and_media_info() {
+        let mut state = player_shell_state_fixture();
+        state.ui = PlayerUiState::default();
+        let mut empty_polls = 0;
+        let mut had_error_note = false;
+        let snap = crate::player_snapshot::parse_player_snapshot(&serde_json::json!({
+            "t": 12.0,
+            "d": 100.0,
+            "paused": false,
+            "tracks": [{
+                "id": 1, "kind": "audio", "title": "Commentary",
+                "language": "eng", "codec": "ac3", "selected": true
+            }],
+            "chapters": [
+                { "start_secs": 0.0, "title": "Opening" },
+                { "start_secs": 50.0, "title": "Finale" }
+            ],
+            "media": { "container": "matroska", "video_codec": "h264" }
+        }));
+
+        let commands = state.apply_player_snapshot(
+            &snap,
+            SnapshotTracker {
+                session: 0,
+                empty_polls: &mut empty_polls,
+                had_error_note: &mut had_error_note,
+            },
+            true,
+            true,
+        );
+
+        assert_eq!(commands.len(), 0);
+        assert_eq!(state.ui.tracks.len(), 1);
+        assert_eq!(state.ui.tracks[0].codec.as_deref(), Some("ac3"));
+        assert_eq!(state.ui.chapters.len(), 2);
+        assert_eq!(state.ui.chapters[1].title, "Finale");
+        assert_eq!(state.ui.media_info.container.as_deref(), Some("matroska"));
+    }
+
+    #[test]
     fn player_shell_state_apply_snapshot_applies_position_and_duration_to_ui() {
         let mut state = player_shell_state_fixture();
         state.ui = PlayerUiState::default();

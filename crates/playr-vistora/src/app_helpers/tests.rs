@@ -19,6 +19,23 @@ fn details_tmdb_media_type_maps_series_kinds_to_tv() {
 }
 
 #[test]
+fn seeded_player_ui_copies_typed_player_preferences() {
+    let mut settings = UserSettings::default();
+    settings.player_preferences.video.brightness = 0.5;
+    settings.player_preferences.playback.exact_seek = true;
+    let media = MediaRef {
+        title: "Film".to_string(),
+        ..MediaRef::default()
+    };
+    let seeded = seeded_player_ui(&media, &settings, (false, false));
+    assert_eq!(seeded.ui.preferences, settings.player_preferences);
+    assert_eq!(
+        seeded.ui.session_overrides,
+        crate::state::player_ui_state::PlayerSessionOverrides::default()
+    );
+}
+
+#[test]
 fn seeded_player_ui_sets_episode_label_only_for_episode_coords() {
     let settings = UserSettings::default();
     for (kind, label) in [

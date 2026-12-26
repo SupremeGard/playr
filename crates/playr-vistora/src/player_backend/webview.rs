@@ -9,6 +9,7 @@ use super::super::services::remux_service::progressive::VideoCropInsets;
 use super::{
     PlayerBackend, PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload, PlayerStatePoll,
     ProgressiveSourceLoad, ProgressiveState, SeekPreview, SurfaceOpenOutcome, SurfaceOpenRequest,
+    TrackSelection,
 };
 
 #[derive(Debug)]
@@ -247,8 +248,12 @@ impl PlayerBackend for WebViewBackend {
         self.evaluate(scripts::BridgeScript::SetSpeed(speed), cx);
     }
 
-    fn select_audio_track(&mut self, index: usize, cx: &mut App) {
-        self.evaluate(scripts::BridgeScript::SelectAudioTrack(index), cx);
+    fn select_track(&mut self, selection: TrackSelection, cx: &mut App) {
+        if let TrackSelection::Audio { index } = selection {
+            self.evaluate(scripts::BridgeScript::SelectAudioTrack(index), cx);
+            return;
+        }
+        tracing::debug!("WebView backend does not support this track selection: {selection:?}");
     }
 
     fn apply_loop(&mut self, action: PlayerLoopAction, cx: &mut App) {

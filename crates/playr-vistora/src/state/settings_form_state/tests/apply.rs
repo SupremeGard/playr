@@ -63,10 +63,28 @@ fn settings_apply_subtitle_and_audio_prefs_store_sanitized(cx: &mut gpui_kit::Te
         state.settings.subtitle_size, 300,
         "subtitle size clamps to the 300 ceiling"
     );
+    assert_eq!(
+        state
+            .settings
+            .player_preferences
+            .subtitle_style
+            .size_percent,
+        300,
+        "typed subtitle style mirrors the legacy subtitle size field"
+    );
     state.apply_subtitle_size_pref(10);
     assert_eq!(
         state.settings.subtitle_size, 50,
         "subtitle size clamps to the 50 floor"
+    );
+    assert_eq!(
+        state
+            .settings
+            .player_preferences
+            .subtitle_style
+            .size_percent,
+        50,
+        "typed subtitle style follows the clamped legacy size"
     );
 
     state.apply_subtitle_delay_pref(0.26);

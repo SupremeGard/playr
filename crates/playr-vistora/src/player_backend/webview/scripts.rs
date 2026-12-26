@@ -455,6 +455,7 @@ mod tests {
             speed: 1.5,
             subtitle_size_percent: 125,
             subtitle_offset_secs: 0.5,
+            ..PlayerPrefsApply::default()
         };
         assert_eq!(
             prefs_apply_scripts(&prefs)

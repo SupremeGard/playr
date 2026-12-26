@@ -1,6 +1,8 @@
 mod chapters;
+mod info;
 mod media;
 mod menu;
+pub(crate) mod preferences;
 mod seek;
 mod state;
 #[cfg(test)]
@@ -11,16 +13,21 @@ pub(crate) use chapters::ab_loop_target;
 pub(crate) use chapters::{ab_marker_after_set, current_chapter_index};
 #[cfg(test)]
 pub(crate) use chapters::{next_chapter_target, prev_chapter_target};
+pub(crate) use info::{MediaInfo, PlayerTrack, TrackId, TrackKind};
+#[cfg(test)]
+pub(crate) use media::format_audio_track_label;
 pub(crate) use media::{
     BUFFERING_LABEL, OPEN_EXTERNAL_PLAYER_LABEL, SEEK_BACK_LABEL, SEEK_FORWARD_LABEL, SPEED_CYCLE,
     SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_MAX_SECS,
-    SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SIZE_LABEL, clamp_speed, format_audio_track_label,
-    format_speed_label, format_subtitle_offset, format_subtitle_size_percent, next_audio_track,
-    next_speed, next_subtitle_offset, next_subtitle_size, play_pause_label,
+    SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SIZE_LABEL, clamp_speed,
+    format_audio_track_label_with_tracks, format_speed_label, format_subtitle_offset,
+    format_subtitle_size_percent, next_audio_track, next_speed, next_subtitle_offset,
+    next_subtitle_size, play_pause_label,
 };
 #[cfg(test)]
 pub(crate) use menu::format_loop_status;
 pub(crate) use menu::{PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, parse_menu_action};
+pub(crate) use preferences::{PlayerPreferences, PlayerSessionOverrides};
 pub use seek::SeekDragState;
 #[cfg(test)]
 use seek::seek_target_for_fraction;

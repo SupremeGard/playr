@@ -2,6 +2,7 @@ use serde_json::json;
 
 use super::super::super::super::catalog_service::{CatalogFilters, FilterPreset};
 use super::super::super::super::playback_decision::PlaybackMode;
+use super::super::super::super::player_preferences::PlayerPreferences;
 use super::super::{from_json_value, to_json_value};
 use super::*;
 
@@ -26,6 +27,7 @@ fn populated() -> UserSettings {
         audio_track: Some(1),
         subtitle_size: 125,
         subtitle_delay_secs: 2.5,
+        player_preferences: PlayerPreferences::default(),
         catalog_filters: CatalogFilters::default(),
         filter_presets: Vec::new(),
         hash_duplicates: true,
@@ -277,6 +279,7 @@ fn normalize_trims_and_drops_blanks() {
         audio_track: None,
         subtitle_size: 100,
         subtitle_delay_secs: 0.0,
+        player_preferences: PlayerPreferences::default(),
         catalog_filters: CatalogFilters::default(),
         filter_presets: Vec::new(),
         hash_duplicates: false,

@@ -1,6 +1,7 @@
 use super::super::super::catalog_service::{CatalogFilters, FilterPreset, sanitize_filter_presets};
 use super::super::super::error::{Result, ServiceError};
 use super::super::super::playback_decision::PlaybackMode;
+use super::super::super::player_preferences::PlayerPreferences;
 use super::sanitize::{
     DEFAULT_ARTWORK_CACHE_CAP_MIB, DEFAULT_AUTOPLAY_COUNTDOWN_SECS, normalized_optional,
     sanitize_artwork_cache_cap_mib, sanitize_autoplay_countdown_secs, sanitize_playback_speed,
@@ -35,6 +36,7 @@ pub(crate) struct UserSettings {
     pub audio_track: Option<usize>,
     pub subtitle_size: u32,
     pub subtitle_delay_secs: f64,
+    pub player_preferences: PlayerPreferences,
     pub catalog_filters: CatalogFilters,
     pub filter_presets: Vec<FilterPreset>,
     pub hash_duplicates: bool,
@@ -63,6 +65,7 @@ impl Default for UserSettings {
             audio_track: None,
             subtitle_size: 100,
             subtitle_delay_secs: 0.0,
+            player_preferences: PlayerPreferences::default(),
             catalog_filters: CatalogFilters::default(),
             filter_presets: Vec::new(),
             hash_duplicates: false,
@@ -100,6 +103,7 @@ impl UserSettings {
             audio_track: self.audio_track,
             subtitle_size: sanitize_subtitle_size(self.subtitle_size),
             subtitle_delay_secs: sanitize_subtitle_delay_secs(self.subtitle_delay_secs),
+            player_preferences: self.player_preferences.sanitized(),
             catalog_filters: self.catalog_filters.normalized(),
             filter_presets: sanitize_filter_presets(&self.filter_presets),
             hash_duplicates: self.hash_duplicates,

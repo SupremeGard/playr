@@ -95,6 +95,7 @@ impl SettingsFormState {
             audio_track: self.settings.audio_track,
             subtitle_size: self.settings.subtitle_size,
             subtitle_delay_secs: self.settings.subtitle_delay_secs,
+            player_preferences: self.settings.player_preferences.clone(),
             catalog_filters: self.settings.catalog_filters.clone(),
             filter_presets: self.settings.filter_presets.clone(),
             hash_duplicates: self.settings.hash_duplicates,
@@ -197,7 +198,9 @@ pub(crate) const fn store_audio_track_pref(settings: &mut UserSettings, index: u
 }
 
 pub(crate) const fn store_subtitle_size_pref(settings: &mut UserSettings, size: u32) {
-    settings.subtitle_size = settings_service::sanitize_subtitle_size(size);
+    let size = settings_service::sanitize_subtitle_size(size);
+    settings.subtitle_size = size;
+    settings.player_preferences.subtitle_style.size_percent = size;
 }
 
 pub(crate) fn store_subtitle_delay_pref(settings: &mut UserSettings, delay: f64) {

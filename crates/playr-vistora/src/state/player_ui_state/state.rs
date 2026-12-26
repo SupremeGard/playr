@@ -1,6 +1,11 @@
 //! Player UI state types, defaults, and state transitions.
 
-use super::{SeekDragEvent, SeekDragState, ab_marker_after_set};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    MediaInfo, PlayerPreferences, PlayerSessionOverrides, PlayerTrack, SeekDragEvent,
+    SeekDragState, ab_marker_after_set,
+};
 
 /// Transport command emitted by the player controls (shell executes it).
 #[derive(Clone, Debug, PartialEq)]
@@ -115,16 +120,24 @@ pub(crate) fn up_next_label(card: &UpNextCard) -> String {
         )
 }
 
-/// One probed chapter for display: start time and title
-/// as reported by `ffprobe` for local/remuxed files. Empty in
-/// [`PlayerUiState`] means no chapter UI at all (remote/served
-/// streams, chapter-less files, failed probes) — never faked.
-#[derive(Clone, Debug, PartialEq)]
+/// One chapter for display: start time and title.
+/// Empty in [`PlayerUiState`] means no chapter UI at all — never faked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ChapterUi {
     /// Chapter start time in seconds.
     pub start_secs: f64,
     /// Chapter title (`Chapter N` fallback applied by the parser).
     pub title: String,
+}
+
+impl Default for ChapterUi {
+    fn default() -> Self {
+        Self {
+            start_secs: 0.0,
+            title: String::new(),
+        }
+    }
 }
 
 /// Which floating player menu panel is open.
@@ -217,11 +230,15 @@ pub struct PlayerUiState {
     /// autoplay already required the Player page, so mini-player
     /// completion never arms a card (documented limitation).
     pub up_next: Option<UpNextCard>,
-    /// Probed chapters for this play, sorted by start;
-    /// empty unless `ffprobe` reported chapters for a local (or
-    /// locally remuxed) file. Drives seek-bar ticks, the chapter
+    /// Chapters for this play, sorted by start;
+    /// populated by `ffprobe` probes or the native backend's observed
+    /// `chapter-list` property. Drives seek-bar ticks, the chapter
     /// prev/next buttons, and the chapters menu panel.
     pub chapters: Vec<ChapterUi>,
+    pub(crate) tracks: Vec<PlayerTrack>,
+    pub(crate) media_info: MediaInfo,
+    pub(crate) preferences: PlayerPreferences,
+    pub(crate) session_overrides: PlayerSessionOverrides,
     /// Which floating player menu is open, if any. Session-only view
     /// state, reset with every new session; the enum keeps at most
     /// one menu open.
@@ -270,11 +287,20 @@ impl PlayerUiState {
             episode_label: None,
             up_next: None,
             chapters: Vec::new(),
+            tracks: Vec::new(),
+            media_info: MediaInfo::default(),
+            preferences: PlayerPreferences::default(),
+            session_overrides: PlayerSessionOverrides::default(),
             active_menu: None,
             loop_a: None,
             loop_b: None,
             seek_drag: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn effective_preferences(&self) -> PlayerPreferences {
+        self.session_overrides.resolved(&self.preferences)
     }
 
     /// Latch the unsupported-media failure page: embedding is dead

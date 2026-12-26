@@ -2,8 +2,8 @@ use serde::Serialize;
 
 use super::{
     ChapterUi, PlayerCommand, PlayerMenu, PlayerUiState, SUBTITLE_OFFSET_MAX_SECS,
-    SUBTITLE_OFFSET_STEP_SECS, current_chapter_index, format_audio_track_label, format_clock,
-    format_subtitle_offset, format_subtitle_size_percent,
+    SUBTITLE_OFFSET_STEP_SECS, current_chapter_index, format_audio_track_label_with_tracks,
+    format_clock, format_subtitle_offset, format_subtitle_size_percent,
 };
 
 pub(crate) fn parse_menu_action(action: &str) -> Option<PlayerCommand> {
@@ -110,7 +110,11 @@ impl PlayerMenuModel {
             can_embed: state.can_embed,
             audio_track_count: state.audio_track_count,
             audio_active: state.audio_active,
-            audio_label: format_audio_track_label(state.audio_track_count, state.audio_active),
+            audio_label: format_audio_track_label_with_tracks(
+                &state.tracks,
+                state.audio_track_count,
+                state.audio_active,
+            ),
             subtitle_available: state.subtitle_available,
             subtitles_enabled: state.subtitles_enabled,
             subtitle_offset_secs: offset,

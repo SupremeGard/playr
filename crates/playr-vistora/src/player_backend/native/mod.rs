@@ -3,6 +3,7 @@ mod egl_video;
 mod ffi;
 mod gpu_texture;
 mod library;
+mod observed;
 mod render;
 mod session;
 mod surface;
@@ -23,9 +24,9 @@ use gpui_kit::{AnyElement, App, AppContext as _, Entity, IntoElement as _, Windo
 
 use super::super::services::diagnostics_service::WebViewBuildOutcome;
 use super::{
-    BackendCapabilities, GpuPresentationPlan, IpcCommands, MenuPresentation, PlayerBackend,
-    PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload, PlayerStatePoll, PresentationMode,
-    ProgressiveSourceLoad, ProgressiveState, SurfaceKind, SurfaceOpenOutcome, SurfaceOpenRequest,
+    BackendCapabilities, GpuPresentationPlan, IpcCommands, PlayerBackend, PlayerLoopAction,
+    PlayerPrefsApply, PlayerStatePayload, PlayerStatePoll, PresentationMode, ProgressiveSourceLoad,
+    ProgressiveState, SurfaceKind, SurfaceOpenOutcome, SurfaceOpenRequest, TrackSelection,
     plan_gpu_presentation,
 };
 #[cfg(target_os = "linux")]
@@ -297,12 +298,7 @@ impl PlayerBackend for NativeBackend {
     }
 
     fn capabilities(&self) -> BackendCapabilities {
-        BackendCapabilities {
-            surface: self.surface_kind(),
-            menu: MenuPresentation::GpuiPanel,
-            external_subtitle_file: true,
-            native_surface: true,
-        }
+        BackendCapabilities::native()
     }
 
     fn surface_element(&self) -> Option<AnyElement> {
@@ -407,8 +403,8 @@ impl PlayerBackend for NativeBackend {
         self.send_command(NativeCommand::SetSpeed(speed));
     }
 
-    fn select_audio_track(&mut self, index: usize, _cx: &mut App) {
-        self.send_command(NativeCommand::SelectAudioTrack(index));
+    fn select_track(&mut self, selection: TrackSelection, _cx: &mut App) {
+        self.send_command(NativeCommand::SelectTrack(selection));
     }
 
     fn apply_loop(&mut self, action: PlayerLoopAction, _cx: &mut App) {
@@ -416,7 +412,7 @@ impl PlayerBackend for NativeBackend {
     }
 
     fn apply_prefs(&mut self, prefs: &PlayerPrefsApply, _cx: &mut App) {
-        self.send_command(NativeCommand::ApplyPrefs(*prefs));
+        self.send_command(NativeCommand::ApplyPrefs(Box::new(prefs.clone())));
     }
 
     fn set_controls_inset(&mut self, inset_px: f32, _cx: &mut App) {

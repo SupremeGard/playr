@@ -13,7 +13,9 @@ use super::services::remux_service::progressive::{
     ProgressiveSeekPlan, ProgressiveSession, ProgressiveTimeline, VideoCropInsets,
 };
 use super::services::stream_format_service;
-use super::state::player_ui_state::{PlayerCommand, PlayerUiState};
+use super::state::player_ui_state::{
+    PlayerCommand, PlayerPreferences, PlayerSessionOverrides, PlayerUiState, TrackId,
+};
 #[cfg(feature = "native-player")]
 pub(crate) use native::NativeBackend;
 pub(crate) use progressive_state::ProgressiveState;
@@ -38,25 +40,129 @@ pub(crate) enum MenuPresentation {
     GpuiPanel,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    not(any(test, feature = "native-player")),
+    expect(
+        dead_code,
+        reason = "capability variants are constructed by the native capability set and tests"
+    )
+)]
+pub(crate) enum PlayerCapability {
+    ExternalSubtitleFile,
+    RichTrackMetadata,
+    BackendChapters,
+    MediaInfo,
+    SubtitleTrackSelection,
+    SecondarySubtitleTrack,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CapabilitySet(u32);
+
+impl CapabilitySet {
+    const EMPTY: Self = Self(0);
+
+    #[cfg_attr(
+        not(any(test, feature = "native-player")),
+        expect(
+            dead_code,
+            reason = "the native capability set is used only when the native backend is compiled"
+        )
+    )]
+    const fn native() -> Self {
+        Self(
+            PlayerCapability::ExternalSubtitleFile.bit()
+                | PlayerCapability::RichTrackMetadata.bit()
+                | PlayerCapability::BackendChapters.bit()
+                | PlayerCapability::MediaInfo.bit()
+                | PlayerCapability::SubtitleTrackSelection.bit()
+                | PlayerCapability::SecondarySubtitleTrack.bit(),
+        )
+    }
+
+    const fn contains(self, capability: PlayerCapability) -> bool {
+        self.0 & capability.bit() != 0
+    }
+}
+
+impl PlayerCapability {
+    const fn bit(self) -> u32 {
+        1_u32 << (self as u8)
+    }
+}
+
 /// Capabilities the player views and controllers can ask a backend for
 /// without probing its concrete implementation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BackendCapabilities {
     pub(crate) surface: SurfaceKind,
     pub(crate) menu: MenuPresentation,
-    pub(crate) external_subtitle_file: bool,
-    pub(crate) native_surface: bool,
+    features: CapabilitySet,
+}
+
+impl BackendCapabilities {
+    pub(crate) const fn webview() -> Self {
+        Self {
+            surface: SurfaceKind::HtmlPage,
+            menu: MenuPresentation::WebViewHtml,
+            features: CapabilitySet::EMPTY,
+        }
+    }
+
+    #[cfg(any(test, feature = "native-player"))]
+    pub(crate) const fn native() -> Self {
+        Self {
+            surface: SurfaceKind::DirectMedia,
+            menu: MenuPresentation::GpuiPanel,
+            features: CapabilitySet::native(),
+        }
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "capability queries are consumed by player panels added in later PRs"
+        )
+    )]
+    pub(crate) const fn supports(self, capability: PlayerCapability) -> bool {
+        self.features.contains(capability)
+    }
+
+    pub(crate) const fn is_native_surface(self) -> bool {
+        matches!(self.surface, SurfaceKind::DirectMedia)
+    }
 }
 
 impl Default for BackendCapabilities {
     fn default() -> Self {
-        Self {
-            surface: SurfaceKind::HtmlPage,
-            menu: MenuPresentation::WebViewHtml,
-            external_subtitle_file: false,
-            native_surface: false,
-        }
+        Self::webview()
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrackSelection {
+    Audio {
+        index: usize,
+    },
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "subtitle track selection is wired by PR-2")
+    )]
+    Subtitle {
+        track_id: Option<TrackId>,
+    },
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "secondary subtitle track selection is wired by PR-3"
+        )
+    )]
+    SecondarySubtitle {
+        track_id: Option<TrackId>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,23 +207,41 @@ pub(crate) enum SurfaceOpenOutcome {
     Failed { error: String },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlayerPrefsApply {
     pub(crate) volume: f32,
     pub(crate) muted: bool,
     pub(crate) speed: f32,
     pub(crate) subtitle_size_percent: u32,
     pub(crate) subtitle_offset_secs: f64,
+    pub(crate) preferences: PlayerPreferences,
+    pub(crate) session_overrides: PlayerSessionOverrides,
 }
 
 impl PlayerPrefsApply {
-    pub(crate) const fn from_ui(ui: &PlayerUiState) -> Self {
+    pub(crate) fn from_ui(ui: &PlayerUiState) -> Self {
         Self {
             volume: ui.volume,
             muted: ui.muted,
             speed: ui.speed,
             subtitle_size_percent: ui.subtitle_size_percent,
             subtitle_offset_secs: ui.subtitle_offset_secs,
+            preferences: ui.effective_preferences(),
+            session_overrides: ui.session_overrides.clone(),
+        }
+    }
+}
+
+impl Default for PlayerPrefsApply {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            muted: false,
+            speed: 1.0,
+            subtitle_size_percent: 100,
+            subtitle_offset_secs: 0.0,
+            preferences: PlayerPreferences::default(),
+            session_overrides: PlayerSessionOverrides::default(),
         }
     }
 }
@@ -397,7 +521,7 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities {
             surface: self.surface_kind(),
-            ..BackendCapabilities::default()
+            ..BackendCapabilities::webview()
         }
     }
     fn surface_element(&self) -> Option<AnyElement>;
@@ -427,7 +551,7 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn set_subtitle_size(&mut self, percent: u32, cx: &mut App);
     fn set_subtitle_source(&mut self, _url: Option<&str>, _enabled: bool, _cx: &mut App) {}
     fn set_speed(&mut self, speed: f32, cx: &mut App);
-    fn select_audio_track(&mut self, index: usize, cx: &mut App);
+    fn select_track(&mut self, selection: TrackSelection, cx: &mut App);
     fn apply_loop(&mut self, action: PlayerLoopAction, cx: &mut App);
     fn apply_prefs(&mut self, prefs: &PlayerPrefsApply, cx: &mut App);
     fn resume_playback(&mut self, position_secs: f64, cx: &mut App);

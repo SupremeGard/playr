@@ -1,7 +1,12 @@
 use std::time::{Duration, Instant};
 
 use super::services::playback_decision::{self, FallbackReason, MediaErrorKind};
-use super::state::player_ui_state::{PlayerUiState, clamp_speed};
+use super::state::player_ui_state::{
+    ChapterUi, MediaInfo, PlayerTrack, PlayerUiState, TrackKind, clamp_speed,
+};
+
+const MAX_SNAPSHOT_TRACKS: usize = 64;
+const MAX_SNAPSHOT_CHAPTERS: usize = 512;
 
 #[expect(
     clippy::cast_possible_truncation,
@@ -138,7 +143,7 @@ fn parse_menu_events(state: &serde_json::Value) -> Vec<MenuActionEvent> {
         .collect()
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlayerSnapshot {
     pub(crate) source_token: u64,
     pub(crate) ready_state: Option<u8>,
@@ -167,6 +172,9 @@ pub(crate) struct PlayerSnapshot {
     pub(crate) subtitle_active: Option<usize>,
     pub(crate) subtitle_available: Option<bool>,
     pub(crate) subtitle_visible: Option<bool>,
+    pub(crate) tracks: Option<Vec<PlayerTrack>>,
+    pub(crate) chapters: Option<Vec<ChapterUi>>,
+    pub(crate) media_info: Option<MediaInfo>,
     pub(crate) menu_events: Vec<MenuActionEvent>,
 }
 
@@ -205,6 +213,9 @@ pub(crate) const fn snapshot_fixture(
         subtitle_active: None,
         subtitle_available: None,
         subtitle_visible: None,
+        tracks: None,
+        chapters: None,
+        media_info: None,
         menu_events: Vec::new(),
     }
 }
@@ -333,8 +344,71 @@ pub(crate) fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot
         subtitle_active: subtitles.active,
         subtitle_available: subtitles.available,
         subtitle_visible: subtitles.visible,
+        tracks: parse_snapshot_tracks(state),
+        chapters: parse_snapshot_chapters(state),
+        media_info: parse_snapshot_media_info(state),
         menu_events: parse_menu_events(state),
     }
+}
+
+fn parse_snapshot_tracks(state: &serde_json::Value) -> Option<Vec<PlayerTrack>> {
+    let entries = state.get("tracks")?.as_array()?;
+    let mut tracks = Vec::with_capacity(entries.len().min(MAX_SNAPSHOT_TRACKS));
+    for entry in entries.iter().take(MAX_SNAPSHOT_TRACKS) {
+        let Ok(track) = serde_json::from_value::<PlayerTrack>(entry.clone()) else {
+            continue;
+        };
+        let track = track.sanitized();
+        if track.kind != TrackKind::Other {
+            tracks.push(track);
+        }
+    }
+    Some(tracks)
+}
+
+fn parse_snapshot_chapters(state: &serde_json::Value) -> Option<Vec<ChapterUi>> {
+    let entries = state.get("chapters")?.as_array()?;
+    let mut chapters: Vec<ChapterUi> = entries
+        .iter()
+        .take(MAX_SNAPSHOT_CHAPTERS)
+        .filter_map(parse_snapshot_chapter)
+        .collect();
+    chapters.sort_by(|left, right| left.start_secs.total_cmp(&right.start_secs));
+    chapters.dedup_by(|next, kept| {
+        next.start_secs.total_cmp(&kept.start_secs) == std::cmp::Ordering::Equal
+    });
+    for (index, chapter) in chapters.iter_mut().enumerate() {
+        if chapter.title.is_empty() {
+            chapter.title = format!("Chapter {}", index + 1);
+        }
+    }
+    Some(chapters)
+}
+
+fn parse_snapshot_chapter(entry: &serde_json::Value) -> Option<ChapterUi> {
+    let object = entry.as_object()?;
+    let start_secs = object
+        .get("start_secs")
+        .or_else(|| object.get("time"))?
+        .as_f64()?;
+    if !start_secs.is_finite() || start_secs < 0.0 {
+        return None;
+    }
+    let title = object
+        .get("title")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map_or_else(String::new, str::to_string);
+    Some(ChapterUi { start_secs, title })
+}
+
+fn parse_snapshot_media_info(state: &serde_json::Value) -> Option<MediaInfo> {
+    let object = state.get("media")?.as_object()?;
+    let value = serde_json::Value::Object(object.clone());
+    serde_json::from_value::<MediaInfo>(value)
+        .ok()
+        .map(|info| info.sanitized())
 }
 
 pub(crate) fn reconcile_player_snapshot_fields(
@@ -344,6 +418,15 @@ pub(crate) fn reconcile_player_snapshot_fields(
     rate: &mut f32,
     sync_prefs: bool,
 ) {
+    if let Some(tracks) = &snapshot.tracks {
+        state.tracks.clone_from(tracks);
+    }
+    if let Some(chapters) = &snapshot.chapters {
+        state.chapters.clone_from(chapters);
+    }
+    if let Some(media_info) = &snapshot.media_info {
+        state.media_info.clone_from(media_info);
+    }
     if sync_prefs {
         if let Some(volume) = snapshot.volume
             && volume.is_finite()

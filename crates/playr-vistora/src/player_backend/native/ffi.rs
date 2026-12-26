@@ -22,6 +22,7 @@ const MPV_EVENT_LOG_MESSAGE: c_int = 2;
 const MPV_EVENT_END_FILE: c_int = 7;
 const MPV_EVENT_FILE_LOADED: c_int = 8;
 const MPV_EVENT_PLAYBACK_RESTART: c_int = 21;
+const MPV_EVENT_PROPERTY_CHANGE: c_int = 22;
 
 const MPV_RENDER_PARAM_API_TYPE: c_int = 1;
 #[cfg(target_os = "linux")]
@@ -83,6 +84,13 @@ struct MpvEventEndFile {
     playlist_entry_id: i64,
     playlist_insert_id: i64,
     playlist_insert_num_entries: c_int,
+}
+
+#[repr(C)]
+struct MpvEventProperty {
+    name: *const c_char,
+    format: c_int,
+    data: *mut c_void,
 }
 
 #[repr(C)]
@@ -157,6 +165,10 @@ pub(crate) enum Event {
         error: i32,
     },
     PlaybackRestart,
+    PropertyChange {
+        name: String,
+        value: NodeValue,
+    },
     Shutdown,
     Other {
         id: i32,
@@ -323,6 +335,7 @@ impl Mpv {
         check(rc, &format!("set property {name:?}"))
     }
 
+    #[cfg(test)]
     #[expect(
         unsafe_code,
         reason = "reads and frees a libmpv-allocated property string"
@@ -342,44 +355,6 @@ impl Mpv {
         // SAFETY: ptr came from mpv_get_property_string and is freed with mpv_free.
         unsafe { (self.library.mpv_free)(ptr.cast::<c_void>()) };
         Some(value)
-    }
-
-    #[expect(
-        unsafe_code,
-        reason = "passes a valid f64 pointer to a live libmpv handle"
-    )]
-    pub(crate) fn get_property_f64(&self, name: &str) -> Option<f64> {
-        let name = cstring(name).ok()?;
-        let mut value = 0.0_f64;
-        // SAFETY: self.raw is live and value points to a valid f64 for MPV_FORMAT_DOUBLE.
-        let rc = unsafe {
-            (self.library.mpv_get_property)(
-                self.raw.as_ptr(),
-                name.as_ptr(),
-                MPV_FORMAT_DOUBLE,
-                ptr::from_mut(&mut value).cast::<c_void>(),
-            )
-        };
-        (rc >= 0).then_some(value)
-    }
-
-    #[expect(
-        unsafe_code,
-        reason = "passes a valid i64 pointer to a live libmpv handle"
-    )]
-    pub(crate) fn get_property_i64(&self, name: &str) -> Option<i64> {
-        let name = cstring(name).ok()?;
-        let mut value = 0_i64;
-        // SAFETY: self.raw is live and value points to a valid i64 for MPV_FORMAT_INT64.
-        let rc = unsafe {
-            (self.library.mpv_get_property)(
-                self.raw.as_ptr(),
-                name.as_ptr(),
-                MPV_FORMAT_INT64,
-                ptr::from_mut(&mut value).cast::<c_void>(),
-            )
-        };
-        (rc >= 0).then_some(value)
     }
 
     #[expect(
@@ -427,6 +402,28 @@ impl Mpv {
         // SAFETY: mpv_get_property succeeded with MPV_FORMAT_NODE; its contents must be freed once.
         unsafe { (self.library.mpv_free_node_contents)(ptr::from_mut(&mut node)) };
         Some(value)
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "passes a NUL-terminated property name to a live libmpv handle"
+    )]
+    pub(crate) fn observe_property_node(
+        &self,
+        reply_userdata: u64,
+        name: &str,
+    ) -> Result<(), String> {
+        let name = cstring(name)?;
+        // SAFETY: self.raw is live and name is a valid NUL-terminated C string.
+        let rc = unsafe {
+            (self.library.mpv_observe_property)(
+                self.raw.as_ptr(),
+                reply_userdata,
+                name.as_ptr(),
+                MPV_FORMAT_NODE,
+            )
+        };
+        check(rc, &format!("observe property {name:?}"))
     }
 
     #[expect(
@@ -505,6 +502,20 @@ impl Mpv {
                 })
             }
             MPV_EVENT_PLAYBACK_RESTART => Some(Event::PlaybackRestart),
+            MPV_EVENT_PROPERTY_CHANGE => {
+                if event.data.is_null() {
+                    return Some(Event::Other {
+                        id: event.event_id,
+                        error: event.error,
+                    });
+                }
+                // SAFETY: property change events carry an mpv_event_property valid for this event.
+                let property = unsafe { &*event.data.cast::<MpvEventProperty>() };
+                Some(Event::PropertyChange {
+                    name: event_string(property.name),
+                    value: property_node_value(property.format, property.data),
+                })
+            }
             MPV_EVENT_SHUTDOWN => Some(Event::Shutdown),
             id => Some(Event::Other {
                 id,
@@ -512,6 +523,19 @@ impl Mpv {
             }),
         }
     }
+}
+
+#[expect(
+    unsafe_code,
+    reason = "reads an mpv_node owned by the current property-change event"
+)]
+fn property_node_value(format: c_int, data: *mut c_void) -> NodeValue {
+    if format != MPV_FORMAT_NODE || data.is_null() {
+        return NodeValue::None;
+    }
+    // SAFETY: for MPV_FORMAT_NODE, data points to a valid mpv_node for this event.
+    let node = unsafe { &*data.cast::<MpvNode>() };
+    node_to_value(node)
 }
 
 impl Drop for Mpv {

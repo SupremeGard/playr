@@ -4,18 +4,23 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::super::{PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload};
+use super::super::{PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload, TrackSelection};
 use super::ffi::{
     Event, MPV_ERROR_AO_INIT_FAILED, MPV_ERROR_VO_INIT_FAILED, Mpv, NodeValue, error_string,
 };
+use super::observed::{
+    ObservedProperties, node_string, observe_properties, parse_chapters, parse_tracks,
+};
 use super::render::{DecodeMode, RenderBackend, RenderThread};
 use crate::services::stream_format_service::mpv_source_path;
-use crate::state::player_ui_state::{clamp_speed, clamp_volume};
+use crate::state::player_ui_state::{
+    ChapterUi, MediaInfo, PlayerTrack, TrackKind, clamp_speed, clamp_volume,
+};
+
+pub(crate) use super::observed::summarize_track_list;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(7);
 const RENDER_READY_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_TRACKS: usize = 64;
-const MAX_TRACK_COUNT: i64 = 64;
 const SUBTITLE_OFFSET_LIMIT_SECS: f64 = 10.0;
 const MPV_END_FILE_REASON_EOF: i32 = 0;
 const MPV_END_FILE_REASON_ERROR: i32 = 4;
@@ -109,99 +114,6 @@ impl FatalSlot {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct TrackSummary {
-    pub(crate) video_count: i64,
-    pub(crate) audio_count: i32,
-    pub(crate) audio_active: Option<usize>,
-    pub(crate) audio_ids: Vec<i64>,
-    pub(crate) subtitle_count: i32,
-    pub(crate) subtitle_active: Option<usize>,
-    pub(crate) subtitle_ids: Vec<i64>,
-}
-
-pub(crate) fn summarize_track_list(
-    node: Option<&NodeValue>,
-    aid: Option<i64>,
-    sid: Option<i64>,
-) -> TrackSummary {
-    let Some(NodeValue::Array(tracks)) = node else {
-        return TrackSummary {
-            video_count: -1,
-            audio_count: -1,
-            audio_active: None,
-            audio_ids: Vec::new(),
-            subtitle_count: -1,
-            subtitle_active: None,
-            subtitle_ids: Vec::new(),
-        };
-    };
-    let mut video_count: i64 = 0;
-    let mut audio_ids = Vec::new();
-    let mut subtitle_ids = Vec::new();
-    for track in tracks {
-        let NodeValue::Map(entries) = track else {
-            continue;
-        };
-        match map_string(entries, "type") {
-            Some("video") => {
-                if video_count < MAX_TRACK_COUNT {
-                    video_count += 1;
-                }
-            }
-            Some("audio") => {
-                if audio_ids.len() < MAX_TRACKS
-                    && let Some(id) = map_i64(entries, "id")
-                {
-                    audio_ids.push(id);
-                }
-            }
-            Some("sub") => {
-                if subtitle_ids.len() < MAX_TRACKS
-                    && let Some(id) = map_i64(entries, "id")
-                {
-                    subtitle_ids.push(id);
-                }
-            }
-            _ => {}
-        }
-    }
-    let audio_count = i32::try_from(audio_ids.len()).unwrap_or(i32::MAX);
-    let audio_active = aid.and_then(|aid| audio_ids.iter().position(|id| *id == aid));
-    let subtitle_count = i32::try_from(subtitle_ids.len()).unwrap_or(i32::MAX);
-    let subtitle_active = sid.and_then(|sid| subtitle_ids.iter().position(|id| *id == sid));
-    TrackSummary {
-        video_count,
-        audio_count,
-        audio_active,
-        audio_ids,
-        subtitle_count,
-        subtitle_active,
-        subtitle_ids,
-    }
-}
-
-fn map_value<'a>(entries: &'a [(String, NodeValue)], key: &str) -> Option<&'a NodeValue> {
-    entries
-        .iter()
-        .find(|(name, _)| name == key)
-        .map(|(_, value)| value)
-}
-
-fn map_string<'a>(entries: &'a [(String, NodeValue)], key: &str) -> Option<&'a str> {
-    match map_value(entries, key) {
-        Some(NodeValue::String(value)) => Some(value.as_str()),
-        _ => None,
-    }
-}
-
-fn map_i64(entries: &[(String, NodeValue)], key: &str) -> Option<i64> {
-    match map_value(entries, key) {
-        Some(NodeValue::Int(value)) => Some(*value),
-        _ => None,
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct NativeObservations {
     pub(crate) source_token: u64,
@@ -222,6 +134,9 @@ pub(crate) struct NativeObservations {
     pub(crate) ended: bool,
     pub(crate) speed: Option<f64>,
     pub(crate) error: Option<NativeFailure>,
+    pub(crate) tracks: Option<Vec<PlayerTrack>>,
+    pub(crate) chapters: Option<Vec<ChapterUi>>,
+    pub(crate) media_info: Option<MediaInfo>,
 }
 
 impl NativeObservations {
@@ -266,6 +181,9 @@ impl NativeObservations {
             "sc": self.subtitle_count,
             "sa": subtitle_active,
             "subEnabled": self.subtitle_visible,
+            "tracks": self.tracks.as_ref(),
+            "chapters": self.chapters.as_ref(),
+            "media": self.media_info.as_ref(),
         })
         .to_string()
     }
@@ -376,9 +294,9 @@ pub(crate) enum NativeCommand {
     SetSubtitleOffset(f64),
     SetSubtitleSize(u32),
     SetSpeed(f32),
-    SelectAudioTrack(usize),
+    SelectTrack(TrackSelection),
     ApplyLoop(PlayerLoopAction),
-    ApplyPrefs(PlayerPrefsApply),
+    ApplyPrefs(Box<PlayerPrefsApply>),
     SetControlsInset(f32),
     LoadSource(NativeSource),
     RequestState { reply: Sender<PlayerStatePayload> },
@@ -554,6 +472,7 @@ struct NativeSession {
     render: Option<RenderThread>,
     mpv: Mpv,
     fatal: Arc<FatalSlot>,
+    properties: ObservedProperties,
     source_token: u64,
     file_loaded: bool,
     load_error: Option<NativeFailure>,
@@ -574,12 +493,14 @@ impl NativeSession {
         } = config;
         let decode_mode = backend.decode_mode();
         let mpv = create_mpv(decode_mode)?;
+        observe_properties(&mpv);
         let render =
             RenderThread::spawn(mpv.handle_addr(), backend).map_err(NativeFailure::decoder_init)?;
         let mut session = Self {
             render: Some(render),
             mpv,
             fatal,
+            properties: ObservedProperties::default(),
             source_token: 0,
             file_loaded: false,
             load_error: None,
@@ -658,6 +579,9 @@ impl NativeSession {
             match event {
                 Event::FileLoaded => self.on_file_loaded(),
                 Event::EndFile { reason, error } => self.on_end_file(reason, error),
+                Event::PropertyChange { name, value } => {
+                    self.handle_property_change(&name, value);
+                }
                 Event::Log {
                     level,
                     prefix,
@@ -683,9 +607,25 @@ impl NativeSession {
         self.file_loaded = true;
         self.load_error = None;
         self.ended = false;
-        self.observe_hwdec();
         self.apply_subtitle_margin();
         self.apply_pending_subtitle();
+    }
+
+    fn handle_property_change(&mut self, name: &str, value: NodeValue) {
+        if name == "hwdec-current" {
+            let current = node_string(&value);
+            if current.is_some()
+                && current != self.hwdec_current
+                && let Some(value) = &current
+            {
+                tracing::info!("native video hardware decode: {value}");
+            }
+            self.hwdec_current = current;
+        }
+        if matches!(name, "track-list" | "chapter-list") {
+            tracing::info!(property = name, "native observed property updated");
+        }
+        self.properties.apply(name, value);
     }
 
     fn apply_subtitle_margin(&self) {
@@ -812,7 +752,7 @@ impl NativeSession {
                     self.mpv.set_property_f64("speed", speed_to_mpv(speed)),
                 );
             }
-            NativeCommand::SelectAudioTrack(index) => self.handle_select_audio(index),
+            NativeCommand::SelectTrack(selection) => self.handle_select_track(selection),
             NativeCommand::ApplyLoop(action) => self.handle_loop(action),
             NativeCommand::ApplyPrefs(prefs) => self.apply_prefs(&prefs),
             NativeCommand::SetControlsInset(inset_px) => {
@@ -838,7 +778,11 @@ impl NativeSession {
     }
 
     fn handle_toggle_mute(&mut self) {
-        let current = self.mpv.get_property_flag("mute").unwrap_or(false);
+        let current = self
+            .properties
+            .mute
+            .or_else(|| self.mpv.get_property_flag("mute"))
+            .unwrap_or(false);
         log_command_error("toggle mute", self.mpv.set_property_flag("mute", !current));
     }
 
@@ -852,22 +796,47 @@ impl NativeSession {
         );
     }
 
-    fn handle_select_audio(&mut self, index: usize) {
-        let track_list = self.mpv.get_property_node("track-list");
-        let tracks = summarize_track_list(track_list.as_ref(), None, None);
-        let Some(id) = tracks.audio_ids.get(index).copied() else {
-            tracing::debug!("native audio track index {index} is unavailable");
+    fn handle_select_track(&mut self, selection: TrackSelection) {
+        let audio_ids = match selection {
+            TrackSelection::Audio { .. } => self
+                .cached_tracks()
+                .into_iter()
+                .filter(|track| track.kind == TrackKind::Audio)
+                .map(|track| track.id.0)
+                .collect(),
+            TrackSelection::Subtitle { .. } | TrackSelection::SecondarySubtitle { .. } => {
+                Vec::new()
+            }
+        };
+        let Some(change) = track_selection_change(selection, &audio_ids) else {
+            tracing::debug!("native track selection is unavailable: {selection:?}");
             return;
         };
-        log_command_error("select audio track", self.mpv.set_property_i64("aid", id));
+        match change {
+            TrackPropertyChange::Set { property, track_id } => {
+                log_command_error(
+                    "select track",
+                    self.mpv.set_property_i64(property, track_id),
+                );
+            }
+            TrackPropertyChange::Clear { property } => {
+                log_command_error("clear track", self.mpv.set_property_string(property, "no"));
+            }
+        }
     }
 
-    fn track_id_property(&self, name: &str) -> Option<i64> {
-        self.mpv.get_property_i64(name).or_else(|| {
-            self.mpv
-                .get_property_string(name)
-                .and_then(|value| value.trim().parse::<i64>().ok())
-        })
+    fn cached_tracks(&mut self) -> Vec<PlayerTrack> {
+        if self.properties.track_list.is_none()
+            && let Some(node) = self.mpv.get_property_node("track-list")
+        {
+            self.properties.apply("track-list", node);
+        }
+        parse_tracks(
+            self.properties.track_list.as_ref(),
+            self.properties.vid,
+            self.properties.aid,
+            self.properties.sid,
+        )
     }
 
     fn handle_loop(&mut self, action: PlayerLoopAction) {
@@ -920,27 +889,37 @@ impl NativeSession {
     }
 
     fn observe_state(&mut self) -> NativeObservations {
-        let position = self
-            .mpv
-            .get_property_f64("time-pos")
-            .filter(|value| value.is_finite());
-        let duration = self
-            .mpv
-            .get_property_f64("duration")
-            .filter(|value| value.is_finite());
-        let paused = self.mpv.get_property_flag("pause");
-        let paused_for_cache = self
-            .mpv
-            .get_property_flag("paused-for-cache")
-            .unwrap_or(false);
-        let video_width = self
-            .mpv
-            .get_property_f64("width")
-            .filter(|value| value.is_finite());
-        let track_list = self.mpv.get_property_node("track-list");
-        let aid = self.track_id_property("aid");
-        let sid = self.track_id_property("sid");
-        let tracks = summarize_track_list(track_list.as_ref(), aid, sid);
+        let position = self.properties.time_pos.filter(|value| value.is_finite());
+        let duration = self.properties.duration.filter(|value| value.is_finite());
+        let paused = self.properties.pause;
+        let paused_for_cache = self.properties.paused_for_cache.unwrap_or(false);
+        let video_width = self.properties.width.filter(|value| value.is_finite());
+        let track_list = self.properties.track_list.as_ref();
+        let aid = self.properties.aid;
+        let sid = self.properties.sid;
+        let tracks = summarize_track_list(track_list, aid, sid);
+        let rich_tracks = if self.file_loaded {
+            self.properties
+                .track_list
+                .as_ref()
+                .map(|node| parse_tracks(Some(node), self.properties.vid, aid, sid))
+        } else {
+            None
+        };
+        let chapters = if self.file_loaded {
+            self.properties
+                .chapter_list
+                .as_ref()
+                .map(|node| parse_chapters(Some(node)))
+        } else {
+            None
+        };
+        let media_info = if self.file_loaded {
+            let observed_tracks = rich_tracks.as_deref().unwrap_or(&[]);
+            Some(self.properties.media_info(observed_tracks))
+        } else {
+            None
+        };
         let subtitle_count = if self.file_loaded {
             tracks.subtitle_count
         } else {
@@ -952,16 +931,13 @@ impl NativeSession {
             None
         };
         let subtitle_visible = if self.file_loaded {
-            self.mpv.get_property_flag("sub-visibility")
+            self.properties.sub_visibility
         } else {
             None
         };
-        let volume = self
-            .mpv
-            .get_property_f64("volume")
-            .filter(|value| value.is_finite());
-        let muted = self.mpv.get_property_flag("mute");
-        let eof_reached = self.mpv.get_property_flag("eof-reached");
+        let volume = self.properties.volume.filter(|value| value.is_finite());
+        let muted = self.properties.mute;
+        let eof_reached = self.properties.eof_reached;
         if self.file_loaded {
             if let Some(ended) = eof_reached {
                 self.ended = ended;
@@ -969,11 +945,7 @@ impl NativeSession {
         } else {
             self.ended = false;
         }
-        let speed = self
-            .mpv
-            .get_property_f64("speed")
-            .filter(|value| value.is_finite());
-        self.observe_hwdec();
+        let speed = self.properties.speed.filter(|value| value.is_finite());
         let error = self.fatal.get().or_else(|| self.load_error.clone());
         NativeObservations {
             source_token: self.source_token,
@@ -994,21 +966,54 @@ impl NativeSession {
             ended: self.ended,
             speed,
             error,
+            tracks: rich_tracks,
+            chapters,
+            media_info,
         }
     }
+}
 
-    fn observe_hwdec(&mut self) {
-        let current = self
-            .mpv
-            .get_property_string("hwdec-current")
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
-        if current.is_some() && current != self.hwdec_current {
-            if let Some(value) = &current {
-                tracing::info!("native video hardware decode: {value}");
-            }
-            self.hwdec_current = current;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrackPropertyChange {
+    Set {
+        property: &'static str,
+        track_id: i64,
+    },
+    Clear {
+        property: &'static str,
+    },
+}
+
+pub(crate) fn track_selection_change(
+    selection: TrackSelection,
+    audio_ids: &[i64],
+) -> Option<TrackPropertyChange> {
+    match selection {
+        TrackSelection::Audio { index } => {
+            audio_ids
+                .get(index)
+                .copied()
+                .map(|track_id| TrackPropertyChange::Set {
+                    property: "aid",
+                    track_id,
+                })
         }
+        TrackSelection::Subtitle { track_id } => Some(track_id.map_or(
+            TrackPropertyChange::Clear { property: "sid" },
+            |track_id| TrackPropertyChange::Set {
+                property: "sid",
+                track_id: track_id.0,
+            },
+        )),
+        TrackSelection::SecondarySubtitle { track_id } => Some(track_id.map_or(
+            TrackPropertyChange::Clear {
+                property: "secondary-sid",
+            },
+            |track_id| TrackPropertyChange::Set {
+                property: "secondary-sid",
+                track_id: track_id.0,
+            },
+        )),
     }
 }
 

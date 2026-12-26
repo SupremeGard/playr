@@ -1,5 +1,6 @@
 use super::snapshot_fixture as snapshot;
 use super::*;
+use crate::state::player_ui_state::{ChapterUi, MediaInfo, PlayerTrack, TrackId, TrackKind};
 #[test]
 fn parse_player_snapshot_reads_volume_muted_ended_rate() {
     let snap = parse_player_snapshot(&serde_json::json!({
@@ -34,6 +35,202 @@ fn parse_player_snapshot_missing_new_fields_fall_back_to_none() {
     assert_eq!(nulls.ended, None);
     assert_eq!(nulls.rate, None);
     assert_eq!(nulls.menu_events.len(), 0);
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture asserts every rich track, chapter, and media field"
+)]
+fn parse_player_snapshot_parses_rich_tracks_chapters_and_media_info() {
+    let snap = parse_player_snapshot(&serde_json::json!({
+        "tracks": [
+            {
+                "id": 1, "kind": "video", "title": "Feature", "language": "und",
+                "codec": "hevc", "external_path": null, "rotation": 90,
+                "width": 3840, "height": 2160, "albumart": false, "selected": true
+            },
+            {
+                "id": 2, "kind": "audio", "title": "Commentary",
+                "language": "eng", "codec": "eac3", "external_path": "/tmp/audio.eac3",
+                "rotation": null, "width": null, "height": null,
+                "albumart": false, "selected": false
+            },
+            { "id": 3, "kind": "unknown", "selected": false },
+            "garbage",
+        ],
+        "chapters": [
+            { "time": 300.0, "title": "Part Two" },
+            { "start_secs": 0.0, "title": "  " },
+            { "start_secs": 300.0, "title": "Duplicate" },
+            { "start_secs": -1.0, "title": "Bad" },
+            { "title": "No time" },
+        ],
+        "media": {
+            "container": "matroska,webm",
+            "video_codec": "hevc",
+            "video_width": 3840,
+            "video_height": 2160,
+            "video_fps": 23.976,
+            "video_bitrate_bps": 40_000_000,
+            "video_pixel_format": "yuv420p10le",
+            "video_color_matrix": "bt2020nc",
+            "video_color_transfer": "smpte2084",
+            "video_color_primaries": "bt2020",
+            "video_color_range": "limited",
+            "video_decoder": "vaapi",
+            "audio_codec": "eac3",
+            "audio_channels": 6,
+            "audio_sample_rate": 48_000,
+            "audio_bitrate_bps": 640_000,
+            "dropped_frames": 2,
+            "decoder_dropped_frames": 1,
+            "buffered_secs": 12.5,
+            "av_sync_secs": 0.004,
+        }
+    }));
+    assert_eq!(
+        snap.tracks.as_deref(),
+        Some(
+            &[
+                PlayerTrack {
+                    id: TrackId(1),
+                    kind: TrackKind::Video,
+                    title: Some("Feature".to_string()),
+                    language: Some("und".to_string()),
+                    codec: Some("hevc".to_string()),
+                    external_path: None,
+                    rotation: Some(90),
+                    width: Some(3840),
+                    height: Some(2160),
+                    albumart: false,
+                    selected: true,
+                },
+                PlayerTrack {
+                    id: TrackId(2),
+                    kind: TrackKind::Audio,
+                    title: Some("Commentary".to_string()),
+                    language: Some("eng".to_string()),
+                    codec: Some("eac3".to_string()),
+                    external_path: Some("/tmp/audio.eac3".to_string()),
+                    rotation: None,
+                    width: None,
+                    height: None,
+                    albumart: false,
+                    selected: false,
+                },
+            ][..]
+        )
+    );
+    assert_eq!(
+        snap.chapters,
+        Some(vec![
+            ChapterUi {
+                start_secs: 0.0,
+                title: "Chapter 1".to_string(),
+            },
+            ChapterUi {
+                start_secs: 300.0,
+                title: "Part Two".to_string(),
+            },
+        ])
+    );
+    let media = snap.media_info.as_ref().expect("media info parsed");
+    assert_eq!(media.container.as_deref(), Some("matroska,webm"));
+    assert_eq!(media.video_codec.as_deref(), Some("hevc"));
+    assert_eq!(media.video_width, Some(3840));
+    assert_eq!(media.video_height, Some(2160));
+    assert_eq!(media.video_fps, Some(23.976));
+    assert_eq!(media.video_bitrate_bps, Some(40_000_000));
+    assert_eq!(media.video_pixel_format.as_deref(), Some("yuv420p10le"));
+    assert_eq!(media.video_color_matrix.as_deref(), Some("bt2020nc"));
+    assert_eq!(media.video_color_transfer.as_deref(), Some("smpte2084"));
+    assert_eq!(media.video_color_primaries.as_deref(), Some("bt2020"));
+    assert_eq!(media.video_color_range.as_deref(), Some("limited"));
+    assert_eq!(media.video_decoder.as_deref(), Some("vaapi"));
+    assert_eq!(media.audio_codec.as_deref(), Some("eac3"));
+    assert_eq!(media.audio_channels, Some(6));
+    assert_eq!(media.audio_sample_rate, Some(48_000));
+    assert_eq!(media.audio_bitrate_bps, Some(640_000));
+    assert_eq!(media.dropped_frames, Some(2));
+    assert_eq!(media.decoder_dropped_frames, Some(1));
+    assert_eq!(media.buffered_secs, Some(12.5));
+    assert_eq!(media.av_sync_secs, Some(0.004));
+}
+
+#[test]
+fn parse_player_snapshot_missing_metadata_is_none_and_empty_lists_are_authoritative() {
+    let missing = parse_player_snapshot(&serde_json::json!({}));
+    assert_eq!(missing.tracks, None);
+    assert_eq!(missing.chapters, None);
+    assert_eq!(missing.media_info, None);
+
+    let malformed = parse_player_snapshot(&serde_json::json!({
+        "tracks": "nope",
+        "chapters": { "bad": true },
+        "media": [1, 2],
+    }));
+    assert_eq!(malformed.tracks, None);
+    assert_eq!(malformed.chapters, None);
+    assert_eq!(malformed.media_info, None);
+
+    let empty = parse_player_snapshot(&serde_json::json!({
+        "tracks": [],
+        "chapters": [],
+        "media": {},
+    }));
+    assert_eq!(empty.tracks, Some(Vec::new()));
+    assert_eq!(empty.chapters, Some(Vec::new()));
+    assert_eq!(empty.media_info, Some(MediaInfo::default()));
+}
+
+#[test]
+fn reconcile_updates_and_clears_native_metadata_without_touching_legacy_snapshots() {
+    let mut ui = PlayerUiState {
+        chapters: vec![ChapterUi {
+            start_secs: 0.0,
+            title: "Probed".to_string(),
+        }],
+        ..PlayerUiState::default()
+    };
+    let mut completed = false;
+    let mut rate = 1.0_f32;
+    let rich = parse_player_snapshot(&serde_json::json!({
+        "tracks": [{
+            "id": 2, "kind": "audio", "title": "English", "language": "eng",
+            "codec": "aac", "selected": true
+        }],
+        "chapters": [{ "start_secs": 10.0, "title": "Snapshot" }],
+        "media": { "container": "mp4", "audio_codec": "aac" }
+    }));
+    reconcile_player_snapshot_fields(&mut ui, &rich, &mut completed, &mut rate, true);
+    assert_eq!(ui.tracks.len(), 1);
+    assert_eq!(ui.tracks[0].title.as_deref(), Some("English"));
+    assert_eq!(ui.chapters.len(), 1);
+    assert_eq!(ui.chapters[0].title, "Snapshot");
+    assert_eq!(ui.media_info.container.as_deref(), Some("mp4"));
+
+    let legacy = snapshot(None, 0, 0.0, -1);
+    reconcile_player_snapshot_fields(&mut ui, &legacy, &mut completed, &mut rate, true);
+    assert_eq!(ui.tracks.len(), 1, "missing fields keep previous tracks");
+    assert_eq!(ui.chapters[0].title, "Snapshot");
+    assert_eq!(ui.media_info.container.as_deref(), Some("mp4"));
+
+    let cleared = parse_player_snapshot(&serde_json::json!({
+        "tracks": [],
+        "chapters": [],
+        "media": {},
+    }));
+    reconcile_player_snapshot_fields(&mut ui, &cleared, &mut completed, &mut rate, false);
+    assert!(
+        ui.tracks.is_empty(),
+        "authoritative empty list clears tracks"
+    );
+    assert!(
+        ui.chapters.is_empty(),
+        "authoritative empty list clears chapters"
+    );
+    assert_eq!(ui.media_info, MediaInfo::default());
 }
 
 #[test]

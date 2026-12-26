@@ -347,6 +347,10 @@ fn default_state_is_unseekable_and_otherwise_unchanged() {
     assert_eq!(state.volume, 1.0);
     assert!(!state.muted);
     assert_eq!(state.chrome_progress, 1.0);
+    assert_eq!(state.preferences, PlayerPreferences::default());
+    assert_eq!(state.session_overrides, PlayerSessionOverrides::default());
+    assert_eq!(state.tracks, Vec::new());
+    assert_eq!(state.media_info, MediaInfo::default());
     assert_eq!(seek_target_for_fraction(0.5, state.duration_secs), None);
 }
 

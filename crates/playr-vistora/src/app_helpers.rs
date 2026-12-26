@@ -255,6 +255,7 @@ pub(crate) fn seeded_player_ui(
             volume: prefs.volume,
             muted: prefs.muted,
             speed: prefs.speed,
+            preferences: settings.player_preferences.clone().sanitized(),
             has_next_episode,
             has_prev_episode,
             episode_label,

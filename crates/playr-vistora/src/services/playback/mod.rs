@@ -4,6 +4,7 @@ pub(crate) mod mp4_layout;
 pub(crate) mod playback_decision;
 pub(crate) mod playback_service;
 pub(crate) mod player_html;
+pub(crate) mod player_preferences;
 pub(crate) mod player_subtitle;
 mod player_temp;
 pub(crate) mod range_proxy;

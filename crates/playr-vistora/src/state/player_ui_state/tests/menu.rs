@@ -70,6 +70,49 @@ fn tracks_payload_carries_audio_and_subtitle_state_without_position() {
 }
 
 #[test]
+fn tracks_payload_uses_rich_audio_track_descriptor_when_present() {
+    let mut state = PlayerUiState {
+        audio_track_count: 2,
+        audio_active: Some(1),
+        tracks: vec![
+            PlayerTrack {
+                id: TrackId(1),
+                kind: TrackKind::Audio,
+                language: Some("eng".to_string()),
+                codec: Some("aac".to_string()),
+                ..PlayerTrack::default()
+            },
+            PlayerTrack {
+                id: TrackId(2),
+                kind: TrackKind::Audio,
+                title: Some("Commentary".to_string()),
+                language: Some("eng".to_string()),
+                codec: Some("ac3".to_string()),
+                selected: true,
+                ..PlayerTrack::default()
+            },
+        ],
+        ..PlayerUiState::new("Sintel")
+    };
+    state.toggle_menu(PlayerMenu::Tracks);
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(model.audio_label.as_deref(), Some("2/2 · Commentary · ac3"));
+
+    state.audio_active = Some(0);
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(model.audio_label.as_deref(), Some("1/2 · eng · aac"));
+
+    state.tracks.clear();
+    state.audio_active = Some(1);
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(
+        model.audio_label.as_deref(),
+        Some("2/2"),
+        "missing rich tracks keep the compact label"
+    );
+}
+
+#[test]
 fn tracks_payload_subtitle_offset_limits_only_disable_their_side() {
     let mut state = PlayerUiState {
         subtitle_available: true,
