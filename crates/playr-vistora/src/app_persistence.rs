@@ -420,6 +420,8 @@ impl VistoraView {
             recordings_folder: &recordings_folder,
         });
         self.settings_ctl.settings = settings.clone();
+        self.settings_ctl.cancel_shortcut_capture();
+        self.apply_accessibility_settings(cx);
         self.player_ctl.ui.preferences.capture = settings.player_preferences.capture.clone();
         self.set_status(
             if cap_invalid {

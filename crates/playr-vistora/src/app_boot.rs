@@ -137,6 +137,8 @@ impl VistoraView {
         let focus_lost_subscription = Self::focus_lost_subscription(window, cx);
         let boot_blocked = profile_boot_error.is_some() || pin_gate.is_some();
         let status = profile_boot_error.clone().map(StatusMessage::error);
+        let system_reduce_motion = cx.reduce_motion();
+        let shortcuts_overlay_focus = cx.focus_handle().tab_stop(true);
 
         let mut view = Self {
             page: Page::Home,
@@ -145,8 +147,13 @@ impl VistoraView {
             details_back_focus: cx.focus_handle().tab_stop(true),
             navigation: NavigationHistory::new(),
             env_reduce_motion: env_sets_reduce_motion(var(REDUCE_MOTION_ENV).ok().as_deref()),
+            system_reduce_motion,
             root_underlay_active: false,
             window_was_active: false,
+            shortcuts_overlay_open: false,
+            shortcuts_overlay_prior_focus: None,
+            shortcuts_overlay_focus,
+            shortcuts_overlay_scroll: gpui_kit::ScrollHandle::new(),
             player_chrome_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             player_seek_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             _subscriptions: vec![
@@ -212,6 +219,7 @@ impl VistoraView {
             ),
             persistence,
         };
+        view.apply_accessibility_settings(cx);
         view.finish_boot(window, cx);
         view
     }

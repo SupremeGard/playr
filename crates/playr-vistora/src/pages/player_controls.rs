@@ -208,8 +208,20 @@ pub(crate) fn control_bar(
             .gap_x_0p5()
             .gap_y_2()
             .flex_wrap()
-            .children(transport_controls(state, on_command, control_density, cx))
-            .child(right_controls(state, on_command, control_density, cx)),
+            .children(transport_controls(
+                state,
+                on_command,
+                control_density,
+                &presentation.shortcut_hints,
+                cx,
+            ))
+            .child(right_controls(
+                state,
+                on_command,
+                control_density,
+                &presentation.shortcut_hints,
+                cx,
+            )),
     );
     v_flex()
         .w_full()

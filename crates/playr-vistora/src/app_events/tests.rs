@@ -1,7 +1,10 @@
 use std::time::{Duration, Instant};
 
-use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
-use gpui_kit::{AppContext as _, Context, TestAppContext, point, px};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AppContext as _, Bounds, Context, ElementId, Pixels, TestAppContext, Window, point, px,
+};
 
 use crate::app::VistoraView;
 use crate::app_helpers::UpNextPending;
@@ -233,6 +236,228 @@ fn shuttle_forgets_active_speed_hold_before_changing_speed(cx: &mut TestAppConte
         });
     })
     .expect("shuttle speed hold regression test");
+}
+
+#[gpui_kit::test]
+fn space_and_k_preserve_speed_hold_tap_semantics(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    seed_player(&harness, cx);
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+
+        window.key_down("space", false, cx);
+        harness.view.update(cx, |view, _| {
+            assert!(
+                view.player_ctl.speed_hold.is_active(),
+                "Space hold arms the speed hold"
+            );
+            assert!(view.player_ctl.ui.playing);
+        });
+        window.key_up("space", cx);
+        window.render_frame(cx);
+        harness.view.update(cx, |view, _| {
+            assert!(!view.player_ctl.speed_hold.is_active());
+            assert!(!view.player_ctl.ui.playing, "Space tap toggles playback");
+        });
+
+        window.press("space", cx);
+        window.render_frame(cx);
+        harness.view.update(cx, |view, _| {
+            assert!(
+                view.player_ctl.ui.playing,
+                "Space tap resumes from a paused player"
+            );
+        });
+
+        window.key_down("k", false, cx);
+        harness.view.update(cx, |view, _| {
+            assert!(
+                view.player_ctl.speed_hold.is_active(),
+                "K hold arms the speed hold"
+            );
+        });
+        window.key_up("k", cx);
+        window.render_frame(cx);
+        harness.view.update(cx, |view, _| {
+            assert!(!view.player_ctl.speed_hold.is_active());
+            assert_eq!(
+                view.player_ctl.ui.speed, 1.0,
+                "native K tap runs ShuttleReset to 1x"
+            );
+            assert!(
+                !view.player_ctl.ui.playing,
+                "native ShuttleReset toggles playback"
+            );
+        });
+    })
+    .expect("space and k speed hold semantics");
+}
+
+#[gpui_kit::test]
+fn escape_routes_only_unmodified_in_allowed_player_context(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    seed_player(&harness, cx);
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.focus.focus(window, cx);
+            view.handle_player_command(PlayerCommand::ToggleOptions, window, cx);
+        });
+        window.render_frame(cx);
+        harness.view.update(cx, |view, _| {
+            assert_eq!(view.player_ctl.ui.active_menu, Some(PlayerMenu::Options));
+        });
+
+        for key in ["shift-escape", "ctrl-escape", "alt-escape"] {
+            window.press(key, cx);
+            window.render_frame(cx);
+            harness.view.update(cx, |view, _| {
+                assert_eq!(
+                    view.player_ctl.ui.active_menu,
+                    Some(PlayerMenu::Options),
+                    "{key} must be ignored"
+                );
+                assert_eq!(view.page, Page::Player);
+            });
+        }
+
+        harness.view.update(cx, |view, cx| {
+            view.avatar_focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        harness.view.update(cx, |view, _| {
+            assert_eq!(
+                view.player_ctl.ui.active_menu,
+                Some(PlayerMenu::Options),
+                "Escape away from the player root does not route"
+            );
+            assert_eq!(view.page, Page::Player);
+        });
+
+        harness
+            .view
+            .update(cx, |view, cx| view.focus.focus(window, cx));
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        harness.view.update(cx, |view, _| {
+            assert_eq!(
+                view.player_ctl.ui.active_menu, None,
+                "unmodified Escape in the allowed player context closes the menu"
+            );
+            assert_eq!(view.page, Page::Player);
+        });
+    })
+    .expect("escape context test");
+}
+
+fn visible_bounds(window: &Window, id: &'static str, label: &str) -> Bounds<Pixels> {
+    let element_id = ElementId::from(id);
+    window
+        .find_all(element_id.clone())
+        .into_iter()
+        .find(ElementSnapshot::visible)
+        .unwrap_or_else(|| panic!("{label}: missing visible {id}"))
+        .bounds()
+}
+
+fn assert_within_viewport(window: &Window, id: &'static str, label: &str) -> Bounds<Pixels> {
+    let bounds = visible_bounds(window, id, label);
+    let viewport = window.viewport_size();
+    assert!(
+        bounds.left() >= px(-0.5)
+            && bounds.right() <= viewport.width + px(0.5)
+            && bounds.top() >= px(-0.5)
+            && bounds.bottom() <= viewport.height + px(0.5),
+        "{label}: {id} bounds {bounds:?} exceed viewport {viewport:?}"
+    );
+    bounds
+}
+
+fn set_text_scale(harness: &ShellHarness, cx: &mut TestAppContext, percent: u32) {
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.settings_ctl.settings.accessibility.text_scale_percent = percent;
+            view.apply_accessibility_settings(cx);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn assert_header_fits_at_text_scale(cx: &mut TestAppContext, percent: u32) {
+    let harness = open_shell(cx);
+    set_text_scale(&harness, cx, percent);
+    let label = format!("{percent}% text scale");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            (cx.theme().font_size.as_f32()
+                - (16.0_f32 * f32::from(u8::try_from(percent).expect("scale fits u8")) / 100.0))
+                .abs()
+                < 0.05,
+            "{label}: theme text scale applied, font_size={:?}",
+            cx.theme().font_size
+        );
+        for id in [
+            "window-minimize",
+            "window-zoom",
+            "window-close",
+            "header-profile-menu",
+            "header-logo",
+            "header-nav-home",
+            "header-nav-movies",
+            "header-nav-tv-shows",
+            "header-nav-my-list",
+            "header-nav-downloads",
+            "search-input",
+        ] {
+            assert_within_viewport(window, id, &label);
+        }
+        let close = assert_within_viewport(window, "window-close", &label);
+        assert!(
+            close.size.width >= px(43.5) && close.size.height >= px(43.5),
+            "{label}: close hit target must be at least 44x44 px, got {:?}",
+            close.size
+        );
+        assert_ne!(
+            window.find(ElementId::from("window-close")).disabled(),
+            Some(true),
+            "{label}: close control must be enabled"
+        );
+        let page_scroll = assert_within_viewport(window, "page-scroll", &label);
+        assert!(
+            page_scroll.left() >= px(0.) && page_scroll.right() <= window.viewport_size().width,
+            "{label}: content region must not overflow horizontally: {page_scroll:?}"
+        );
+    })
+    .expect("header geometry frame");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(ElementId::from("window-close"), cx);
+    })
+    .expect("click close");
+    cx.run_until_parked();
+    assert!(
+        cx.windows().is_empty(),
+        "{label}: clicking the close control closes the window: {:?}",
+        cx.windows()
+    );
+    drop(harness);
+}
+
+#[gpui_kit::test]
+fn header_fits_viewport_and_close_is_clickable_at_130_percent_text_scale(cx: &mut TestAppContext) {
+    assert_header_fits_at_text_scale(cx, 130);
+}
+
+#[gpui_kit::test]
+fn header_fits_viewport_and_close_is_clickable_at_150_percent_text_scale(cx: &mut TestAppContext) {
+    assert_header_fits_at_text_scale(cx, 150);
 }
 
 fn seed_bookmark_player(harness: &ShellHarness, cx: &mut TestAppContext, target: &str) {

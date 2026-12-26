@@ -4,18 +4,16 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::app_helpers::{
-    PlayerKeyAction, PlayerTransportKey, player_chrome_desired, player_key_action,
-    player_transport_key_action,
+use super::super::app_helpers::player_chrome_desired;
+use super::super::navigation::{Page, Quit};
+use super::super::player_shell::{HoldInput, HoldRelease};
+use super::super::services::playback::player_keymap::ShortcutAction;
+use super::super::state::player_shortcuts::{
+    PlayerShortcutContext, PlayerShortcutPlan, chord_from_keystroke, player_shortcuts_allowed,
+    shortcut_plan,
 };
-use super::super::navigation::{
-    Page, PlayerBack, PlayerCycleSpeed, PlayerFullscreen, PlayerMute, PlayerNextEpisode,
-    PlayerPrevEpisode, PlayerSeekBack, PlayerSeekForward, PlayerToggleInfo, PlayerVolumeDown,
-    PlayerVolumeUp, Quit,
-};
-use super::super::player_shell::HoldInput;
 use super::super::state::player_ui_state::{
-    FrameStepDirection, PlayerCommand, ShuttleAction, percent_seek_target, volume_after_step,
+    PlayerCommand, ShuttleAction, percent_seek_target, volume_after_step,
 };
 use super::navigation::TransitionFocus;
 
@@ -31,202 +29,149 @@ impl VistoraView {
         self.quit_vistora(cx);
     }
 
-    pub(crate) fn on_player_seek_back(
-        &mut self,
-        _: &PlayerSeekBack,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let step = self.player_ctl.ui.seek_step_secs();
-        self.handle_player_command(PlayerCommand::SeekBy(-step), window, cx);
+    pub(crate) fn native_shuttle_supported(&self) -> bool {
+        self.player_ctl.backend.capabilities().transport().shuttle
     }
 
-    pub(crate) fn on_player_seek_forward(
-        &mut self,
-        _: &PlayerSeekForward,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let step = self.player_ctl.ui.seek_step_secs();
-        self.handle_player_command(PlayerCommand::SeekBy(step), window, cx);
-    }
-
-    pub(crate) fn on_player_fullscreen(
-        &mut self,
-        _: &PlayerFullscreen,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle_player_command(PlayerCommand::Fullscreen, window, cx);
-    }
-
-    pub(crate) fn on_player_mute(
-        &mut self,
-        _: &PlayerMute,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle_player_command(PlayerCommand::ToggleMute, window, cx);
-    }
-
-    pub(crate) fn on_player_back(
-        &mut self,
-        _: &PlayerBack,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle_player_command(PlayerCommand::Escape, window, cx);
-    }
-
-    pub(crate) fn on_player_volume_up(
-        &mut self,
-        _: &PlayerVolumeUp,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let target = volume_after_step(self.player_ctl.ui.volume, 0.1);
-        self.handle_player_command(PlayerCommand::SetVolume(target), window, cx);
-    }
-
-    pub(crate) fn on_player_volume_down(
-        &mut self,
-        _: &PlayerVolumeDown,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let target = volume_after_step(self.player_ctl.ui.volume, -0.1);
-        self.handle_player_command(PlayerCommand::SetVolume(target), window, cx);
-    }
-
-    pub(crate) fn on_player_cycle_speed(
-        &mut self,
-        _: &PlayerCycleSpeed,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle_player_command(PlayerCommand::CycleSpeed, window, cx);
-    }
-
-    pub(crate) fn on_player_next_episode(
-        &mut self,
-        _: &PlayerNextEpisode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle_player_command(PlayerCommand::NextEpisode, window, cx);
-    }
-
-    pub(crate) fn on_player_prev_episode(
-        &mut self,
-        _: &PlayerPrevEpisode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle_player_command(PlayerCommand::PrevEpisode, window, cx);
-    }
-
-    pub(crate) fn on_player_toggle_info(
-        &mut self,
-        _: &PlayerToggleInfo,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.handle_player_command(PlayerCommand::ToggleInfo, window, cx);
-    }
-
-    pub(crate) fn on_player_digit_key_down(
+    pub(crate) fn on_player_shortcut_key_down(
         &mut self,
         event: &gpui_kit::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.profiles_ctl.pin_locked()
-            || self.palette_ctl.palette.is_open()
-            || self.player_ctl.ui.goto_time_open
-            || !matches!(self.page, Page::Player)
+        if self
+            .settings_ctl
+            .shortcuts_editing
+            .capture_action()
+            .is_some()
+            || self.shortcuts_overlay_open
         {
             return;
         }
-        let modifiers = event.keystroke.modifiers;
-        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift {
-            return;
-        }
-        let Some(PlayerKeyAction::Digit(digit)) = player_key_action(&event.keystroke.key) else {
-            return;
+        let context = PlayerShortcutContext {
+            on_player: self.page == Page::Player,
+            pin_locked: self.profiles_ctl.pin_locked(),
+            palette_open: self.palette_ctl.palette.is_open(),
+            sheet_open: window.has_active_sheet(cx),
+            goto_time_open: self.player_ctl.ui.goto_time_open,
+            root_focused: matches!(window.focused(cx), Some(handle) if handle == self.focus),
+            text_input_focused: window.has_focused_input(cx),
         };
-        if !matches!(window.focused(cx), Some(handle) if handle == self.focus) {
-            return;
-        }
-        let Some(target) = percent_seek_target(digit, self.player_ctl.ui.duration_secs) else {
-            return;
-        };
-        self.handle_player_command(PlayerCommand::SeekTo(target), window, cx);
-        cx.stop_propagation();
-    }
-
-    pub(crate) fn on_player_speed_hold_key_down(
-        &mut self,
-        event: &gpui_kit::KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let key = event.keystroke.key.as_str();
-        if !matches!(key, "space" | "k") {
+        let unmodified_escape =
+            key.eq_ignore_ascii_case("escape") && !event.keystroke.modifiers.modified();
+        let player_page_live = context.on_player && !context.pin_locked && !context.palette_open;
+        if unmodified_escape && player_page_live {
+            if context.sheet_open {
+                self.handle_player_command(PlayerCommand::Escape, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if context.goto_time_open {
+                self.handle_player_command(PlayerCommand::CloseGoToTime, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
+        if !player_shortcuts_allowed(context) {
             return;
         }
-        if self.page != Page::Player
-            || self.profiles_ctl.pin_locked()
-            || self.palette_ctl.palette.is_open()
-            || window.has_active_sheet(cx)
-            || self.player_ctl.ui.goto_time_open
-        {
-            return;
-        }
-        let modifiers = event.keystroke.modifiers;
-        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift {
-            return;
-        }
-        if !matches!(window.focused(cx), Some(handle) if handle == self.focus) {
-            return;
-        }
-        if self.player_ctl.speed_hold.holds_key(key)
-            || event.is_held
-            || self.player_ctl.speed_hold.is_active()
-        {
+        if unmodified_escape {
+            self.handle_player_command(PlayerCommand::Escape, window, cx);
             cx.stop_propagation();
             return;
         }
-        if self.speed_hold_allowed() {
-            let _ = self.press_player_speed_hold(HoldInput::Key(key.to_string()), cx);
-        } else {
-            self.player_ctl.speed_hold.swallow_key(key);
-            if key == "k" && self.player_ctl.ui.can_embed && self.native_shuttle_supported() {
+        let Some(chord) = chord_from_keystroke(&event.keystroke) else {
+            return;
+        };
+        let Some(action) = self.settings_ctl.settings.shortcuts.resolve(&chord) else {
+            return;
+        };
+
+        match shortcut_plan(action) {
+            PlayerShortcutPlan::TogglePlay | PlayerShortcutPlan::ShuttleReset => {
+                self.handle_speed_hold_shortcut(action, key, event.is_held, window, cx);
+            }
+            PlayerShortcutPlan::Command(command) => {
+                self.handle_player_command(command, window, cx);
+            }
+            PlayerShortcutPlan::SeekStep(direction) => {
+                let step = self.player_ctl.ui.seek_step_secs();
                 self.handle_player_command(
-                    PlayerCommand::Shuttle(ShuttleAction::Reset),
+                    PlayerCommand::SeekBy(step * f64::from(direction)),
                     window,
                     cx,
                 );
-            } else {
-                self.handle_player_command(PlayerCommand::TogglePlay, window, cx);
+            }
+            PlayerShortcutPlan::VolumeStep(direction) => {
+                let target =
+                    volume_after_step(self.player_ctl.ui.volume, 0.1 * f32::from(direction));
+                self.handle_player_command(PlayerCommand::SetVolume(target), window, cx);
+            }
+            PlayerShortcutPlan::SeekPercent(digit) => {
+                if let Some(target) =
+                    percent_seek_target(u32::from(digit), self.player_ctl.ui.duration_secs)
+                {
+                    self.handle_player_command(PlayerCommand::SeekTo(target), window, cx);
+                }
+            }
+            PlayerShortcutPlan::ToggleOverlay => {
+                self.toggle_shortcuts_overlay(window, cx);
             }
         }
         cx.stop_propagation();
     }
 
-    pub(crate) fn on_player_speed_hold_key_up(
+    fn handle_speed_hold_shortcut(
+        &mut self,
+        action: ShortcutAction,
+        key: &str,
+        is_held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = key.to_string();
+        if self.player_ctl.speed_hold.holds_key(&key)
+            || is_held
+            || self.player_ctl.speed_hold.is_active()
+        {
+            return;
+        }
+        if self.speed_hold_allowed() {
+            let _ = self.press_player_speed_hold(HoldInput::Key(key), cx);
+            return;
+        }
+        self.player_ctl.speed_hold.swallow_key(&key);
+        if action == ShortcutAction::ShuttleReset
+            && self.player_ctl.ui.can_embed
+            && self.native_shuttle_supported()
+        {
+            self.handle_player_command(PlayerCommand::Shuttle(ShuttleAction::Reset), window, cx);
+        } else {
+            self.handle_player_command(PlayerCommand::TogglePlay, window, cx);
+        }
+    }
+
+    pub(crate) fn on_player_shortcut_key_up(
         &mut self,
         event: &gpui_kit::KeyUpEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
-        if !matches!(key, "space" | "k") || !self.player_ctl.speed_hold.holds_key(key) {
+        if !self.player_ctl.speed_hold.holds_key(key) {
             return;
         }
+        let action = if self.page == Page::Player && !self.profiles_ctl.pin_locked() {
+            chord_from_keystroke(&event.keystroke)
+                .and_then(|chord| self.settings_ctl.settings.shortcuts.resolve(&chord))
+        } else {
+            None
+        };
         let release = self.player_ctl.speed_hold.release_key(key);
         cx.stop_propagation();
-        if matches!(release, super::super::player_shell::HoldRelease::Tap)
-            && key == "k"
+        if matches!(release, HoldRelease::Tap)
+            && action == Some(ShortcutAction::ShuttleReset)
             && self.player_ctl.ui.can_embed
             && self.native_shuttle_supported()
         {
@@ -235,57 +180,6 @@ impl VistoraView {
             self.finish_player_speed_hold_release(release, window, cx);
         }
         cx.notify();
-    }
-
-    pub(crate) fn native_shuttle_supported(&self) -> bool {
-        self.player_ctl.backend.capabilities().transport().shuttle
-    }
-
-    pub(crate) fn on_player_transport_key_down(
-        &mut self,
-        event: &gpui_kit::KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.profiles_ctl.pin_locked()
-            || self.palette_ctl.palette.is_open()
-            || self.page != Page::Player
-            || window.has_active_sheet(cx)
-        {
-            return;
-        }
-        let key = event.keystroke.key.as_str();
-        if self.player_ctl.ui.goto_time_open {
-            if key == "escape" {
-                self.handle_player_command(PlayerCommand::CloseGoToTime, window, cx);
-                cx.stop_propagation();
-            }
-            return;
-        }
-        if !matches!(window.focused(cx), Some(handle) if handle == self.focus) {
-            return;
-        }
-        let modifiers = event.keystroke.modifiers;
-        if modifiers.control || modifiers.alt || modifiers.platform {
-            return;
-        }
-        let Some(action) = player_transport_key_action(key, modifiers.shift) else {
-            return;
-        };
-        let command = match action {
-            PlayerTransportKey::ShuttleSlower => PlayerCommand::Shuttle(ShuttleAction::Slower),
-            PlayerTransportKey::ShuttleFaster => PlayerCommand::Shuttle(ShuttleAction::Faster),
-            PlayerTransportKey::FrameBack => PlayerCommand::FrameStep(FrameStepDirection::Back),
-            PlayerTransportKey::FrameForward => {
-                PlayerCommand::FrameStep(FrameStepDirection::Forward)
-            }
-            PlayerTransportKey::PrevChapter => PlayerCommand::PrevChapter,
-            PlayerTransportKey::NextChapter => PlayerCommand::NextChapter,
-            PlayerTransportKey::GoToTime => PlayerCommand::OpenGoToTime,
-            PlayerTransportKey::AddBookmark => PlayerCommand::AddBookmark,
-        };
-        self.handle_player_command(command, window, cx);
-        cx.stop_propagation();
     }
 
     pub(crate) fn set_player_fullscreen(&mut self, window: &Window, value: bool) {

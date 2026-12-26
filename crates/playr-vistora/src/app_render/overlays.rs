@@ -6,7 +6,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Icon;
 use gpui_kit::{
     App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, rems,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, rems,
 };
 
 use super::super::app::{PageHandlers, VistoraView};
@@ -15,7 +15,7 @@ use super::super::components;
 use super::super::components::controls::{ToastKind, popover_panel, status_toast};
 use super::super::navigation::Page;
 use super::super::pages;
-use super::super::theme::NOTIFICATIONS_PANEL_WIDTH_REMS;
+use super::super::theme::{NOTIFICATIONS_PANEL_WIDTH_REMS, is_narrow};
 use super::{HeaderOverlayInputs, HeaderOverlays};
 
 impl VistoraView {
@@ -24,19 +24,27 @@ impl VistoraView {
         inputs: HeaderOverlayInputs<'_>,
         cx: &mut App,
     ) -> HeaderOverlays {
-        let header_height = rems(super::super::theme::HEADER_HEIGHT_REMS);
-        let search_top = rems(components::topbar::search_panel_top_rems());
-        let (search_width_rems, search_right_rems) =
-            components::topbar::search_panel_metrics_rems(inputs.viewport_width);
-        let profile_right_rems =
-            components::topbar::profile_menu_right_offset_rems(inputs.viewport_width);
+        let show_captions = !cx.platform_info().is_mac() && !is_narrow(inputs.viewport_width);
+        let font_size_px = cx.theme().font_size.as_f32();
+        let header_height = px(components::topbar::HEADER_HEIGHT_PX);
+        let search_top = px(components::topbar::search_panel_top_px());
+        let (search_width_px, search_right_px) = components::topbar::search_panel_metrics_px(
+            inputs.viewport_width,
+            font_size_px,
+            show_captions,
+        );
+        let profile_right_px = components::topbar::profile_menu_right_px(
+            inputs.viewport_width,
+            font_size_px,
+            show_captions,
+        );
         let search = (inputs.show_overlays && inputs.search_focused && self.page != Page::Player)
             .then(|| {
                 div()
                     .absolute()
                     .top(search_top)
-                    .right(rems(search_right_rems))
-                    .w(rems(search_width_rems))
+                    .right(px(search_right_px))
+                    .w(px(search_width_px))
                     .child(self.render_search_panel_row(inputs.handlers, cx))
                     .into_any_element()
             });
@@ -44,7 +52,7 @@ impl VistoraView {
             div()
                 .absolute()
                 .top(header_height)
-                .right(rems(profile_right_rems))
+                .right(px(profile_right_px))
                 .child(self.render_profile_menu_row(
                     inputs.on_select,
                     inputs.on_notifications.clone(),
@@ -56,7 +64,7 @@ impl VistoraView {
             div()
                 .absolute()
                 .top(header_height)
-                .right(rems(profile_right_rems))
+                .right(px(profile_right_px))
                 .child(Self::render_notifications_panel(cx))
                 .into_any_element()
         });
@@ -172,17 +180,22 @@ impl VistoraView {
         viewport_width: f32,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let (search_width_rems, search_right_rems) =
-            components::topbar::search_panel_metrics_rems(viewport_width);
+        let show_captions = !cx.platform_info().is_mac() && !is_narrow(viewport_width);
+        let font_size_px = cx.theme().font_size.as_f32();
+        let (search_width_px, search_right_px) = components::topbar::search_panel_metrics_px(
+            viewport_width,
+            font_size_px,
+            show_captions,
+        );
         h_flex()
             .w_full()
             .flex_shrink_0()
             .justify_end()
-            .pr(rems(search_right_rems))
+            .pr(px(search_right_px))
             .bg(cx.theme().background)
             .child(
                 div()
-                    .w(rems(search_width_rems))
+                    .w(px(search_width_px))
                     .child(self.render_search_panel_row(handlers, cx)),
             )
             .into_any_element()

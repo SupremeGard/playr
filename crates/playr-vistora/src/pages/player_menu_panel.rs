@@ -276,6 +276,7 @@ fn close_button(
         .p_0()
         .rounded(px(style::MENU_ROW_RADIUS_REMS * crate::theme::REM_BASE_PX))
         .accessibility_label(aria_label)
+        .tooltip(aria_label.to_string())
         .on_click(move |_, window, cx| handler(PlayerCommand::CloseMenu, window, cx))
         .child(menu_icon(IconName::X, muted))
         .into_any_element()
@@ -309,7 +310,8 @@ fn icon_button(spec: IconButtonSpec<'_>, cx: &App) -> AnyElement {
         .rounded(px(style::MENU_ROW_RADIUS_REMS * crate::theme::REM_BASE_PX))
         .border_1()
         .border_color(foreground.alpha(style::MENU_ICON_BUTTON_BORDER_ALPHA))
-        .accessibility_label(aria_label)
+        .accessibility_label(aria_label.clone())
+        .tooltip(aria_label)
         .child(menu_icon(icon_name, foreground));
     if enabled {
         let handler = on_command.clone();

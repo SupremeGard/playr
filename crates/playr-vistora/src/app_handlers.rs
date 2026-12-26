@@ -68,6 +68,10 @@ impl VistoraView {
             on_capture_settings,
             on_playback_settings,
         ) = Self::build_settings_playback_handlers(entity);
+        let (on_accessibility_settings, on_shortcut_settings) = (
+            settings::build_accessibility_handlers(entity),
+            settings::build_shortcut_handlers(entity),
+        );
         let (
             on_profile_action,
             on_storage_action,
@@ -109,6 +113,8 @@ impl VistoraView {
             subtitle_style: on_subtitle_style,
             audio_settings: on_audio_settings,
             capture_settings: on_capture_settings,
+            accessibility_settings: on_accessibility_settings,
+            shortcut_settings: on_shortcut_settings,
             report: on_report,
             rate: on_rate,
             player: on_player,

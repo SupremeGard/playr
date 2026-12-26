@@ -12,6 +12,7 @@ mod player;
 mod search;
 mod settings;
 mod shell;
+mod shortcuts;
 mod support;
 mod watchlist;
 
@@ -29,6 +30,7 @@ use shell::{
     desktop_shell_navigation_flow, inline_search_flow, narrow_shell_flow,
     sidebar_and_notifications_flow,
 };
+use shortcuts::shortcuts_accessibility_flow;
 use support::open_shell_window;
 use watchlist::watchlist_toggle_flow;
 
@@ -61,4 +63,5 @@ fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
 
     narrow_shell_flow(cx);
     narrow_tiled_palette_keeps_player_video_height(cx);
+    shortcuts_accessibility_flow(cx, state.path());
 }

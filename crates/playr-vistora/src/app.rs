@@ -14,11 +14,10 @@ use gpui_kit::{
 
 #[cfg(test)]
 use super::app_helpers::{
-    CHROME_IDLE_HIDE, PlayerKeyAction, SEARCH_DEBOUNCE, STALL_POLL_THRESHOLD, apply_seek_drag,
-    chrome_visible, external_handoff_should_close_player, is_same_play_request,
-    mark_unavailable_by_id, navigation_away_should_close_player, player_chrome_desired,
-    player_key_action, resolve_player_return_page, search_debounce_should_fire,
-    seeded_player_prefs, toggle_autoplay_next_episode,
+    CHROME_IDLE_HIDE, SEARCH_DEBOUNCE, STALL_POLL_THRESHOLD, apply_seek_drag, chrome_visible,
+    external_handoff_should_close_player, is_same_play_request, mark_unavailable_by_id,
+    navigation_away_should_close_player, player_chrome_desired, resolve_player_return_page,
+    search_debounce_should_fire, seeded_player_prefs, toggle_autoplay_next_episode,
 };
 use super::app_helpers::{STATUS_TOAST_DURATION, StatusMessage, mini_player_should_show};
 pub(crate) use super::app_helpers::{
@@ -56,6 +55,10 @@ use super::state::trending_state::TrendingState;
 use super::state::watchlist_state::WatchlistState;
 
 /// Root application view.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent window/overlay boolean flags for runtime presentation and accessibility state"
+)]
 pub struct VistoraView {
     pub(crate) page: Page,
     pub(crate) focus: FocusHandle,
@@ -63,8 +66,13 @@ pub struct VistoraView {
     pub(crate) details_back_focus: FocusHandle,
     pub(crate) navigation: NavigationHistory,
     pub(crate) env_reduce_motion: bool,
+    pub(crate) system_reduce_motion: bool,
     pub(crate) root_underlay_active: bool,
     pub(crate) window_was_active: bool,
+    pub(crate) shortcuts_overlay_open: bool,
+    pub(crate) shortcuts_overlay_prior_focus: Option<FocusHandle>,
+    pub(crate) shortcuts_overlay_focus: FocusHandle,
+    pub(crate) shortcuts_overlay_scroll: gpui_kit::ScrollHandle,
     pub(crate) player_chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) player_seek_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) _subscriptions: Vec<Subscription>,
@@ -90,6 +98,16 @@ pub struct VistoraView {
 }
 
 impl VistoraView {
+    pub(crate) fn apply_accessibility_settings(&mut self, cx: &mut Context<Self>) {
+        let accessibility = self.settings_ctl.settings.accessibility.clone().sanitized();
+        self.settings_ctl.settings.accessibility = accessibility.clone();
+        super::theme::apply_accessibility(cx, &accessibility);
+        let effective = accessibility
+            .reduce_motion
+            .effective(self.system_reduce_motion, self.env_reduce_motion);
+        cx.set_reduce_motion(effective);
+    }
+
     fn prepare_native_player_surface(
         &mut self,
         window: &mut Window,
@@ -130,21 +148,8 @@ impl VistoraView {
             .on_action(cx.listener(Self::on_focus_palette))
             .on_key_down(cx.listener(Self::on_palette_key_down))
             .on_key_down(cx.listener(Self::on_shell_key_down))
-            .on_action(cx.listener(Self::on_player_seek_back))
-            .on_action(cx.listener(Self::on_player_seek_forward))
-            .on_action(cx.listener(Self::on_player_fullscreen))
-            .on_action(cx.listener(Self::on_player_mute))
-            .on_action(cx.listener(Self::on_player_volume_up))
-            .on_action(cx.listener(Self::on_player_volume_down))
-            .on_action(cx.listener(Self::on_player_cycle_speed))
-            .on_action(cx.listener(Self::on_player_next_episode))
-            .on_action(cx.listener(Self::on_player_prev_episode))
-            .on_action(cx.listener(Self::on_player_toggle_info))
-            .on_action(cx.listener(Self::on_player_back))
-            .on_key_down(cx.listener(Self::on_player_digit_key_down))
-            .on_key_down(cx.listener(Self::on_player_speed_hold_key_down))
-            .on_key_up(cx.listener(Self::on_player_speed_hold_key_up))
-            .on_key_down(cx.listener(Self::on_player_transport_key_down))
+            .on_key_down(cx.listener(Self::on_player_shortcut_key_down))
+            .on_key_up(cx.listener(Self::on_player_shortcut_key_up))
             .on_mouse_move(cx.listener(Self::on_pointer_move))
             .on_mouse_down(
                 gpui_kit::MouseButton::Left,
@@ -219,6 +224,8 @@ pub(crate) struct PageHandlers {
     pub(crate) subtitle_style: pages::settings::SubtitleStyleHandlers,
     pub(crate) audio_settings: pages::settings::AudioSettingsHandlers,
     pub(crate) capture_settings: pages::settings::CaptureSettingsHandlers,
+    pub(crate) accessibility_settings: pages::settings::AccessibilitySettingsHandlers,
+    pub(crate) shortcut_settings: pages::settings::ShortcutSettingsHandlers,
     pub(crate) report: pages::details::ReportHandler,
     pub(crate) rate: pages::details::RatingHandler,
     pub(crate) player: pages::player::PlayerHandler,
@@ -241,6 +248,10 @@ pub(crate) struct PageHandlers {
 }
 
 impl Render for VistoraView {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "root view composes title bar, content, overlays, and shortcuts layer in one declarative tree"
+    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().clone();
         let (on_select, on_notifications, handlers) = Self::build_handlers(
@@ -268,6 +279,10 @@ impl Render for VistoraView {
         let on_palette_run = Self::build_palette_run_handler(&entity);
         let pin_gate_element = self.render_pin_gate(&entity, cx);
         let content = self.render_gated_content(&handlers, window, cx, pin_gate_active);
+        let shortcuts_overlay = self.shortcuts_overlay_open.then(|| {
+            let on_close = Self::build_shortcuts_overlay_close_handler(&entity);
+            self.render_shortcuts_overlay(viewport_height, on_close, cx)
+        });
         let header = components::topbar::render_header(
             &components::topbar::HeaderInputs {
                 search: &self.search_ctl.input,
@@ -283,7 +298,7 @@ impl Render for VistoraView {
             cx,
         );
 
-        let header_height = gpui_kit::rems(super::theme::HEADER_HEIGHT_REMS);
+        let header_height = gpui_kit::px(components::topbar::HEADER_HEIGHT_PX);
         let overlays = self.render_header_overlays(
             super::app_render::HeaderOverlayInputs {
                 handlers: &handlers,
@@ -342,6 +357,7 @@ impl Render for VistoraView {
                     cx,
                 ))
             })
+            .when_some(shortcuts_overlay, gpui_kit::ParentElement::child)
     }
 }
 

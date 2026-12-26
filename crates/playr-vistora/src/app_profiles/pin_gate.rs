@@ -133,6 +133,7 @@ impl VistoraView {
                     profile: gate.slug.clone(),
                     ..UserSettings::default()
                 };
+                self.apply_accessibility_settings(cx);
                 self.set_status_error(message, cx);
             }
         }
@@ -183,5 +184,6 @@ impl VistoraView {
                 state.set_value(value, window, cx);
             });
         }
+        self.apply_accessibility_settings(cx);
     }
 }

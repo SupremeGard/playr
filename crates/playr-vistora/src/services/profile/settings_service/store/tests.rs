@@ -5,6 +5,8 @@ use serde_json::json;
 
 use super::super::super::super::error::ServiceError;
 use super::super::super::super::playback::bookmarks::BookmarkStore;
+use super::super::super::super::playback::player_accessibility::ReduceMotionSetting;
+use super::super::super::super::playback::player_keymap::ShortcutPreset;
 use super::super::super::super::playback::sleep_timer::SleepTimerAction;
 use super::super::super::super::playback_decision::PlaybackMode;
 use super::super::super::super::player_preferences::PlayerPreferences;
@@ -41,6 +43,12 @@ fn populated() -> UserSettings {
         filter_presets: Vec::new(),
         hash_duplicates: true,
         artwork_cache_cap_mib: 1024,
+        shortcuts: ShortcutSettings::for_preset(ShortcutPreset::Vlc),
+        accessibility: AccessibilitySettings {
+            text_scale_percent: 150,
+            high_contrast: true,
+            reduce_motion: ReduceMotionSetting::Reduced,
+        },
     }
 }
 

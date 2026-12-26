@@ -204,6 +204,7 @@ impl VistoraView {
             settings_capture_recordings: inputs.capture_recordings_folder,
             storage_confirm: None,
             storage_message: None,
+            shortcuts_editing: crate::state::player_shortcuts::ShortcutEditingState::default(),
             page_scroll: gpui_kit::ScrollHandle::new(),
         }
     }

@@ -88,6 +88,43 @@ fn settings_has_tmdb_key_reads_the_in_memory_settings_snapshot(cx: &mut gpui_kit
 
 #[cfg(feature = "vistora-tests")]
 #[gpui_kit::test]
+fn settings_collect_form_normalizes_accessibility_and_shortcuts_once(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::services::playback::player_keymap::{KeyChord, ShortcutAction};
+    use crate::services::settings_service::{from_json_value, to_json_value};
+
+    let mut state = settings_form_state_fixture(cx);
+    state.settings.accessibility.text_scale_percent = 999;
+    let reserved = KeyChord::from_parts("escape", false, false, false, false, false)
+        .expect("escape normalizes before validation");
+    state
+        .settings
+        .shortcuts
+        .insert_raw_binding_for_test(ShortcutAction::ToggleInfo, vec![reserved]);
+    let (settings, _) = state.collect_form(&SettingsFormFields {
+        player: "vlc",
+        subtitle: "",
+        library_raw: "",
+        ytdlp: "",
+        tmdb: "",
+        opensubtitles: "",
+        vpn: "",
+        artwork_cap_raw: "512",
+        screenshots_folder: "",
+        recordings_folder: "",
+    });
+    assert_eq!(settings.accessibility.text_scale_percent, 150);
+    assert_eq!(
+        settings.shortcuts.bindings_for(ShortcutAction::ToggleInfo),
+        []
+    );
+    assert_eq!(settings, settings.normalized());
+    assert_eq!(from_json_value(&to_json_value(&settings)), settings);
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
 #[expect(
     clippy::too_many_lines,
     reason = "one form round-trip asserts every preserved in-memory settings field"

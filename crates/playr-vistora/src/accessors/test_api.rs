@@ -357,4 +357,86 @@ impl VistoraView {
         self.library_ctl.bump_pool_rev();
         cx.notify();
     }
+
+    /// Current text-scale percentage from the saved accessibility settings.
+    #[must_use]
+    pub const fn test_text_scale_percent(&self) -> u32 {
+        self.settings_ctl.settings.accessibility.text_scale_percent
+    }
+
+    /// Whether high contrast is enabled in the accessibility settings.
+    #[must_use]
+    pub const fn test_high_contrast(&self) -> bool {
+        self.settings_ctl.settings.accessibility.high_contrast
+    }
+
+    /// Persisted reduce-motion mode label (`system`, `reduced`, or `full`).
+    #[must_use]
+    pub const fn test_reduce_motion_mode(&self) -> &'static str {
+        self.settings_ctl
+            .settings
+            .accessibility
+            .reduce_motion
+            .as_str()
+    }
+
+    /// Shortcut preset id (`default`, `mpv`, or `vlc`).
+    #[must_use]
+    pub const fn test_shortcut_preset(&self) -> &'static str {
+        self.settings_ctl.settings.shortcuts.preset().as_str()
+    }
+
+    /// Display labels for one action's active bindings.
+    #[must_use]
+    pub fn test_shortcut_binding_labels(&self, action_id: &str) -> Vec<String> {
+        use crate::services::playback::player_keymap::{KeyChord, ShortcutAction};
+
+        let Some(action) = ShortcutAction::from_id(action_id) else {
+            return Vec::new();
+        };
+        self.settings_ctl
+            .settings
+            .shortcuts
+            .bindings_for(action)
+            .iter()
+            .map(KeyChord::label)
+            .collect()
+    }
+
+    /// Action id currently waiting for a key capture, if any.
+    #[must_use]
+    pub fn test_shortcut_capture(&self) -> Option<String> {
+        self.settings_ctl
+            .shortcuts_editing
+            .capture_action()
+            .map(crate::services::playback::player_keymap::ShortcutAction::id)
+    }
+
+    /// Feedback kind label and message shown in the shortcuts settings panel.
+    #[must_use]
+    pub fn test_shortcut_feedback(&self) -> Option<(&'static str, String)> {
+        self.settings_ctl
+            .shortcuts_editing
+            .feedback()
+            .map(|feedback| {
+                let kind = match feedback.kind {
+                    crate::state::player_shortcuts::ShortcutFeedbackKind::Info => "info",
+                    crate::state::player_shortcuts::ShortcutFeedbackKind::Conflict => "conflict",
+                    crate::state::player_shortcuts::ShortcutFeedbackKind::Error => "error",
+                };
+                (kind, feedback.text.clone())
+            })
+    }
+
+    /// Whether the player shortcuts overlay is open.
+    #[must_use]
+    pub const fn test_shortcuts_overlay_open(&self) -> bool {
+        self.shortcuts_overlay_open
+    }
+
+    /// Vertical scroll offset of the shortcuts overlay body.
+    #[must_use]
+    pub fn test_shortcuts_overlay_scroll_y(&self) -> f32 {
+        self.shortcuts_overlay_scroll.offset().y.as_f32()
+    }
 }

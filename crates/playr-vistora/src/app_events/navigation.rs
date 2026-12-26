@@ -44,6 +44,12 @@ impl VistoraView {
         if page_changed {
             self.reset_page_scroll();
         }
+        if page != Page::Settings {
+            self.settings_ctl.cancel_shortcut_capture();
+        }
+        if page != Page::Player && self.shortcuts_overlay_open {
+            self.close_shortcuts_overlay(window, cx, false);
+        }
         self.page = page;
         if leaving_player {
             self.player_ctl.ui.close_menus();

@@ -121,56 +121,6 @@ fn open_player_menu_keeps_chrome_visible_past_the_idle_timeout() {
 }
 
 #[test]
-fn extra_shortcut_key_mapping_covers_gpui_and_js_key_names() {
-    use super::{PlayerKeyAction, player_key_action};
-    for key in ["up", "ArrowUp"] {
-        assert_eq!(
-            player_key_action(key),
-            Some(PlayerKeyAction::VolumeUp),
-            "{key}"
-        );
-    }
-    for key in ["down", "ArrowDown"] {
-        assert_eq!(
-            player_key_action(key),
-            Some(PlayerKeyAction::VolumeDown),
-            "{key}"
-        );
-    }
-    for key in ["comma", ",", "<", "period", ".", ">"] {
-        assert_eq!(
-            player_key_action(key),
-            Some(PlayerKeyAction::CycleSpeed),
-            "{key}"
-        );
-    }
-    for key in ["n", "N"] {
-        assert_eq!(
-            player_key_action(key),
-            Some(PlayerKeyAction::NextEpisode),
-            "{key}"
-        );
-    }
-    for key in ["p", "P"] {
-        assert_eq!(
-            player_key_action(key),
-            Some(PlayerKeyAction::PrevEpisode),
-            "{key}"
-        );
-    }
-    for digit in 1..=9_u32 {
-        assert_eq!(
-            player_key_action(&digit.to_string()),
-            Some(PlayerKeyAction::Digit(digit)),
-            "{digit}"
-        );
-    }
-    for key in ["0", "x", "", "f", "m", "escape", "space"] {
-        assert_eq!(player_key_action(key), None, "{key}");
-    }
-}
-
-#[test]
 fn external_handoff_closes_player_only_when_launch_proceeds() {
     assert!(external_handoff_should_close_player(true, true, false));
     assert!(!external_handoff_should_close_player(false, true, false));

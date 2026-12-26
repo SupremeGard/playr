@@ -3,6 +3,10 @@ use std::borrow::Cow;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Fill, Rgba, Styled as _, Window, px, rgb, transparent_black};
 
+use crate::services::playback::player_accessibility::{
+    AccessibilitySettings, sanitize_text_scale_percent,
+};
+
 /// Base background token (`#080706`).
 #[expect(
     clippy::unreadable_literal,
@@ -92,6 +96,112 @@ pub const PAGE_PADDING_NARROW_REMS: f32 = 1.;
 /// Base rem size in px (the theme's `font_size` default, used by pure
 /// layout math that shares the rem design scale).
 pub const REM_BASE_PX: f32 = 16.;
+
+pub const HIT_TARGET_MIN_PX: f32 = 44.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ThemePalette {
+    pub(crate) background: u32,
+    pub(crate) surface_1: u32,
+    pub(crate) surface_2: u32,
+    pub(crate) text: u32,
+    pub(crate) muted: u32,
+    pub(crate) accent: u32,
+    pub(crate) accent_foreground: u32,
+    pub(crate) primary_hover: u32,
+    pub(crate) primary_active: u32,
+    pub(crate) primary_button: u32,
+    pub(crate) primary_button_foreground: u32,
+    pub(crate) primary_button_hover: u32,
+    pub(crate) primary_button_active: u32,
+    pub(crate) danger: u32,
+    pub(crate) danger_foreground: u32,
+    pub(crate) button_danger: u32,
+    pub(crate) button_danger_foreground: u32,
+    pub(crate) button_danger_hover: u32,
+    pub(crate) button_danger_active: u32,
+    pub(crate) border_alpha: f32,
+    pub(crate) input_alpha: f32,
+}
+
+#[must_use]
+#[expect(
+    clippy::unreadable_literal,
+    reason = "palette values are RRGGBB hex by definition; grouping digits obscures brand colours"
+)]
+pub(crate) const fn default_palette() -> ThemePalette {
+    ThemePalette {
+        background: BG,
+        surface_1: SURFACE_1,
+        surface_2: SURFACE_2,
+        text: TEXT,
+        muted: MUTED,
+        accent: ACCENT,
+        accent_foreground: ACCENT_FOREGROUND,
+        primary_hover: 0xF4B65A,
+        primary_active: 0xD99A35,
+        primary_button: PRIMARY_BUTTON,
+        primary_button_foreground: PRIMARY_BUTTON_FOREGROUND,
+        primary_button_hover: 0xFFFFFF,
+        primary_button_active: 0xE9E2D8,
+        danger: 0xF87171,
+        danger_foreground: 0xF87171,
+        button_danger: 0xF87171,
+        button_danger_foreground: 0x14100A,
+        button_danger_hover: 0xF87171,
+        button_danger_active: 0xEF4444,
+        border_alpha: HAIRLINE_ALPHA,
+        input_alpha: HAIRLINE_ALPHA,
+    }
+}
+
+#[must_use]
+#[expect(
+    clippy::unreadable_literal,
+    reason = "palette values are RRGGBB hex by definition; grouping digits obscures brand colours"
+)]
+pub(crate) const fn high_contrast_palette() -> ThemePalette {
+    ThemePalette {
+        background: 0x000000,
+        surface_1: 0x0E0D0B,
+        surface_2: 0x191612,
+        text: 0xFFFFFF,
+        muted: 0xE2DAD0,
+        accent: 0xFFC857,
+        accent_foreground: 0x000000,
+        primary_hover: 0xFFD97A,
+        primary_active: 0xE6AE3E,
+        primary_button: 0xFFFFFF,
+        primary_button_foreground: 0x000000,
+        primary_button_hover: 0xFFFFFF,
+        primary_button_active: 0xE8E8E8,
+        danger: 0xFF8A8A,
+        danger_foreground: 0xFF8A8A,
+        button_danger: 0xFF8A8A,
+        button_danger_foreground: 0x000000,
+        button_danger_hover: 0xFFA6A6,
+        button_danger_active: 0xFF6B6B,
+        border_alpha: 0.45,
+        input_alpha: 0.55,
+    }
+}
+
+#[must_use]
+pub(crate) const fn palette_for(high_contrast: bool) -> ThemePalette {
+    if high_contrast {
+        high_contrast_palette()
+    } else {
+        default_palette()
+    }
+}
+
+#[must_use]
+pub(crate) fn text_scale_font_px(percent: u32) -> f32 {
+    let clamped = sanitize_text_scale_percent(percent);
+    let percent = u8::try_from(clamped)
+        .expect("sanitize_text_scale_percent clamps into the u8 range 85..=150");
+    REM_BASE_PX * f32::from(percent) / 100.0
+}
 
 /// Window width breakpoint (px) below which the phone layout is used.
 pub const NARROW_BREAKPOINT_PX: f32 = 760.;
@@ -187,12 +297,6 @@ pub fn avatar_color(index: usize) -> Rgba {
     rgb(COLORS[index % COLORS.len()])
 }
 
-/// Cream fill for hero/featured play-resume buttons (design primary button).
-pub const CREAM_BUTTON: u32 = PRIMARY_BUTTON;
-
-/// Foreground on [`CREAM_BUTTON`] (dark text on cream).
-pub const CREAM_BUTTON_FOREGROUND: u32 = PRIMARY_BUTTON_FOREGROUND;
-
 /// Near-black hero scrim colour (design background over artwork).
 pub const HERO_SCRIM: u32 = BG;
 
@@ -219,61 +323,71 @@ fn register_fonts(cx: &mut App) {
 }
 
 /// Apply the VISTORA design theme. Call once, right after `gpui_kit::init`.
-///
-/// Palette values are `RRGGBB` hex by definition — grouping digits would
-/// obscure the brand colors, hence the targeted allow.
-#[expect(
-    clippy::unreadable_literal,
-    reason = "palette values are RRGGBB hex by definition; grouping the digits would obscure the brand colours (see apply doc)"
-)]
 pub fn apply(cx: &mut App) {
     register_fonts(cx);
     Theme::change(ThemeMode::Dark, None, cx);
+    apply_palette(cx, &default_palette(), 100);
+}
+
+#[expect(
+    clippy::unreadable_literal,
+    reason = "palette values are RRGGBB hex by definition; white hairline uses the 0xFFFFFF literal"
+)]
+fn apply_palette(cx: &mut App, palette: &ThemePalette, text_scale_percent: u32) {
     Theme::update(cx, |theme| {
-        theme.background = rgb(BG).into();
-        theme.sidebar = rgb(SURFACE_1).into();
-        theme.secondary = rgb(SURFACE_1).into();
-        theme.secondary_foreground = rgb(TEXT).into();
-        theme.popover = rgb(SURFACE_2).into();
-        theme.title_bar = rgb(BG).into();
-        theme.muted = rgb(SURFACE_2).into();
-        theme.foreground = rgb(TEXT).into();
-        theme.sidebar_foreground = rgb(TEXT).into();
-        theme.popover_foreground = rgb(TEXT).into();
-        theme.muted_foreground = rgb(MUTED).into();
-        theme.primary = rgb(ACCENT).into();
-        theme.primary_foreground = rgb(ACCENT_FOREGROUND).into();
-        theme.primary_hover = rgb(0xF4B65A).into();
-        theme.primary_active = rgb(0xD99A35).into();
-        theme.button_primary = rgb(CREAM_BUTTON).into();
-        theme.button_primary_foreground = rgb(CREAM_BUTTON_FOREGROUND).into();
-        theme.button_primary_hover = rgb(0xFFFFFF).into();
-        theme.button_primary_active = rgb(0xE9E2D8).into();
-        theme.danger = rgb(0xF87171).into();
-        theme.danger_foreground = rgb(0xDC2626).into();
-        theme.button_danger = rgb(0xF87171).into();
-        theme.button_danger_foreground = rgb(0x14100A).into();
-        theme.button_danger_hover = rgb(0xF87171).into();
-        theme.button_danger_active = rgb(0xEF4444).into();
-        theme.sidebar_primary = rgb(ACCENT).into();
-        theme.sidebar_primary_foreground = rgb(ACCENT_FOREGROUND).into();
-        theme.link = rgb(ACCENT).into();
-        theme.ring = rgb(ACCENT).into();
-        theme.accent = rgb(SURFACE_2).into();
-        theme.accent_foreground = rgb(TEXT).into();
-        theme.sidebar_accent = rgb(SURFACE_2).into();
-        theme.sidebar_accent_foreground = rgb(TEXT).into();
-        let hairline = rgb(0xFFFFFF).alpha(HAIRLINE_ALPHA);
-        theme.border = hairline.into();
-        theme.input = hairline.into();
-        theme.sidebar_border = hairline.into();
-        theme.title_bar_border = hairline.into();
+        theme.background = rgb(palette.background).into();
+        theme.sidebar = rgb(palette.surface_1).into();
+        theme.secondary = rgb(palette.surface_1).into();
+        theme.secondary_foreground = rgb(palette.text).into();
+        theme.popover = rgb(palette.surface_2).into();
+        theme.title_bar = rgb(palette.background).into();
+        theme.muted = rgb(palette.surface_2).into();
+        theme.foreground = rgb(palette.text).into();
+        theme.sidebar_foreground = rgb(palette.text).into();
+        theme.popover_foreground = rgb(palette.text).into();
+        theme.muted_foreground = rgb(palette.muted).into();
+        theme.primary = rgb(palette.accent).into();
+        theme.primary_foreground = rgb(palette.accent_foreground).into();
+        theme.primary_hover = rgb(palette.primary_hover).into();
+        theme.primary_active = rgb(palette.primary_active).into();
+        theme.button_primary = rgb(palette.primary_button).into();
+        theme.button_primary_foreground = rgb(palette.primary_button_foreground).into();
+        theme.button_primary_hover = rgb(palette.primary_button_hover).into();
+        theme.button_primary_active = rgb(palette.primary_button_active).into();
+        theme.danger = rgb(palette.danger).into();
+        theme.danger_foreground = rgb(palette.danger_foreground).into();
+        theme.button_danger = rgb(palette.button_danger).into();
+        theme.button_danger_foreground = rgb(palette.button_danger_foreground).into();
+        theme.button_danger_hover = rgb(palette.button_danger_hover).into();
+        theme.button_danger_active = rgb(palette.button_danger_active).into();
+        theme.sidebar_primary = rgb(palette.accent).into();
+        theme.sidebar_primary_foreground = rgb(palette.accent_foreground).into();
+        theme.link = rgb(palette.accent).into();
+        theme.ring = rgb(palette.accent).into();
+        theme.accent = rgb(palette.surface_2).into();
+        theme.accent_foreground = rgb(palette.text).into();
+        theme.sidebar_accent = rgb(palette.surface_2).into();
+        theme.sidebar_accent_foreground = rgb(palette.text).into();
+        theme.border = rgb(0xFFFFFF).alpha(palette.border_alpha).into();
+        theme.input = rgb(0xFFFFFF).alpha(palette.input_alpha).into();
+        theme.sidebar_border = rgb(0xFFFFFF).alpha(palette.border_alpha).into();
+        theme.title_bar_border = rgb(0xFFFFFF).alpha(palette.border_alpha).into();
         theme.caret = theme.primary;
         theme.font_family = FONT_UI.into();
+        theme.font_size = px(text_scale_font_px(text_scale_percent));
         theme.radius = px(12.);
         theme.radius_lg = px(18.);
         theme.sheet.margin_top = px(0.);
     });
+}
+
+pub(crate) fn apply_accessibility(cx: &mut App, accessibility: &AccessibilitySettings) {
+    let settings = accessibility.sanitized();
+    apply_palette(
+        cx,
+        &palette_for(settings.high_contrast),
+        settings.text_scale_percent,
+    );
 }
 
 fn root_underlay_background(active: bool) -> Option<Fill> {
@@ -330,5 +444,189 @@ mod tests {
     fn display_and_ui_font_constants_are_bundled_family_names() {
         assert_eq!(FONT_DISPLAY, "Fraunces");
         assert_eq!(FONT_UI, "Manrope");
+    }
+}
+
+#[cfg(test)]
+mod accessibility_tests {
+    use super::*;
+
+    fn linear_channel(value: u32) -> f64 {
+        let channel = f64::from(value & 0xFF) / 255.0;
+        if channel <= 0.040_45 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn relative_luminance(color: u32) -> f64 {
+        0.2126 * linear_channel(color >> 16)
+            + 0.7152 * linear_channel(color >> 8)
+            + 0.0722 * linear_channel(color)
+    }
+
+    fn contrast_ratio(foreground: u32, background: u32) -> f64 {
+        let a = relative_luminance(foreground);
+        let b = relative_luminance(background);
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn contrast_formula_matches_wcag_reference_values() {
+        assert!((contrast_ratio(0x00FF_FFFF, 0x0000_0000) - 21.0).abs() < 1e-6);
+        assert!((contrast_ratio(0x0080_8080, 0x0080_8080) - 1.0).abs() < 1e-6);
+        assert!(
+            contrast_ratio(0x00FF_FFFF, 0x0000_0000) > contrast_ratio(0x00AA_AAAA, 0x0000_0000)
+        );
+    }
+
+    #[test]
+    fn both_vistora_palettes_pass_wcag_aa_text_and_ui_contrast() {
+        for (name, palette) in [
+            ("Vistora dark", default_palette()),
+            ("Vistora high contrast", high_contrast_palette()),
+        ] {
+            for (role, fg, bg) in [
+                ("text on background", palette.text, palette.background),
+                ("text on surface 1", palette.text, palette.surface_1),
+                ("text on surface 2", palette.text, palette.surface_2),
+                ("muted on background", palette.muted, palette.background),
+                ("muted on surface 1", palette.muted, palette.surface_1),
+                ("muted on surface 2", palette.muted, palette.surface_2),
+                ("accent on background", palette.accent, palette.background),
+                ("accent on surface 1", palette.accent, palette.surface_1),
+                ("accent on surface 2", palette.accent, palette.surface_2),
+                (
+                    "accent foreground on accent",
+                    palette.accent_foreground,
+                    palette.accent,
+                ),
+                (
+                    "primary button foreground",
+                    palette.primary_button_foreground,
+                    palette.primary_button,
+                ),
+                ("danger on background", palette.danger, palette.background),
+                ("danger on surface 1", palette.danger, palette.surface_1),
+                ("danger on surface 2", palette.danger, palette.surface_2),
+                (
+                    "danger foreground on background",
+                    palette.danger_foreground,
+                    palette.background,
+                ),
+                (
+                    "danger foreground on surface 1",
+                    palette.danger_foreground,
+                    palette.surface_1,
+                ),
+                (
+                    "danger foreground on surface 2",
+                    palette.danger_foreground,
+                    palette.surface_2,
+                ),
+                (
+                    "danger button foreground",
+                    palette.button_danger_foreground,
+                    palette.button_danger,
+                ),
+                (
+                    "danger button active foreground",
+                    palette.button_danger_foreground,
+                    palette.button_danger_active,
+                ),
+            ] {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{name}: {role} ratio {ratio:.2} must reach WCAG AA 4.5:1"
+                );
+            }
+            for (role, fg, bg) in [
+                (
+                    "focus ring on background",
+                    palette.accent,
+                    palette.background,
+                ),
+                ("focus ring on surface 2", palette.accent, palette.surface_2),
+                (
+                    "accent on background (UI)",
+                    palette.accent,
+                    palette.background,
+                ),
+                (
+                    "danger on background (UI)",
+                    palette.danger,
+                    palette.background,
+                ),
+            ] {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= 3.0,
+                    "{name}: {role} ratio {ratio:.2} must reach WCAG AA non-text 3:1"
+                );
+            }
+        }
+        let normal = contrast_ratio(default_palette().muted, default_palette().background);
+        let high = contrast_ratio(
+            high_contrast_palette().muted,
+            high_contrast_palette().background,
+        );
+        assert!(
+            high >= normal,
+            "high contrast mode must not lower muted-text contrast: {high:.2} vs {normal:.2}"
+        );
+        assert!(
+            high_contrast_palette().border_alpha > default_palette().border_alpha,
+            "high contrast mode strengthens surface boundaries"
+        );
+    }
+
+    #[test]
+    fn text_scale_token_stays_inside_85_to_150_percent() {
+        assert_eq!(text_scale_font_px(0), 13.6_f32);
+        assert_eq!(text_scale_font_px(85), 13.6_f32);
+        assert_eq!(text_scale_font_px(100), 16.0_f32);
+        assert_eq!(text_scale_font_px(150), 24.0_f32);
+        assert_eq!(text_scale_font_px(999), 24.0_f32);
+        assert!((text_scale_font_px(120) - 19.2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn hit_target_is_fixed_44_pixels_independent_of_text_scale() {
+        assert_eq!(HIT_TARGET_MIN_PX, 44.0);
+        assert!(text_scale_font_px(85) < REM_BASE_PX);
+        assert_eq!(format!("{HIT_TARGET_MIN_PX}px"), "44px");
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn accessibility_settings_apply_theme_tokens_live(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::component::ActiveTheme as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply(cx);
+            assert_eq!(cx.theme().font_size, px(16.0));
+            let background: gpui_kit::Hsla = rgb(BG).into();
+            assert_eq!(cx.theme().background, background);
+
+            let accessibility = AccessibilitySettings {
+                text_scale_percent: 150,
+                high_contrast: true,
+                reduce_motion:
+                    crate::services::playback::player_accessibility::ReduceMotionSetting::Reduced,
+            };
+            apply_accessibility(cx, &accessibility);
+            assert_eq!(cx.theme().font_size, px(24.0));
+            let high_background: gpui_kit::Hsla = rgb(0x0000_0000).into();
+            let high_foreground: gpui_kit::Hsla = rgb(0x00FF_FFFF).into();
+            assert_eq!(cx.theme().background, high_background);
+            assert_eq!(cx.theme().foreground, high_foreground);
+
+            apply_accessibility(cx, &AccessibilitySettings::default());
+            assert_eq!(cx.theme().font_size, px(16.0));
+            assert_eq!(cx.theme().background, background);
+        });
     }
 }

@@ -82,6 +82,23 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .settings_ctl
+            .shortcuts_editing
+            .capture_action()
+            .is_some()
+        {
+            if self.handle_shortcut_capture_key(event, window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.shortcuts_overlay_open {
+            if self.handle_shortcuts_overlay_key(event, window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         if !self.palette_ctl.palette.is_open() {
             if event.keystroke.key == "escape" {
                 if self.header_search_focused(window, cx) {

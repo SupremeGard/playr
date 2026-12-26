@@ -9,8 +9,8 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, ThemeStyled as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    Window, div, rems,
+    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px, rems,
 };
 
 use crate::components::nav::{NavDestination, PRIMARY_NAV, is_active};
@@ -18,57 +18,129 @@ use crate::components::sidebar::SelectHandler;
 use crate::navigation::Page;
 use crate::services::profile_service::Profile;
 use crate::theme::{
-    FONT_DISPLAY, HEADER_HEIGHT_REMS, HEADER_PANEL_MAX_WIDTH_REMS, RADIUS_CARD_REMS, REM_BASE_PX,
-    SEARCH_HEIGHT_REMS, SEARCH_TABLET_WIDTH_REMS, SEARCH_WIDTH_REMS, TABLET_BREAKPOINT_PX,
-    TONAL_ALPHA, TONAL_HOVER_ALPHA, avatar_color, is_narrow, page_padding_rems,
+    FONT_DISPLAY, HEADER_HEIGHT_REMS, HEADER_PANEL_MAX_WIDTH_REMS, HIT_TARGET_MIN_PX,
+    RADIUS_CARD_REMS, REM_BASE_PX, SEARCH_HEIGHT_REMS, SEARCH_TABLET_WIDTH_REMS, SEARCH_WIDTH_REMS,
+    TABLET_BREAKPOINT_PX, TONAL_ALPHA, TONAL_HOVER_ALPHA, avatar_color, is_narrow,
+    page_padding_rems,
 };
 
-const CAPTION_CONTROLS_WIDTH_REMS: f32 = 5.0;
-const AVATAR_SIZE_REMS: f32 = 2.25;
+pub(crate) const HEADER_HEIGHT_PX: f32 = HEADER_HEIGHT_REMS * REM_BASE_PX;
+const HEADER_GAP_WIDE_PX: f32 = 1.875 * REM_BASE_PX;
+const HEADER_GAP_COMPACT_PX: f32 = 0.75 * REM_BASE_PX;
+const HEADER_GAP_NARROW_PX: f32 = 0.625 * REM_BASE_PX;
+const NAV_GAP_WIDE_PX: f32 = 1.125 * REM_BASE_PX;
+const NAV_GAP_COMPACT_PX: f32 = 0.5 * REM_BASE_PX;
+const SEARCH_WIDTH_WIDE_PX: f32 = if SEARCH_WIDTH_REMS < HEADER_PANEL_MAX_WIDTH_REMS {
+    SEARCH_WIDTH_REMS * REM_BASE_PX
+} else {
+    HEADER_PANEL_MAX_WIDTH_REMS * REM_BASE_PX
+};
+const SEARCH_WIDTH_COMPACT_PX: f32 = if SEARCH_TABLET_WIDTH_REMS < HEADER_PANEL_MAX_WIDTH_REMS {
+    SEARCH_TABLET_WIDTH_REMS * REM_BASE_PX
+} else {
+    HEADER_PANEL_MAX_WIDTH_REMS * REM_BASE_PX
+};
+const SEARCH_HEIGHT_PX: f32 = SEARCH_HEIGHT_REMS * REM_BASE_PX;
+const AVATAR_SIZE_PX: f32 = HIT_TARGET_MIN_PX;
+const CAPTION_BUTTON_PX: f32 = HIT_TARGET_MIN_PX;
+const CAPTION_GAP_PX: f32 = 4.;
+const CAPTION_CONTROLS_WIDTH_PX: f32 = CAPTION_BUTTON_PX * 3. + CAPTION_GAP_PX * 2.;
+const SEARCH_PANEL_TOP_GAP_PX: f32 = 8.;
 
-#[must_use]
-const fn search_width_rems(viewport_width: f32) -> f32 {
-    if viewport_width >= TABLET_BREAKPOINT_PX {
-        SEARCH_WIDTH_REMS
-    } else {
-        SEARCH_TABLET_WIDTH_REMS
-    }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct HeaderLayout {
+    pub(crate) narrow: bool,
+    pub(crate) wide: bool,
+    pub(crate) padding_px: f32,
+    pub(crate) gap_px: f32,
+    pub(crate) nav_gap_px: f32,
+    pub(crate) search_width_px: f32,
+    pub(crate) search_right_px: f32,
+    pub(crate) profile_right_px: f32,
 }
 
 #[must_use]
-pub(crate) fn search_panel_metrics_rems(viewport_width: f32) -> (f32, f32) {
-    let padding = page_padding_rems(viewport_width);
-    let content_rems = (viewport_width / REM_BASE_PX - padding * 2.).max(8.);
-    if is_narrow(viewport_width) {
-        return (content_rems, padding);
-    }
-    let gap = if viewport_width >= TABLET_BREAKPOINT_PX {
-        1.875
+pub(crate) fn header_layout(
+    viewport_width: f32,
+    font_size_px: f32,
+    captions_visible: bool,
+) -> HeaderLayout {
+    let narrow = is_narrow(viewport_width);
+    let scale = (font_size_px / REM_BASE_PX).max(0.01);
+    let logical_width = viewport_width / scale;
+    let wide = !narrow && logical_width >= TABLET_BREAKPOINT_PX;
+    let padding_px = page_padding_rems(viewport_width) * font_size_px;
+    let gap_px = if narrow {
+        HEADER_GAP_NARROW_PX
+    } else if wide {
+        HEADER_GAP_WIDE_PX
     } else {
-        1.0
+        HEADER_GAP_COMPACT_PX
     };
-    let width = search_width_rems(viewport_width).min(HEADER_PANEL_MAX_WIDTH_REMS);
-    let right = padding + CAPTION_CONTROLS_WIDTH_REMS + gap + AVATAR_SIZE_REMS + gap;
-    (width, right)
-}
-
-#[must_use]
-pub(crate) fn search_panel_top_rems() -> f32 {
-    HEADER_HEIGHT_REMS.midpoint(SEARCH_HEIGHT_REMS) + 0.5
-}
-
-#[must_use]
-pub(crate) fn profile_menu_right_offset_rems(viewport_width: f32) -> f32 {
-    let padding = page_padding_rems(viewport_width);
-    if is_narrow(viewport_width) {
-        return padding;
-    }
-    let gap = if viewport_width >= TABLET_BREAKPOINT_PX {
-        1.875
+    let nav_gap_px = if wide {
+        NAV_GAP_WIDE_PX
     } else {
-        1.0
+        NAV_GAP_COMPACT_PX
     };
-    padding + CAPTION_CONTROLS_WIDTH_REMS + gap
+    let search_width_px = if wide {
+        SEARCH_WIDTH_WIDE_PX
+    } else {
+        SEARCH_WIDTH_COMPACT_PX
+    };
+    let caption_offset = if captions_visible && !narrow {
+        gap_px + CAPTION_CONTROLS_WIDTH_PX
+    } else {
+        0.
+    };
+    let profile_right_px = if narrow {
+        padding_px
+    } else {
+        padding_px + caption_offset
+    };
+    let search_right_px = if narrow {
+        padding_px
+    } else {
+        padding_px + caption_offset + gap_px + AVATAR_SIZE_PX
+    };
+    HeaderLayout {
+        narrow,
+        wide,
+        padding_px,
+        gap_px,
+        nav_gap_px,
+        search_width_px,
+        search_right_px,
+        profile_right_px,
+    }
+}
+
+#[must_use]
+pub(crate) fn search_panel_metrics_px(
+    viewport_width: f32,
+    font_size_px: f32,
+    captions_visible: bool,
+) -> (f32, f32) {
+    let layout = header_layout(viewport_width, font_size_px, captions_visible);
+    if layout.narrow {
+        let width = (viewport_width - layout.padding_px * 2.).max(8.);
+        (width, layout.padding_px)
+    } else {
+        (layout.search_width_px, layout.search_right_px)
+    }
+}
+
+#[must_use]
+pub(crate) const fn search_panel_top_px() -> f32 {
+    HEADER_HEIGHT_PX / 2. + SEARCH_HEIGHT_PX / 2. + SEARCH_PANEL_TOP_GAP_PX
+}
+
+#[must_use]
+pub(crate) fn profile_menu_right_px(
+    viewport_width: f32,
+    font_size_px: f32,
+    captions_visible: bool,
+) -> f32 {
+    header_layout(viewport_width, font_size_px, captions_visible).profile_right_px
 }
 
 pub(crate) type NotificationsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -94,6 +166,8 @@ fn caption_button(
     let mut button = Button::new(id)
         .ghost()
         .small()
+        .w(px(CAPTION_BUTTON_PX))
+        .h(px(CAPTION_BUTTON_PX))
         .icon(icon)
         .tooltip(label)
         .accessibility_label(label);
@@ -118,7 +192,7 @@ fn caption_controls() -> impl IntoElement {
     h_flex()
         .flex_shrink_0()
         .items_center()
-        .gap_1()
+        .gap(px(CAPTION_GAP_PX))
         .child(caption_button(
             "window-minimize",
             IconName::Minus,
@@ -148,8 +222,8 @@ fn caption_controls() -> impl IntoElement {
 fn wordmark(on_navigate: SelectHandler, cx: &mut App) -> Button {
     Button::new("header-logo")
         .ghost()
-        .h(rems(2.5))
-        .px(rems(0.0))
+        .h(px(2.5 * REM_BASE_PX))
+        .px(px(0.0))
         .rounded(cx.theme().radius)
         .accessibility_label("Vistora home")
         .child(
@@ -196,8 +270,9 @@ fn nav_link(
     let page = destination.page;
     Button::new(id)
         .ghost()
-        .h(rems(2.25))
-        .px(rems(0.25))
+        .h(px(HIT_TARGET_MIN_PX))
+        .min_w(px(HIT_TARGET_MIN_PX))
+        .px(px(8.0))
         .rounded(cx.theme().radius)
         .toggled(active)
         .accessibility_label(destination.label)
@@ -228,7 +303,7 @@ fn search_field(
     search: &Entity<InputState>,
     focused: bool,
     narrow: bool,
-    width_rems: f32,
+    width_px: f32,
     cx: &mut App,
 ) -> impl IntoElement {
     let background = if focused {
@@ -249,17 +324,17 @@ fn search_field(
         cx.theme().muted_foreground
     };
     let field = h_flex()
-        .h(rems(SEARCH_HEIGHT_REMS))
+        .h(px(SEARCH_HEIGHT_PX))
         .items_center()
-        .gap(rems(0.5))
-        .px(rems(0.875))
-        .rounded(rems(RADIUS_CARD_REMS))
+        .gap(px(8.))
+        .px(px(14.))
+        .rounded(px(RADIUS_CARD_REMS * REM_BASE_PX))
         .bg(background)
         .border_1()
         .border_color(border)
         .overflow_hidden()
         .when(narrow, |this| this.flex_1().min_w_0())
-        .when(!narrow, |this| this.w(rems(width_rems)))
+        .when(!narrow, |this| this.w(px(width_px)).flex_shrink_0())
         .child(
             div().flex_1().min_w_0().overflow_hidden().child(
                 Input::new(search)
@@ -281,12 +356,12 @@ fn search_field(
             h_flex()
                 .items_center()
                 .justify_center()
-                .h(rems(1.25))
-                .min_w(rems(1.25))
-                .px(rems(0.25))
+                .h(px(20.))
+                .min_w(px(20.))
+                .px(px(4.))
                 .border_1()
                 .border_color(cx.theme().border)
-                .rounded(rems(0.375))
+                .rounded(px(6.))
                 .text_size(rems(0.75))
                 .font_semibold()
                 .text_color(cx.theme().muted_foreground)
@@ -316,7 +391,7 @@ fn avatar_button(
     let color_index = profile.avatar.color_index();
     Button::new("header-profile-menu")
         .ghost()
-        .size(rems(2.25))
+        .size(px(AVATAR_SIZE_PX))
         .p_0()
         .rounded_full_style(cx)
         .track_focus(focus_handle)
@@ -329,7 +404,7 @@ fn avatar_button(
         })
         .child(
             div()
-                .size(rems(2.25))
+                .size(px(AVATAR_SIZE_PX))
                 .rounded_full_style(cx)
                 .flex()
                 .items_center()
@@ -349,35 +424,34 @@ pub(crate) fn render_header(
     on_profile_menu: ProfileMenuHandler,
     cx: &mut App,
 ) -> AnyElement {
-    let narrow = is_narrow(inputs.viewport_width);
-    let wide = inputs.viewport_width >= TABLET_BREAKPOINT_PX;
-    let padding_rems = page_padding_rems(inputs.viewport_width);
-    let search_width = search_width_rems(inputs.viewport_width);
+    let show_captions = !cx.platform_info().is_mac() && !is_narrow(inputs.viewport_width);
+    let layout = header_layout(
+        inputs.viewport_width,
+        cx.theme().font_size.as_f32(),
+        show_captions,
+    );
     let on_logo = on_navigate.clone();
     let on_avatar = on_profile_menu.clone();
-    let show_captions = !cx.platform_info().is_mac() && !narrow;
-    let header_gap = if narrow {
-        0.625
-    } else if wide {
-        1.875
-    } else {
-        0.75
-    };
 
     h_flex()
         .size_full()
-        .h(rems(HEADER_HEIGHT_REMS))
+        .h(px(HEADER_HEIGHT_PX))
+        .flex_shrink_0()
         .items_center()
-        .gap(rems(header_gap))
-        .px(rems(padding_rems))
+        .gap(px(layout.gap_px))
+        .px(px(layout.padding_px))
+        .overflow_hidden()
         .child(contain_header_button(wordmark(on_logo, cx)))
-        .when(!narrow, |this| {
+        .when(!layout.narrow, |this| {
             this.child(
                 h_flex()
+                    .id("header-nav")
                     .flex_1()
                     .min_w_0()
                     .items_center()
-                    .gap(rems(if wide { 1.125 } else { 0.5 }))
+                    .gap(px(layout.nav_gap_px))
+                    .restrict_scroll_to_axis()
+                    .overflow_x_scroll()
                     .children(PRIMARY_NAV.iter().map(|destination| {
                         contain_header_button(nav_link(
                             destination,
@@ -392,8 +466,8 @@ pub(crate) fn render_header(
         .child(search_field(
             inputs.search,
             inputs.search_focused,
-            narrow,
-            search_width,
+            layout.narrow,
+            layout.search_width_px,
             cx,
         ))
         .child(contain_header_button(avatar_button(

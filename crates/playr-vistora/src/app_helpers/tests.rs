@@ -1,7 +1,4 @@
-use super::{
-    PlayerTransportKey, details_tmdb_media_type, player_transport_key_action, seeded_player_ui,
-    seek_step_feedback,
-};
+use super::{details_tmdb_media_type, seeded_player_ui, seek_step_feedback};
 use crate::player_backend::BackendCapabilities;
 use crate::services::settings_service::UserSettings;
 use crate::services::{MediaKind, MediaRef};
@@ -140,60 +137,35 @@ fn seeded_player_ui_derives_shell_capabilities_from_backend() {
 }
 
 #[test]
-fn transport_keys_map_without_touching_existing_shortcuts() {
-    assert_eq!(
-        player_transport_key_action("j", false),
-        Some(PlayerTransportKey::ShuttleSlower)
-    );
-    assert_eq!(
-        player_transport_key_action("l", false),
-        Some(PlayerTransportKey::ShuttleFaster)
-    );
-    assert_eq!(
-        player_transport_key_action("g", false),
-        Some(PlayerTransportKey::GoToTime)
-    );
-    assert_eq!(
-        player_transport_key_action("pageup", false),
-        Some(PlayerTransportKey::PrevChapter)
-    );
-    assert_eq!(
-        player_transport_key_action("pagedown", false),
-        Some(PlayerTransportKey::NextChapter)
-    );
-    assert_eq!(
-        player_transport_key_action("left", true),
-        Some(PlayerTransportKey::FrameBack)
-    );
-    assert_eq!(
-        player_transport_key_action("right", true),
-        Some(PlayerTransportKey::FrameForward)
-    );
-    assert_eq!(
-        player_transport_key_action("b", true),
-        Some(PlayerTransportKey::AddBookmark)
-    );
-    assert_eq!(
-        player_transport_key_action("B", true),
-        Some(PlayerTransportKey::AddBookmark)
-    );
-    for (key, shift) in [
-        ("left", false),
-        ("right", false),
-        ("j", true),
-        ("l", true),
-        ("g", true),
-        ("b", false),
-        ("B", false),
-        ("k", false),
-        ("space", false),
-        (",", false),
-        (".", false),
+fn persisted_keymap_resolves_legacy_transport_shortcuts() {
+    use crate::services::playback::player_keymap::{KeyChord, ShortcutAction, ShortcutSettings};
+
+    let settings = ShortcutSettings::default();
+    for (raw, action) in [
+        ("j", ShortcutAction::ShuttleSlower),
+        ("l", ShortcutAction::ShuttleFaster),
+        ("g", ShortcutAction::GoToTime),
+        ("pageup", ShortcutAction::PrevChapter),
+        ("pagedown", ShortcutAction::NextChapter),
+        ("shift-left", ShortcutAction::FrameStepBack),
+        ("shift-right", ShortcutAction::FrameStepForward),
+        ("shift-b", ShortcutAction::AddBookmark),
+        ("B", ShortcutAction::AddBookmark),
+        ("ArrowUp", ShortcutAction::VolumeUp),
+        ("comma", ShortcutAction::CycleSpeed),
+        ("<", ShortcutAction::CycleSpeed),
     ] {
-        assert_eq!(
-            player_transport_key_action(key, shift),
-            None,
-            "{key} shift={shift}"
+        let chord = KeyChord::parse(raw).unwrap_or_else(|error| panic!("{raw}: {error}"));
+        assert_eq!(settings.resolve(&chord), Some(action), "{raw}");
+    }
+    for raw in [
+        "left", "right", "shift-j", "shift-l", "shift-g", "b", "k", "space", ",", ".",
+    ] {
+        let chord = KeyChord::parse(raw).unwrap_or_else(|error| panic!("{raw}: {error}"));
+        assert_ne!(
+            settings.resolve(&chord),
+            Some(ShortcutAction::ShuttleSlower),
+            "{raw} must not resolve to shuttle slower"
         );
     }
 }

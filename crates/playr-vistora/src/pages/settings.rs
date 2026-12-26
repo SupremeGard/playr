@@ -9,19 +9,24 @@ use gpui_kit::{
 use crate::components::sidebar::SelectHandler;
 use crate::services::diagnostics_service::Diagnostics;
 use crate::services::settings_service::UserSettings;
+use crate::state::player_shortcuts::ShortcutEditingState;
+mod accessibility;
 mod confirmations;
 mod general;
 mod pin;
 mod playback;
 mod profiles;
 mod section;
+mod shortcuts;
 mod storage;
 
+pub(crate) use accessibility::AccessibilitySettingsHandlers;
 pub(crate) use pin::{PinGateInputs, render_pin_gate};
 pub(crate) use playback::{
     AudioSettingsHandlers, CaptureSettingsHandlers, PlaybackSettingsHandlers, SubtitleStyleHandlers,
 };
 pub(crate) use profiles::{ProfileAction, ProfileActionHandler, ProfilesSection};
+pub(crate) use shortcuts::{ShortcutActionHandler, ShortcutSettingsHandlers};
 pub(crate) use storage::{StorageAction, StorageActionHandler, StorageSection};
 
 pub(crate) type SettingsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -53,10 +58,17 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) on_subtitle_style: SubtitleStyleHandlers,
     pub(crate) on_audio_settings: AudioSettingsHandlers,
     pub(crate) on_capture_settings: CaptureSettingsHandlers,
+    pub(crate) shortcut_editing: &'a ShortcutEditingState,
+    pub(crate) on_accessibility_settings: AccessibilitySettingsHandlers,
+    pub(crate) on_shortcut_settings: ShortcutSettingsHandlers,
     pub(crate) page_scroll: ScrollHandle,
     pub(crate) on_select_page: SelectHandler,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "settings page composes heading, profiles, playback, accessibility, shortcuts, library, storage, and diagnostics"
+)]
 pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
     let settings = inputs.settings;
     let player_input = inputs.player_input;
@@ -84,6 +96,9 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
     let on_subtitle_style = inputs.on_subtitle_style.clone();
     let on_audio_settings = inputs.on_audio_settings.clone();
     let on_capture_settings = inputs.on_capture_settings.clone();
+    let shortcut_editing = inputs.shortcut_editing;
+    let on_accessibility_settings = inputs.on_accessibility_settings.clone();
+    let on_shortcut_settings = inputs.on_shortcut_settings.clone();
     let page_scroll = inputs.page_scroll.clone();
     let on_select_page = inputs.on_select_page.clone();
     let subtitle_anchor = ScrollAnchor::for_handle(page_scroll.clone());
@@ -128,6 +143,18 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
         cx,
     ));
     page = page
+        .child(accessibility::render_accessibility(
+            &settings.accessibility,
+            &on_accessibility_settings,
+            cx,
+        ))
+        .child(shortcuts::render_shortcuts(
+            &settings.shortcuts,
+            shortcut_editing,
+            &on_shortcut_settings,
+            cx,
+        ));
+    page = page
         .child(general::library_panel(
             settings,
             library_input,
@@ -152,11 +179,13 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
 #[cfg(test)]
 mod tests {
 
+    use super::accessibility::ACCESSIBILITY_HELP;
     use super::general::{
         DIAGNOSTICS_HELP, DISCOVERY_HELP, LIBRARY_HELP, NETWORK_HELP, SECURITY_HELP,
     };
     use super::playback::{AUDIO_HELP, CAPTURE_HELP, PLAYBACK_HELP, SUBTITLES_HELP};
     use super::profiles::PROFILES_HELP;
+    use super::shortcuts::SHORTCUTS_HELP;
     use super::storage::STORAGE_HELP;
 
     #[test]
@@ -167,6 +196,8 @@ mod tests {
             SUBTITLES_HELP,
             AUDIO_HELP,
             CAPTURE_HELP,
+            ACCESSIBILITY_HELP,
+            SHORTCUTS_HELP,
             LIBRARY_HELP,
             DISCOVERY_HELP,
             NETWORK_HELP,
@@ -211,6 +242,13 @@ mod tests {
             "`playr doctor` prints the core tool and VPN-route checks in the terminal",
             "Switching saves the choice and restarts Vistora",
             "The default profile is this install's existing data and can never be deleted",
+            "from 85% to 150% (default 100%)",
+            "WCAG AA readability",
+            "Reduce motion follows the system GPUI setting",
+            "Vistora, mpv-inspired, or VLC-inspired preset",
+            "Escape cancels capture",
+            "saved with SAVE SETTINGS",
+            "Press ? in the player to open the shortcuts overlay",
         ] {
             assert!(all.contains(needle), "help lost caveat: {needle}");
         }

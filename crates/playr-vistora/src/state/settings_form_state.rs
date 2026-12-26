@@ -3,11 +3,13 @@ use gpui_kit::component::input::InputState;
 
 use super::super::services::catalog_service::{CatalogFilters, upsert_filter_preset};
 use super::super::services::playback::capture::ScreenshotFormat;
+use super::super::services::playback::player_keymap::{KeyChord, ShortcutAction};
 use super::super::services::playback::player_preferences::{
     AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection, AudioPassthrough, RepeatMode,
     ReplayGainMode, SubtitleStyle, sanitize_seek_step_secs, sanitize_volume_ceiling,
 };
 use super::super::services::settings_service::{self, UserSettings};
+use super::player_shortcuts::ShortcutEditingState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StorageConfirm {
@@ -33,6 +35,7 @@ pub(crate) struct SettingsFormState {
     pub(crate) settings_capture_recordings: Entity<InputState>,
     pub(crate) storage_confirm: Option<StorageConfirm>,
     pub(crate) storage_message: Option<String>,
+    pub(crate) shortcuts_editing: ShortcutEditingState,
     pub(crate) page_scroll: gpui_kit::ScrollHandle,
 }
 
@@ -133,6 +136,8 @@ impl SettingsFormState {
                 self.settings.artwork_cache_cap_mib,
                 settings_service::sanitize_artwork_cache_cap_mib,
             ),
+            shortcuts: self.settings.shortcuts.clone(),
+            accessibility: self.settings.accessibility.clone(),
         }
         .normalized();
         (settings, cap_invalid)
@@ -300,6 +305,51 @@ impl SettingsFormState {
 
     pub(crate) fn apply_filter_preset(&mut self, name: &str, filters: CatalogFilters) -> bool {
         upsert_filter_preset(&mut self.settings.filter_presets, name, filters)
+    }
+
+    pub(crate) fn cycle_text_scale_pref(&mut self) {
+        self.settings.accessibility.cycle_text_scale();
+    }
+
+    pub(crate) const fn toggle_high_contrast_pref(&mut self) {
+        self.settings.accessibility.toggle_high_contrast();
+    }
+
+    pub(crate) const fn cycle_reduce_motion_pref(&mut self) {
+        self.settings.accessibility.cycle_reduce_motion();
+    }
+
+    pub(crate) fn begin_shortcut_capture(&mut self, action: ShortcutAction) {
+        self.shortcuts_editing.begin_capture(action);
+    }
+
+    pub(crate) fn cancel_shortcut_capture(&mut self) {
+        self.shortcuts_editing.cancel_capture();
+    }
+
+    pub(crate) fn apply_shortcut_chord(&mut self, chord: KeyChord) {
+        self.shortcuts_editing
+            .apply_chord(&mut self.settings.shortcuts, chord);
+    }
+
+    pub(crate) fn unbind_shortcut(&mut self, action: ShortcutAction) {
+        self.shortcuts_editing
+            .unbind(&mut self.settings.shortcuts, action);
+    }
+
+    pub(crate) fn reset_shortcut(&mut self, action: ShortcutAction) {
+        self.shortcuts_editing
+            .reset_action(&mut self.settings.shortcuts, action);
+    }
+
+    pub(crate) fn cycle_shortcut_preset(&mut self) {
+        self.shortcuts_editing
+            .cycle_preset(&mut self.settings.shortcuts);
+    }
+
+    pub(crate) fn reset_all_shortcuts(&mut self) {
+        self.shortcuts_editing
+            .reset_all(&mut self.settings.shortcuts);
     }
 }
 

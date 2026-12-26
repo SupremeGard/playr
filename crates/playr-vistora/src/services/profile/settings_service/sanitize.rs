@@ -138,6 +138,7 @@ mod tests {
             filter_presets: Vec::new(),
             hash_duplicates: true,
             artwork_cache_cap_mib: 1024,
+            ..UserSettings::default()
         }
     }
 

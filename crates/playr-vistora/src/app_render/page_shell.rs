@@ -3,7 +3,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-    Styled as _, Window, div,
+    Styled as _, TestSupportExt as _, Window, div,
 };
 
 use super::super::app::{PageHandlers, VistoraView};
@@ -11,6 +11,7 @@ use super::super::app_helpers::grid_columns;
 use super::super::components::states::LoadState;
 use super::super::navigation::Page;
 use super::super::pages;
+use super::super::state::player_shortcuts::ShortcutHints;
 
 impl VistoraView {
     fn render_settings_page(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
@@ -67,6 +68,9 @@ impl VistoraView {
                 on_subtitle_style: handlers.subtitle_style.clone(),
                 on_audio_settings: handlers.audio_settings.clone(),
                 on_capture_settings: handlers.capture_settings.clone(),
+                shortcut_editing: &self.settings_ctl.shortcuts_editing,
+                on_accessibility_settings: handlers.accessibility_settings.clone(),
+                on_shortcut_settings: handlers.shortcut_settings.clone(),
                 page_scroll: self.settings_ctl.page_scroll.clone(),
                 on_select_page: handlers.select_page.clone(),
             },
@@ -140,6 +144,7 @@ impl VistoraView {
                         preset_name,
                     }),
                 goto_time_input: self.player_ctl.goto_time_input.clone(),
+                shortcut_hints: ShortcutHints::from_settings(&self.settings_ctl.settings.shortcuts),
             },
             cx,
         )
@@ -172,6 +177,7 @@ impl VistoraView {
         } else {
             pages::player::VideoBackdrop::Paint
         };
+        let shortcut_hints = ShortcutHints::from_settings(&self.settings_ctl.settings.shortcuts);
         pages::player_mini::render_mini(
             pages::player_mini::MiniRenderInputs {
                 state: &self.player_ctl.ui,
@@ -179,6 +185,7 @@ impl VistoraView {
                 video_slot,
                 on_command: handlers.player.clone(),
                 backdrop,
+                shortcut_hints: &shortcut_hints,
             },
             cx,
         )
@@ -346,6 +353,7 @@ impl VistoraView {
         row.child(
             div()
                 .id("page-scroll")
+                .test_support()
                 .restrict_scroll_to_axis()
                 .flex_1()
                 .w_full()

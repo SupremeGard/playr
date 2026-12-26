@@ -2,6 +2,8 @@ use serde_json::json;
 
 use super::super::super::super::catalog_service::{CatalogFilters, FilterPreset};
 use super::super::super::super::playback::bookmarks::BookmarkStore;
+use super::super::super::super::playback::player_accessibility::ReduceMotionSetting;
+use super::super::super::super::playback::player_keymap::ShortcutPreset;
 use super::super::super::super::playback::sleep_timer::SleepTimerAction;
 use super::super::super::super::playback_decision::PlaybackMode;
 use super::super::super::super::player_preferences::PlayerPreferences;
@@ -37,6 +39,12 @@ fn populated() -> UserSettings {
         filter_presets: Vec::new(),
         hash_duplicates: true,
         artwork_cache_cap_mib: 1024,
+        shortcuts: ShortcutSettings::for_preset(ShortcutPreset::Mpv),
+        accessibility: AccessibilitySettings {
+            text_scale_percent: 130,
+            high_contrast: true,
+            reduce_motion: ReduceMotionSetting::Reduced,
+        },
     }
 }
 
@@ -292,6 +300,7 @@ fn normalize_trims_and_drops_blanks() {
         filter_presets: Vec::new(),
         hash_duplicates: false,
         artwork_cache_cap_mib: 512,
+        ..UserSettings::default()
     };
     let normalized = settings.normalized();
     assert_eq!(normalized.autoplay_countdown_secs, 30);

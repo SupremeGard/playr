@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 
 use crate::player_backend::MenuPresentation;
+use crate::state::player_shortcuts::ShortcutHints;
 use crate::state::player_ui_state::{
     PlayerCommand, PlayerUiState, WHEEL_LINE_PX, duration_known, feedback_animation, format_clock,
 };
@@ -82,6 +83,7 @@ pub(crate) struct PlayerPresentation {
     pub(crate) video_filter_input: Option<Entity<InputState>>,
     pub(crate) audio_effects_inputs: Option<AudioEffectsInputs>,
     pub(crate) goto_time_input: Option<Entity<InputState>>,
+    pub(crate) shortcut_hints: ShortcutHints,
 }
 
 pub(crate) fn render(
@@ -576,6 +578,7 @@ mod tests {
                     video_filter_input: None,
                     audio_effects_inputs: None,
                     goto_time_input: None,
+                    shortcut_hints: ShortcutHints::default(),
                 },
                 cx,
             ))
@@ -686,6 +689,7 @@ mod tests {
                         preset_name: self.audio_preset_name_input.clone(),
                     }),
                     goto_time_input: Some(self.goto_time_input.clone()),
+                    shortcut_hints: ShortcutHints::default(),
                 },
                 cx,
             ))
@@ -3701,6 +3705,7 @@ mod tests {
                     video_filter_input: None,
                     audio_effects_inputs: None,
                     goto_time_input: None,
+                    shortcut_hints: ShortcutHints::default(),
                 },
                 cx,
             ))

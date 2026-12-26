@@ -2,24 +2,7 @@ use gpui_kit::{KeyBinding, actions};
 
 pub use crate::state::navigation_state::Page;
 
-actions!(
-    vistora,
-    [
-        Quit,
-        FocusPalette,
-        PlayerSeekBack,
-        PlayerSeekForward,
-        PlayerFullscreen,
-        PlayerMute,
-        PlayerVolumeUp,
-        PlayerVolumeDown,
-        PlayerCycleSpeed,
-        PlayerNextEpisode,
-        PlayerPrevEpisode,
-        PlayerToggleInfo,
-        PlayerBack
-    ]
-);
+actions!(vistora, [Quit, FocusPalette]);
 
 pub(crate) const CONTEXT: &str = "Vistora";
 
@@ -42,74 +25,6 @@ pub fn bind_keys(cx: &mut gpui_kit::App) {
             Some(crate::pages::player::PLAYER_CONTEXT),
         ),
         KeyBinding::new(palette, FocusPalette, Some(PALETTE_CONTEXT)),
-    ]);
-    cx.bind_keys([
-        KeyBinding::new(
-            "left",
-            PlayerSeekBack,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new(
-            "right",
-            PlayerSeekForward,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new(
-            "f",
-            PlayerFullscreen,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new("m", PlayerMute, Some(crate::pages::player::PLAYER_CONTEXT)),
-        KeyBinding::new(
-            "i",
-            PlayerToggleInfo,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new(
-            "escape",
-            PlayerBack,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new(
-            "up",
-            PlayerVolumeUp,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new(
-            "down",
-            PlayerVolumeDown,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new(
-            ",",
-            PlayerCycleSpeed,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new(
-            ".",
-            PlayerCycleSpeed,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new(
-            "shift-,",
-            PlayerCycleSpeed,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new(
-            "shift-.",
-            PlayerCycleSpeed,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new(
-            "n",
-            PlayerNextEpisode,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
-        KeyBinding::new(
-            "p",
-            PlayerPrevEpisode,
-            Some(crate::pages::player::PLAYER_CONTEXT),
-        ),
     ]);
 }
 
@@ -138,7 +53,7 @@ mod tests {
                 .size_full()
                 .track_focus(&self.focus)
                 .key_context(crate::pages::player::PLAYER_CONTEXT)
-                .on_action(cx.listener(|this, _: &PlayerToggleInfo, _window, cx| {
+                .on_action(cx.listener(|this, _: &FocusPalette, _window, cx| {
                     this.hits.set(this.hits.get() + 1);
                     cx.notify();
                 }))
@@ -146,7 +61,7 @@ mod tests {
     }
 
     #[test]
-    fn i_key_binding_dispatches_player_toggle_info_in_player_context() {
+    fn palette_key_binding_dispatches_focus_palette_in_player_context() {
         let mut cx = TestAppContext::single();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -165,13 +80,22 @@ mod tests {
         });
         cx.run_until_parked();
         let view = view_slot.expect("shortcut harness constructed");
+        let palette_key = if cfg!(target_os = "macos") {
+            "cmd-k"
+        } else {
+            "ctrl-k"
+        };
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             let focus = view.read(cx).focus.clone();
             focus.focus(window, cx);
-            window.press("i", cx);
+            window.press(palette_key, cx);
             window.render_frame(cx);
-            assert_eq!(hits.get(), 1, "pressing i dispatches PlayerToggleInfo");
+            assert_eq!(
+                hits.get(),
+                1,
+                "pressing {palette_key} dispatches FocusPalette"
+            );
         })
         .expect("shortcut dispatch window update");
     }

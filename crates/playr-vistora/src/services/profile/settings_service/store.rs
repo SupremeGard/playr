@@ -8,6 +8,8 @@ use super::super::super::catalog_service::{
 };
 use super::super::super::error::{Result, ServiceError};
 use super::super::super::playback::bookmarks::BookmarkStore;
+use super::super::super::playback::player_accessibility::AccessibilitySettings;
+use super::super::super::playback::player_keymap::ShortcutSettings;
 use super::super::super::playback::sleep_timer::SleepTimerAction;
 use super::super::super::playback_decision::PlaybackMode;
 use super::super::super::player_preferences::PlayerPreferences;
@@ -166,6 +168,8 @@ pub(crate) fn to_json_value(settings: &UserSettings) -> Value {
         "filter_presets": filter_presets_to_json_value(&settings.filter_presets),
         "hash_duplicates": settings.hash_duplicates,
         "artwork_cache_cap_mib": settings.artwork_cache_cap_mib,
+        "shortcuts": settings.shortcuts.to_json_value(),
+        "accessibility": settings.accessibility.to_json_value(),
     })
 }
 
@@ -324,6 +328,8 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
                 DEFAULT_ARTWORK_CACHE_CAP_MIB,
                 sanitize_artwork_cache_cap_mib,
             ),
+        shortcuts: ShortcutSettings::from_json_value(object.get("shortcuts")),
+        accessibility: AccessibilitySettings::from_json_value(object.get("accessibility")),
     }
 }
 

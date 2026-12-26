@@ -8,6 +8,7 @@ pub(crate) mod library_state;
 pub(crate) mod load_state;
 pub(crate) mod navigation_state;
 pub(crate) mod palette_state;
+pub(crate) mod player_shortcuts;
 pub(crate) mod player_ui_state;
 pub(crate) mod profiles_state;
 pub(crate) mod search_state;

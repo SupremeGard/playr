@@ -65,9 +65,8 @@ pub mod test_api {
     /// `pub` is E0365, while its `pub` items re-export cleanly.
     pub mod theme {
         pub use super::super::theme::{
-            CREAM_BUTTON, CREAM_BUTTON_FOREGROUND, HERO_SCRIM, HERO_SCRIM_BOTTOM_END_ALPHA,
-            HERO_SCRIM_LEFT_END_ALPHA, HERO_SCRIM_LEFT_START_ALPHA, PLAYER_BAR_SCRIM, apply,
-            avatar_color,
+            HERO_SCRIM, HERO_SCRIM_BOTTOM_END_ALPHA, HERO_SCRIM_LEFT_END_ALPHA,
+            HERO_SCRIM_LEFT_START_ALPHA, PLAYER_BAR_SCRIM, apply, avatar_color,
         };
     }
 

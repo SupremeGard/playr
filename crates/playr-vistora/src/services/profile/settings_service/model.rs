@@ -1,6 +1,8 @@
 use super::super::super::catalog_service::{CatalogFilters, FilterPreset, sanitize_filter_presets};
 use super::super::super::error::{Result, ServiceError};
 use super::super::super::playback::bookmarks::BookmarkStore;
+use super::super::super::playback::player_accessibility::AccessibilitySettings;
+use super::super::super::playback::player_keymap::ShortcutSettings;
 use super::super::super::playback::sleep_timer::SleepTimerAction;
 use super::super::super::playback_decision::PlaybackMode;
 use super::super::super::player_preferences::PlayerPreferences;
@@ -46,6 +48,8 @@ pub(crate) struct UserSettings {
     pub filter_presets: Vec<FilterPreset>,
     pub hash_duplicates: bool,
     pub artwork_cache_cap_mib: u32,
+    pub shortcuts: ShortcutSettings,
+    pub accessibility: AccessibilitySettings,
 }
 
 impl Default for UserSettings {
@@ -78,6 +82,8 @@ impl Default for UserSettings {
             filter_presets: Vec::new(),
             hash_duplicates: false,
             artwork_cache_cap_mib: DEFAULT_ARTWORK_CACHE_CAP_MIB,
+            shortcuts: ShortcutSettings::default(),
+            accessibility: AccessibilitySettings::default(),
         }
     }
 }
@@ -119,6 +125,8 @@ impl UserSettings {
             filter_presets: sanitize_filter_presets(&self.filter_presets),
             hash_duplicates: self.hash_duplicates,
             artwork_cache_cap_mib: sanitize_artwork_cache_cap_mib(self.artwork_cache_cap_mib),
+            shortcuts: self.shortcuts.sanitized(),
+            accessibility: self.accessibility.sanitized(),
         }
     }
 

@@ -2,6 +2,7 @@ mod navigation;
 mod palette;
 mod player;
 mod search;
+mod shortcuts;
 
 pub(crate) use palette::root_key_context_for;
 

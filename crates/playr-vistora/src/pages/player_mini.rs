@@ -6,7 +6,9 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div, px};
 
+use crate::state::player_shortcuts::ShortcutHints;
 use crate::state::player_ui_state::{BUFFERING_LABEL, PlayerCommand, PlayerUiState};
+use crate::theme::HIT_TARGET_MIN_PX;
 
 use crate::pages::player::{MINI_VIDEO_HEIGHT, MINI_VIDEO_WIDTH, PlayerHandler, VideoBackdrop};
 use crate::pages::player_seek::{SeekHoverInput, seek_bar_with_id};
@@ -21,6 +23,7 @@ pub(crate) struct MiniRenderInputs<'a> {
     pub(crate) video_slot: AnyElement,
     pub(crate) on_command: PlayerHandler,
     pub(crate) backdrop: VideoBackdrop,
+    pub(crate) shortcut_hints: &'a ShortcutHints,
 }
 
 pub(crate) fn render_mini(inputs: MiniRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
@@ -30,6 +33,7 @@ pub(crate) fn render_mini(inputs: MiniRenderInputs<'_>, cx: &mut App) -> impl In
         video_slot,
         on_command,
         backdrop,
+        shortcut_hints,
     } = inputs;
     let mut video = div()
         .relative()
@@ -62,7 +66,7 @@ pub(crate) fn render_mini(inputs: MiniRenderInputs<'_>, cx: &mut App) -> impl In
                     "mini-seek-bar",
                     SeekHoverInput::Disabled,
                 ))
-                .child(mini_transport_row(state, &on_command, cx)),
+                .child(mini_transport_row(state, &on_command, shortcut_hints, cx)),
         )
 }
 
@@ -101,6 +105,9 @@ pub(crate) fn mini_title_row(
                 .small()
                 .icon(IconName::X)
                 .accessibility_label("Stop playback and close mini-player")
+                .tooltip("Stop playback and close mini-player")
+                .w(px(HIT_TARGET_MIN_PX))
+                .h(px(HIT_TARGET_MIN_PX))
                 .on_click(move |_, window, cx| {
                     close_handler(PlayerCommand::Close, window, cx);
                 }),
@@ -111,23 +118,34 @@ pub(crate) fn mini_title_row(
 pub(crate) fn mini_transport_row(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
+    hints: &ShortcutHints,
     cx: &mut App,
 ) -> impl IntoElement {
     let expand_handler = on_command.clone();
 
     let mut children = Vec::new();
-    if let Some(button) = prev_episode_button(state, on_command) {
+    if let Some(button) = prev_episode_button(state, on_command, hints) {
         children.push(button);
     }
-    children.push(play_pause_button("mini-toggle-play", state, on_command));
-    if let Some(button) = next_episode_button(state, on_command) {
+    children.push(play_pause_button(
+        "mini-toggle-play",
+        state,
+        on_command,
+        hints,
+    ));
+    if let Some(button) = next_episode_button(state, on_command, hints) {
         children.push(button);
     }
     if let Some(button) = episodes_icon_button(state, on_command) {
         children.push(button);
     }
-    children.push(seek_back_button("mini-seek-back", state, on_command));
-    children.push(seek_forward_button("mini-seek-forward", state, on_command));
+    children.push(seek_back_button("mini-seek-back", state, on_command, hints));
+    children.push(seek_forward_button(
+        "mini-seek-forward",
+        state,
+        on_command,
+        hints,
+    ));
     children.extend(time_display_controls(state, cx));
     let mut transport_row = h_flex().items_center().gap_2().children(children);
     if state.buffering {
@@ -144,6 +162,9 @@ pub(crate) fn mini_transport_row(
             .small()
             .icon(IconName::Maximize)
             .accessibility_label("Expand player")
+            .tooltip("Expand player")
+            .w(px(HIT_TARGET_MIN_PX))
+            .h(px(HIT_TARGET_MIN_PX))
             .on_click(move |_, window, cx| {
                 expand_handler(PlayerCommand::Expand, window, cx);
             }),

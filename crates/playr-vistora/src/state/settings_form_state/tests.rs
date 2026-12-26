@@ -77,6 +77,7 @@ fn settings_form_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::Sett
         settings_capture_recordings,
         storage_confirm: None,
         storage_message: None,
+        shortcuts_editing: super::ShortcutEditingState::default(),
         page_scroll: gpui_kit::ScrollHandle::new(),
     }
 }

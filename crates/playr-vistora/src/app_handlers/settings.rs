@@ -94,6 +94,98 @@ fn build_audio_settings_handlers(
     }
 }
 
+fn accessibility_handler(
+    entity: &Entity<VistoraView>,
+    apply: impl Fn(&mut SettingsFormState) + 'static,
+) -> pages::settings::SettingsHandler {
+    let entity = entity.clone();
+    Rc::new(move |_window, cx| {
+        entity.update(cx, |view, cx| {
+            if view.profiles_ctl.writes_blocked() {
+                return;
+            }
+            apply(&mut view.settings_ctl);
+            view.apply_accessibility_settings(cx);
+            cx.notify();
+        });
+    })
+}
+
+pub(super) fn build_accessibility_handlers(
+    entity: &Entity<VistoraView>,
+) -> pages::settings::AccessibilitySettingsHandlers {
+    pages::settings::AccessibilitySettingsHandlers {
+        cycle_text_scale: accessibility_handler(entity, |settings_ctl| {
+            settings_ctl.cycle_text_scale_pref();
+        }),
+        toggle_high_contrast: accessibility_handler(entity, |settings_ctl| {
+            settings_ctl.toggle_high_contrast_pref();
+        }),
+        cycle_reduce_motion: accessibility_handler(entity, |settings_ctl| {
+            settings_ctl.cycle_reduce_motion_pref();
+        }),
+    }
+}
+
+pub(super) fn build_shortcut_handlers(
+    entity: &Entity<VistoraView>,
+) -> pages::settings::ShortcutSettingsHandlers {
+    let cycle_preset = settings_handler(entity, |settings_ctl| {
+        settings_ctl.cycle_shortcut_preset();
+    });
+    let reset_all = settings_handler(entity, |settings_ctl| {
+        settings_ctl.reset_all_shortcuts();
+    });
+    let cancel_capture = settings_handler(entity, |settings_ctl| {
+        settings_ctl.cancel_shortcut_capture();
+    });
+    let rebind: pages::settings::ShortcutActionHandler = {
+        let entity = entity.clone();
+        Rc::new(move |action, window, cx| {
+            entity.update(cx, |view, cx| {
+                if view.profiles_ctl.writes_blocked() {
+                    return;
+                }
+                view.settings_ctl.begin_shortcut_capture(action);
+                view.focus.focus(window, cx);
+                cx.notify();
+            });
+        })
+    };
+    let unbind: pages::settings::ShortcutActionHandler = {
+        let entity = entity.clone();
+        Rc::new(move |action, _window, cx| {
+            entity.update(cx, |view, cx| {
+                if view.profiles_ctl.writes_blocked() {
+                    return;
+                }
+                view.settings_ctl.unbind_shortcut(action);
+                cx.notify();
+            });
+        })
+    };
+    let reset: pages::settings::ShortcutActionHandler = {
+        let entity = entity.clone();
+        Rc::new(move |action, _window, cx| {
+            entity.update(cx, |view, cx| {
+                if view.profiles_ctl.writes_blocked() {
+                    return;
+                }
+                view.settings_ctl.reset_shortcut(action);
+                cx.notify();
+            });
+        })
+    };
+    pages::settings::ShortcutSettingsHandlers {
+        cycle_preset,
+        reset_all,
+        rebind,
+        unbind,
+        reset,
+        cancel_capture,
+    }
+}
+
 fn build_capture_settings_handlers(
     entity: &Entity<VistoraView>,
 ) -> pages::settings::CaptureSettingsHandlers {

@@ -93,43 +93,6 @@ pub(crate) fn is_audio_only_target(target: &str) -> bool {
     .any(|ext| path.ends_with(ext))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PlayerKeyAction {
-    VolumeUp,
-    VolumeDown,
-    CycleSpeed,
-    NextEpisode,
-    PrevEpisode,
-    Digit(u32),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PlayerTransportKey {
-    ShuttleSlower,
-    ShuttleFaster,
-    FrameBack,
-    FrameForward,
-    PrevChapter,
-    NextChapter,
-    GoToTime,
-    AddBookmark,
-}
-
-#[must_use]
-pub(crate) fn player_transport_key_action(key: &str, shift: bool) -> Option<PlayerTransportKey> {
-    match (key, shift) {
-        ("j", false) => Some(PlayerTransportKey::ShuttleSlower),
-        ("l", false) => Some(PlayerTransportKey::ShuttleFaster),
-        ("g", false) => Some(PlayerTransportKey::GoToTime),
-        ("pageup", false) => Some(PlayerTransportKey::PrevChapter),
-        ("pagedown", false) => Some(PlayerTransportKey::NextChapter),
-        ("left", true) => Some(PlayerTransportKey::FrameBack),
-        ("right", true) => Some(PlayerTransportKey::FrameForward),
-        ("b" | "B", true) => Some(PlayerTransportKey::AddBookmark),
-        _ => None,
-    }
-}
-
 #[must_use]
 pub(crate) fn seek_step_feedback(delta_secs: f64) -> String {
     if !delta_secs.is_finite() {
@@ -145,27 +108,6 @@ pub(crate) fn seek_step_feedback(delta_secs: f64) -> String {
         format!("Back {seconds} seconds")
     } else {
         format!("Forward {seconds} seconds")
-    }
-}
-
-#[must_use]
-pub(crate) fn player_key_action(key: &str) -> Option<PlayerKeyAction> {
-    match key {
-        "up" | "ArrowUp" => Some(PlayerKeyAction::VolumeUp),
-        "down" | "ArrowDown" => Some(PlayerKeyAction::VolumeDown),
-        "comma" | "period" | "," | "." | "<" | ">" => Some(PlayerKeyAction::CycleSpeed),
-        "n" | "N" => Some(PlayerKeyAction::NextEpisode),
-        "p" | "P" => Some(PlayerKeyAction::PrevEpisode),
-        "1" => Some(PlayerKeyAction::Digit(1)),
-        "2" => Some(PlayerKeyAction::Digit(2)),
-        "3" => Some(PlayerKeyAction::Digit(3)),
-        "4" => Some(PlayerKeyAction::Digit(4)),
-        "5" => Some(PlayerKeyAction::Digit(5)),
-        "6" => Some(PlayerKeyAction::Digit(6)),
-        "7" => Some(PlayerKeyAction::Digit(7)),
-        "8" => Some(PlayerKeyAction::Digit(8)),
-        "9" => Some(PlayerKeyAction::Digit(9)),
-        _ => None,
     }
 }
 

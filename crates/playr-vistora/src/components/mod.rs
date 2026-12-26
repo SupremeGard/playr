@@ -11,6 +11,7 @@ pub(crate) mod poster_card;
 pub(crate) mod poster_row;
 pub(crate) mod profile_menu;
 pub(crate) mod search_panel;
+pub(crate) mod shortcuts_overlay;
 pub(crate) mod sidebar;
 pub(crate) mod states;
 pub(crate) mod topbar;
