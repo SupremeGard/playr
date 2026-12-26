@@ -107,6 +107,9 @@ fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppCo
     state.settings.subtitle_delay_secs = 1.5;
     state.settings.player_preferences.video.brightness = 0.25;
     state.settings.player_preferences.playback.exact_seek = true;
+    state.settings.player_preferences.playback.repeat =
+        crate::state::player_ui_state::RepeatMode::File;
+    state.settings.player_preferences.playback.seek_step_secs = 30;
     state.settings.player_preferences.subtitle_style.position =
         crate::state::player_ui_state::SubtitlePosition::Middle;
     state.settings.player_preferences.subtitle_style.outline_px = 2.0;
@@ -203,6 +206,11 @@ fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppCo
         "typed playback preference defaults are preserved"
     );
     assert_eq!(
+        settings.player_preferences.playback.repeat,
+        crate::state::player_ui_state::RepeatMode::File
+    );
+    assert_eq!(settings.player_preferences.playback.seek_step_secs, 30);
+    assert_eq!(
         settings.player_preferences.subtitle_style.position,
         crate::state::player_ui_state::SubtitlePosition::Middle,
         "typed subtitle style defaults are preserved"
@@ -280,8 +288,8 @@ fn settings_collect_form_empty_optionals_invalid_cap_and_normalized(
         "an empty library field yields no dirs"
     );
     assert_eq!(
-        settings.playback_speed, 4.0,
-        "normalized clamps the preserved speed to the bridge range"
+        settings.playback_speed, 16.0,
+        "normalized clamps the preserved speed to the native range"
     );
     assert_eq!(
         settings.subtitle_size, 50,

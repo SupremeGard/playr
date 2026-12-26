@@ -4,7 +4,7 @@ use std::time::Duration;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
     App, AppContext as _, Entity, InputEvent as _, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, Point, TestAppContext, Window, point, px,
+    MouseUpEvent, Pixels, Point, ScrollDelta, TestAppContext, Window, point, px,
 };
 use playr_vistora::test_api::{PlayerMenu, VistoraView};
 
@@ -24,12 +24,14 @@ const SPEED_HOLD_POINTER_URL: &str = "https://example.com/player-speed-hold-poin
 const OPTIONS_PANEL_URL: &str = "https://example.com/player-options-panel.mp4";
 const COMPACT_OPTIONS_URL: &str = "https://example.com/player-compact-options-panel.mp4";
 const COMPACT_VOLUME_URL: &str = "https://example.com/player-compact-volume.mp4";
+const GOTO_TIME_URL: &str = "https://example.com/player-goto-time.mp4";
 
 pub fn player_feel_flow(cx: &mut TestAppContext, state_root: &Path) {
     rapid_seek_accumulation_flow(cx, state_root);
     controls_wake_volume_flow(cx, state_root);
     seek_hover_preview_flow(cx, state_root);
     speed_hold_flow(cx, state_root);
+    goto_time_wheel_and_feedback_flow(cx, state_root);
     options_panel_flow(
         cx,
         state_root,
@@ -307,6 +309,122 @@ fn compact_volume_slider_flow(cx: &mut TestAppContext, state_root: &Path) {
 fn speed_hold_flow(cx: &mut TestAppContext, state_root: &Path) {
     speed_hold_keyboard_flow(cx, state_root);
     speed_hold_pointer_flow(cx, state_root);
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "single headless scenario covers dialog, status, wheel, and dismissal"
+)]
+fn goto_time_wheel_and_feedback_flow(cx: &mut TestAppContext, state_root: &Path) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (handle, view) =
+        open_live_player_window_sized(cx, state_root, (1280., 800.), GOTO_TIME_URL, "Go To Time");
+    cx.update_window(handle.into(), |_, window, cx| {
+        show_full_chrome(window, &view, cx, (1., 1.), "goto time");
+        window.click("player-video", cx);
+        window.render_frame(cx);
+        window.press("g", cx);
+        window.render_frame(cx);
+        assert_id_visible(
+            window,
+            "player-goto-dialog",
+            "g opens the go-to-time dialog",
+        );
+        assert_eq!(
+            window.find("player-goto-input").focused(),
+            Some(true),
+            "go-to-time input takes focus when opened"
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("goto time open flow failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_id_visible(window, "player-goto-error", "empty submit shows an error");
+        assert_eq!(
+            view.read(cx).test_goto_time_error(),
+            Some("Enter a time, like 1:23 or 1:02:03.")
+        );
+        assert_id_visible(
+            window,
+            "player-goto-dialog",
+            "invalid input keeps the dialog open",
+        );
+        assert_eq!(
+            window.find("player-goto-input").focused(),
+            Some(true),
+            "invalid submit keeps focus in the go-to-time input"
+        );
+        window.input("2:05", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .expect("goto time submit flow failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_id_absent(
+            window,
+            "player-goto-dialog",
+            "valid input closes the dialog",
+        );
+        assert!(
+            (view.read(cx).player_state().position_secs - 125.0).abs() < 0.01,
+            "go-to-time seeks to 2:05"
+        );
+        assert_eq!(view.read(cx).test_player_feedback(), Some("Seek to 2:05"));
+        assert_id_visible(window, "player-status", "status feedback renders");
+        assert_eq!(
+            element_label(window, "player-status").as_deref(),
+            Some("Seek to 2:05")
+        );
+    })
+    .expect("goto time result flow failed");
+    cx.run_until_parked();
+    advance_clock(cx, Duration::from_secs(3));
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).test_player_feedback(),
+            None,
+            "status feedback auto-hides"
+        );
+        assert_id_absent(window, "player-status", "hidden status leaves the tree");
+        window.scroll("player-video", ScrollDelta::Lines(point(2.0, 0.0)), cx);
+        window.render_frame(cx);
+        assert!(
+            (view.read(cx).player_state().position_secs - 135.0).abs() < 0.01,
+            "horizontal wheel seeks forward one step"
+        );
+        assert_eq!(
+            view.read(cx).test_player_feedback(),
+            Some("Forward 10 seconds")
+        );
+        window.scroll("player-video", ScrollDelta::Lines(point(0.0, -1.0)), cx);
+        window.render_frame(cx);
+        let volume = view.read(cx).player_state().volume;
+        assert!(
+            (volume - 0.95).abs() < 0.01,
+            "vertical wheel lowers volume; got {volume}"
+        );
+        window.click("player-video", cx);
+        window.render_frame(cx);
+        window.press("g", cx);
+        window.render_frame(cx);
+        assert_id_visible(window, "player-goto-dialog", "g reopens the dialog");
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_id_absent(
+            window,
+            "player-goto-dialog",
+            "Escape closes the go-to-time dialog",
+        );
+    })
+    .expect("goto time wheel and feedback flow failed");
+    cx.run_until_parked();
+    cx.update(|cx| cx.set_reduce_motion(false));
 }
 
 fn speed_hold_keyboard_flow(cx: &mut TestAppContext, state_root: &Path) {

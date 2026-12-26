@@ -54,6 +54,9 @@ pub(crate) fn player_shell_state_fixture() -> PlayerShellState {
         #[cfg(feature = "native-player")]
         preview_worker: None,
         speed_hold: SpeedHold::default(),
+        player_wheel: crate::state::player_ui_state::WheelAccumulator::default(),
+        player_feedback_generation: 0,
+        player_feedback_task: None,
         last_pointer_activity: Instant::now(),
         last_page_key: String::new(),
         last_mouse_pos: None,
@@ -75,6 +78,7 @@ pub(crate) fn player_shell_state_fixture() -> PlayerShellState {
         video_filter_input: None,
         audio_filter_input: None,
         audio_preset_name_input: None,
+        goto_time_input: None,
         subtitle_search_cancel: None,
         subtitle_search_task: None,
         subtitle_search_generation: 0,

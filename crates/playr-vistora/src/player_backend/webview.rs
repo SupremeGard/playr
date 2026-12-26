@@ -244,7 +244,7 @@ impl PlayerBackend for WebViewBackend {
         self.evaluate(scripts::BridgeScript::Play, cx);
     }
 
-    fn seek(&mut self, secs: f64, cx: &mut App) {
+    fn seek(&mut self, secs: f64, _mode: super::SeekMode, cx: &mut App) {
         self.evaluate(scripts::BridgeScript::Seek(secs), cx);
     }
 

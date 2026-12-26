@@ -800,3 +800,85 @@ fn loop_status_formats_all_marker_combinations() {
     assert_eq!(format_loop_status(Some(f64::NAN), None), None);
     assert_eq!(format_loop_status(Some(-1.0), None), None);
 }
+
+#[test]
+fn options_payload_reports_native_and_webview_transport_capabilities() {
+    let mut state = PlayerUiState {
+        speed: 1.25,
+        position_secs: 10.0,
+        chapters: vec![
+            ChapterUi {
+                start_secs: 0.0,
+                title: "Opening".to_string(),
+            },
+            ChapterUi {
+                start_secs: 300.0,
+                title: "Main".to_string(),
+            },
+        ],
+        transport_capabilities: TransportCapabilities::native(),
+        preferences: PlayerPreferences {
+            playback: PlaybackExtras {
+                repeat: RepeatMode::File,
+                exact_seek: true,
+                seek_step_secs: 30,
+            },
+            ..PlayerPreferences::default()
+        },
+        ..PlayerUiState::new("Sintel")
+    };
+    state.toggle_menu(PlayerMenu::Options);
+    let model = state.active_menu_model().expect("native options model");
+    assert_eq!(model.speed_min, 0.25);
+    assert_eq!(model.speed_max, 16.0);
+    assert_eq!(model.speed_label, "1.25x");
+    assert_eq!(model.speed_presets.len(), 10);
+    let selected = model
+        .speed_presets
+        .iter()
+        .filter(|preset| preset.selected)
+        .collect::<Vec<_>>();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].speed, 1.25);
+    assert_eq!(selected[0].label, "1.25x");
+    assert_eq!(selected[0].slug, "1-25x");
+    assert_eq!(selected[0].aria_label, "Playback speed 1.25x");
+    assert!(model.repeat_file_available);
+    assert!(model.repeat_file);
+    assert_eq!(model.repeat_file_label, "On");
+    assert!(model.frame_step_available);
+    assert!(model.shuttle_available);
+    assert!(model.exact_seek_available);
+    assert!(model.exact_seek);
+    assert_eq!(model.seek_step_secs, 30);
+    assert_eq!(model.seek_step_label, "30s");
+    assert!(model.chapter_navigation_available);
+    assert!(!model.prev_chapter_disabled);
+    assert!(!model.next_chapter_disabled);
+    assert!(model.go_to_time_available);
+    let json: serde_json::Value =
+        serde_json::from_str(&state.active_menu_payload().expect("options payload"))
+            .expect("valid options json");
+    assert_eq!(json["speed_min"], 0.25);
+    assert_eq!(json["speed_max"], 16.0);
+    assert_eq!(json["speed_presets"].as_array().map(Vec::len), Some(10));
+    assert_eq!(json["repeat_file_available"], true);
+    assert_eq!(json["frame_step_available"], true);
+    assert_eq!(json["shuttle_available"], true);
+    assert_eq!(json["exact_seek_available"], true);
+
+    state.transport_capabilities = TransportCapabilities::webview();
+    let model = state.active_menu_model().expect("webview options model");
+    assert_eq!(model.speed_min, 0.25);
+    assert_eq!(model.speed_max, 4.0);
+    assert_eq!(model.speed_presets.len(), 8);
+    assert!(!model.speed_presets.iter().any(|preset| preset.speed > 4.0));
+    assert!(!model.repeat_file_available);
+    assert!(!model.frame_step_available);
+    assert!(!model.shuttle_available);
+    assert!(!model.exact_seek_available);
+    assert!(model.exact_seek, "the saved preference is still reported");
+    assert_eq!(model.seek_step_secs, 30);
+    assert!(!model.prev_chapter_disabled);
+    assert!(!model.next_chapter_disabled);
+}

@@ -4,14 +4,19 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::app_helpers::{PlayerKeyAction, player_chrome_desired, player_key_action};
+use super::super::app_helpers::{
+    PlayerKeyAction, PlayerTransportKey, player_chrome_desired, player_key_action,
+    player_transport_key_action,
+};
 use super::super::navigation::{
     Page, PlayerBack, PlayerCycleSpeed, PlayerFullscreen, PlayerMute, PlayerNextEpisode,
     PlayerPrevEpisode, PlayerSeekBack, PlayerSeekForward, PlayerToggleInfo, PlayerVolumeDown,
     PlayerVolumeUp, Quit,
 };
 use super::super::player_shell::HoldInput;
-use super::super::state::player_ui_state::{PlayerCommand, percent_seek_target, volume_after_step};
+use super::super::state::player_ui_state::{
+    FrameStepDirection, PlayerCommand, ShuttleAction, percent_seek_target, volume_after_step,
+};
 use super::navigation::TransitionFocus;
 
 impl VistoraView {
@@ -28,7 +33,8 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.handle_player_command(PlayerCommand::SeekBy(-10.0), window, cx);
+        let step = self.player_ctl.ui.seek_step_secs();
+        self.handle_player_command(PlayerCommand::SeekBy(-step), window, cx);
     }
 
     pub(crate) fn on_player_seek_forward(
@@ -37,7 +43,8 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.handle_player_command(PlayerCommand::SeekBy(10.0), window, cx);
+        let step = self.player_ctl.ui.seek_step_secs();
+        self.handle_player_command(PlayerCommand::SeekBy(step), window, cx);
     }
 
     pub(crate) fn on_player_fullscreen(
@@ -131,6 +138,7 @@ impl VistoraView {
     ) {
         if self.profiles_ctl.pin_locked()
             || self.palette_ctl.palette.is_open()
+            || self.player_ctl.ui.goto_time_open
             || !matches!(self.page, Page::Player)
         {
             return;
@@ -166,6 +174,7 @@ impl VistoraView {
             || self.profiles_ctl.pin_locked()
             || self.palette_ctl.palette.is_open()
             || window.has_active_sheet(cx)
+            || self.player_ctl.ui.goto_time_open
         {
             return;
         }
@@ -187,7 +196,15 @@ impl VistoraView {
             let _ = self.press_player_speed_hold(HoldInput::Key(key.to_string()), cx);
         } else {
             self.player_ctl.speed_hold.swallow_key(key);
-            self.handle_player_command(PlayerCommand::TogglePlay, window, cx);
+            if key == "k" && self.player_ctl.ui.can_embed && self.native_shuttle_supported() {
+                self.handle_player_command(
+                    PlayerCommand::Shuttle(ShuttleAction::Reset),
+                    window,
+                    cx,
+                );
+            } else {
+                self.handle_player_command(PlayerCommand::TogglePlay, window, cx);
+            }
         }
         cx.stop_propagation();
     }
@@ -204,8 +221,66 @@ impl VistoraView {
         }
         let release = self.player_ctl.speed_hold.release_key(key);
         cx.stop_propagation();
-        self.finish_player_speed_hold_release(release, window, cx);
+        if matches!(release, super::super::player_shell::HoldRelease::Tap)
+            && key == "k"
+            && self.player_ctl.ui.can_embed
+            && self.native_shuttle_supported()
+        {
+            self.handle_player_command(PlayerCommand::Shuttle(ShuttleAction::Reset), window, cx);
+        } else {
+            self.finish_player_speed_hold_release(release, window, cx);
+        }
         cx.notify();
+    }
+
+    pub(crate) fn native_shuttle_supported(&self) -> bool {
+        self.player_ctl.backend.capabilities().transport().shuttle
+    }
+
+    pub(crate) fn on_player_transport_key_down(
+        &mut self,
+        event: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profiles_ctl.pin_locked()
+            || self.palette_ctl.palette.is_open()
+            || self.page != Page::Player
+            || window.has_active_sheet(cx)
+        {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        if self.player_ctl.ui.goto_time_open {
+            if key == "escape" {
+                self.handle_player_command(PlayerCommand::CloseGoToTime, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if !matches!(window.focused(cx), Some(handle) if handle == self.focus) {
+            return;
+        }
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform {
+            return;
+        }
+        let Some(action) = player_transport_key_action(key, modifiers.shift) else {
+            return;
+        };
+        let command = match action {
+            PlayerTransportKey::ShuttleSlower => PlayerCommand::Shuttle(ShuttleAction::Slower),
+            PlayerTransportKey::ShuttleFaster => PlayerCommand::Shuttle(ShuttleAction::Faster),
+            PlayerTransportKey::FrameBack => PlayerCommand::FrameStep(FrameStepDirection::Back),
+            PlayerTransportKey::FrameForward => {
+                PlayerCommand::FrameStep(FrameStepDirection::Forward)
+            }
+            PlayerTransportKey::PrevChapter => PlayerCommand::PrevChapter,
+            PlayerTransportKey::NextChapter => PlayerCommand::NextChapter,
+            PlayerTransportKey::GoToTime => PlayerCommand::OpenGoToTime,
+        };
+        self.handle_player_command(command, window, cx);
+        cx.stop_propagation();
     }
 
     pub(crate) fn set_player_fullscreen(&mut self, window: &Window, value: bool) {

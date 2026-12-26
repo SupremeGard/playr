@@ -250,6 +250,35 @@ impl VistoraView {
         )
     }
 
+    pub(super) fn new_player_goto_time_input(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("mm:ss or hh:mm:ss, e.g. 1:23"));
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, state, event, window, cx| match event {
+                    InputEvent::Change => {
+                        this.player_ctl.ui.goto_time_draft = state.read(cx).value().to_string();
+                        this.player_ctl.ui.goto_time_error = None;
+                        if this.player_ctl.ui.goto_time_open {
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if this.player_ctl.ui.goto_time_open {
+                            this.handle_player_command(PlayerCommand::SubmitGoToTime, window, cx);
+                        }
+                    }
+                    InputEvent::Focus | InputEvent::Blur => {}
+                },
+            );
+        (input, subscription)
+    }
+
     pub(super) fn new_profile_inputs(window: &mut Window, cx: &mut Context<Self>) -> ProfileInputs {
         let new_slug =
             cx.new(|cx| InputState::new(window, cx).placeholder("New profile slug (e.g. alice)"));

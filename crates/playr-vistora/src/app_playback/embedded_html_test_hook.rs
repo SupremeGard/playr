@@ -98,6 +98,7 @@ impl VistoraView {
             buffering: false,
             position_secs,
             duration_secs: 600.0,
+            transport_capabilities: self.player_ctl.backend.capabilities().transport(),
             ..PlayerUiState::default()
         };
         self.player_ctl.player_completed = true;
@@ -332,6 +333,22 @@ impl VistoraView {
     #[must_use]
     pub fn test_last_player_menu_script(&self) -> Option<String> {
         self.player_ctl.backend.test_last_menu_script()
+    }
+
+    /// UI-test seam: current transient player status feedback text.
+    #[must_use]
+    pub fn test_player_feedback(&self) -> Option<&str> {
+        self.player_ctl
+            .ui
+            .feedback
+            .as_ref()
+            .map(|feedback| feedback.text.as_str())
+    }
+
+    /// UI-test seam: go-to-time dialog error text, if any.
+    #[must_use]
+    pub fn test_goto_time_error(&self) -> Option<&str> {
+        self.player_ctl.ui.goto_time_error.as_deref()
     }
 
     /// UI-test seam: last seek preview forwarded to the player backend.

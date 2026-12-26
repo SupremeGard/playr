@@ -20,17 +20,17 @@ use crate::state::player_ui_state::{
     AUDIO_DELAY_STEP_SECS, AUDIO_EARLIER_LABEL, AUDIO_LATER_LABEL, AudioEffectControl,
     AudioEffectsCommand, AudioOutputDeviceSelection, CUSTOM_AUDIO_FILTERS_INVALID_NOTE,
     CUSTOM_VIDEO_FILTERS_INVALID_NOTE, EQ_DB_STEP, FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL,
-    INFO_EMPTY_MESSAGE, INFO_PANEL_TITLE, PITCH_STEP_SEMITONES, PREAMP_DB_STEP, PlayerCommand,
-    PlayerMenuAudioDevice, PlayerMenuAudioEffects, PlayerMenuAudioTrack, PlayerMenuChapter,
-    PlayerMenuInfo, PlayerMenuInfoRow, PlayerMenuKind, PlayerMenuModel,
-    PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack, PlayerMenuVideo, STEREO_AMOUNT_STEP,
-    SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_STEP_SECS,
-    SUBTITLE_SEARCH_BACK_LABEL, SUBTITLE_SEARCH_CANCEL_LABEL, SUBTITLE_SEARCH_CLOSE_LABEL,
-    SUBTITLE_SEARCH_IDLE_HINT, SUBTITLE_SEARCH_PANEL_LABEL, SUBTITLE_SEARCH_RETRY_LABEL,
-    SUBTITLE_SEARCH_SETTINGS_LABEL, SUBTITLE_SEARCH_SUBMIT_LABEL, SubtitleSearchPhaseKind,
-    VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP, VIDEO_HUE_STEP, VIDEO_PAN_STEP,
-    VIDEO_SATURATION_STEP, VideoAdjustControl, format_clock, subtitle_search_result_aria_label,
-    subtitle_search_result_detail,
+    FrameStepDirection, INFO_EMPTY_MESSAGE, INFO_PANEL_TITLE, PITCH_STEP_SEMITONES, PREAMP_DB_STEP,
+    PlayerCommand, PlayerMenuAudioDevice, PlayerMenuAudioEffects, PlayerMenuAudioTrack,
+    PlayerMenuChapter, PlayerMenuInfo, PlayerMenuInfoRow, PlayerMenuKind, PlayerMenuModel,
+    PlayerMenuSpeedPreset, PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack,
+    PlayerMenuVideo, STEREO_AMOUNT_STEP, SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL,
+    SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SEARCH_BACK_LABEL, SUBTITLE_SEARCH_CANCEL_LABEL,
+    SUBTITLE_SEARCH_CLOSE_LABEL, SUBTITLE_SEARCH_IDLE_HINT, SUBTITLE_SEARCH_PANEL_LABEL,
+    SUBTITLE_SEARCH_RETRY_LABEL, SUBTITLE_SEARCH_SETTINGS_LABEL, SUBTITLE_SEARCH_SUBMIT_LABEL,
+    SubtitleSearchPhaseKind, VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP,
+    VIDEO_HUE_STEP, VIDEO_PAN_STEP, VIDEO_SATURATION_STEP, VideoAdjustControl, format_clock,
+    subtitle_search_result_aria_label, subtitle_search_result_detail,
 };
 
 mod style;
@@ -1978,6 +1978,47 @@ fn options_panel(
         loop_clear_row(model, on_command, cx),
         loop_status_box(model, cx),
     ];
+    if model.can_embed && !model.speed_presets.is_empty() {
+        children.push(separator(cx));
+        children.push(section_label("Speed", cx));
+        for preset in &model.speed_presets {
+            children.push(speed_preset_row(preset, model, on_command, cx));
+        }
+        if model.repeat_file_available {
+            children.push(repeat_file_row(model, on_command, cx));
+        }
+    }
+    let show_transport = model.frame_step_available
+        || model.chapter_navigation_available
+        || model.go_to_time_available;
+    if show_transport {
+        children.push(separator(cx));
+        children.push(section_label("Transport", cx));
+        if model.frame_step_available {
+            children.push(frame_step_row(
+                model,
+                on_command,
+                FrameStepDirection::Back,
+                cx,
+            ));
+            children.push(frame_step_row(
+                model,
+                on_command,
+                FrameStepDirection::Forward,
+                cx,
+            ));
+        }
+        if model.chapter_navigation_available {
+            children.push(chapter_nav_row(model, on_command, ChapterNav::Previous, cx));
+            children.push(chapter_nav_row(model, on_command, ChapterNav::Next, cx));
+        }
+        if model.go_to_time_available {
+            children.push(goto_time_row(model, on_command, cx));
+        }
+        if model.shuttle_available {
+            children.push(transport_hint_row(cx));
+        }
+    }
     let has_capture_controls =
         model.screenshot_available || model.clipboard_available || model.recording_available;
     if has_capture_controls || model.capture_note.is_some() {
@@ -2003,6 +2044,200 @@ fn options_panel(
         children,
         cx,
     )
+}
+
+fn speed_preset_row(
+    preset: &PlayerMenuSpeedPreset,
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let mut children = vec![
+        menu_icon(IconName::Gauge, cx.theme().muted_foreground),
+        row_label_text(preset.label.clone(), preset.selected, cx),
+    ];
+    if preset.selected {
+        children.push(menu_icon(IconName::Check, cx.theme().primary));
+    }
+    action_row(
+        ActionRowSpec {
+            id: format!("player-speed-{}", preset.slug).into(),
+            aria_label: preset.aria_label.clone(),
+            command: PlayerCommand::SetSpeed(preset.speed),
+            selected: preset.selected,
+            toggle: true,
+            enabled: model.can_embed,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn repeat_file_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {
+    let selected = model.repeat_file;
+    let mut children = vec![
+        menu_icon(
+            if selected {
+                IconName::Repeat
+            } else {
+                IconName::RepeatOff
+            },
+            if selected {
+                cx.theme().primary
+            } else {
+                cx.theme().muted_foreground
+            },
+        ),
+        row_label_text("Repeat file", selected, cx),
+        value_text(
+            "player-repeat-file-value",
+            model.repeat_file_label.clone(),
+            selected,
+            cx,
+        ),
+    ];
+    if selected {
+        children.push(menu_icon(IconName::Check, cx.theme().primary));
+    }
+    action_row(
+        ActionRowSpec {
+            id: "player-repeat-file".into(),
+            aria_label: format!("Repeat file {}", model.repeat_file_label),
+            command: PlayerCommand::ToggleRepeatFile,
+            selected,
+            toggle: true,
+            enabled: model.can_embed && model.repeat_file_available,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn frame_step_row(
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    direction: FrameStepDirection,
+    cx: &App,
+) -> AnyElement {
+    let (id, label, aria_label, icon) = match direction {
+        FrameStepDirection::Back => (
+            "player-frame-back",
+            "Frame back",
+            "Previous frame",
+            IconName::SkipBack,
+        ),
+        FrameStepDirection::Forward => (
+            "player-frame-forward",
+            "Frame forward",
+            "Next frame",
+            IconName::SkipForward,
+        ),
+    };
+    let children = vec![
+        menu_icon(icon, cx.theme().muted_foreground),
+        row_label_text(label, false, cx),
+    ];
+    action_row(
+        ActionRowSpec {
+            id: id.into(),
+            aria_label: aria_label.to_string(),
+            command: PlayerCommand::FrameStep(direction),
+            selected: false,
+            toggle: false,
+            enabled: model.can_embed && model.frame_step_available,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+enum ChapterNav {
+    Previous,
+    Next,
+}
+
+fn chapter_nav_row(
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    nav: ChapterNav,
+    cx: &App,
+) -> AnyElement {
+    let (id, label, aria_label, icon, disabled, command) = match nav {
+        ChapterNav::Previous => (
+            "player-chapter-prev",
+            "Previous chapter",
+            "Previous chapter",
+            IconName::ChevronLeft,
+            model.prev_chapter_disabled,
+            PlayerCommand::PrevChapter,
+        ),
+        ChapterNav::Next => (
+            "player-chapter-next",
+            "Next chapter",
+            "Next chapter",
+            IconName::ChevronRight,
+            model.next_chapter_disabled,
+            PlayerCommand::NextChapter,
+        ),
+    };
+    let children = vec![
+        menu_icon(icon, cx.theme().muted_foreground),
+        row_label_text(label, false, cx),
+    ];
+    action_row(
+        ActionRowSpec {
+            id: id.into(),
+            aria_label: aria_label.to_string(),
+            command,
+            selected: false,
+            toggle: false,
+            enabled: model.can_embed && model.chapter_navigation_available && !disabled,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn goto_time_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {
+    let children = vec![
+        menu_icon(IconName::Clock, cx.theme().muted_foreground),
+        row_label_text("Go to time…", false, cx),
+    ];
+    action_row(
+        ActionRowSpec {
+            id: "player-open-goto-time".into(),
+            aria_label: "Go to time".to_string(),
+            command: PlayerCommand::OpenGoToTime,
+            selected: false,
+            toggle: false,
+            enabled: model.can_embed && model.go_to_time_available,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn transport_hint_row(cx: &App) -> AnyElement {
+    div()
+        .id("player-transport-hint")
+        .role(Role::Note)
+        .aria_label("J slower, K pause and normal speed, L faster; Shift+Left or Shift+Right frames; Page Up or Page Down chapters")
+        .flex_shrink_0()
+        .mt(rems(style::MENU_NOTE_TOP_REMS))
+        .mx(rems(style::MENU_NOTE_SIDE_REMS))
+        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
+        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+        .text_color(cx.theme().muted_foreground)
+        .line_clamp(3)
+        .child("J slower · K pause & 1× · L faster · Shift+←/→ frames · PgUp/PgDn chapters")
+        .test_support()
+        .into_any_element()
 }
 
 fn capture_screenshot_row(

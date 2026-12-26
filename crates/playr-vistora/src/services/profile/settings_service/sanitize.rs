@@ -3,7 +3,7 @@ use playr::backend::media::Height;
 #[must_use]
 pub(crate) const fn sanitize_playback_speed(speed: f32) -> f32 {
     if speed.is_finite() {
-        speed.clamp(0.25, 4.0)
+        speed.clamp(0.25, 16.0)
     } else {
         1.0
     }
@@ -242,7 +242,7 @@ mod tests {
         let clamped = from_json_value(&json!({
             "playback_speed": 99.0, "player_volume": -2.0, "player_muted": "yes",
         }));
-        assert_eq!(clamped.playback_speed, 4.0);
+        assert_eq!(clamped.playback_speed, 16.0);
         assert_eq!(clamped.player_volume, 0.0);
         assert!(!clamped.player_muted);
         let clamped_low = from_json_value(&json!({

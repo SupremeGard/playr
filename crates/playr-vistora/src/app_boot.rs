@@ -109,6 +109,8 @@ impl VistoraView {
             Self::new_player_video_filter_input(window, cx);
         let (audio_filter_input, audio_preset_name_input, audio_effects_subscriptions) =
             Self::new_player_audio_effects_inputs(window, cx);
+        let (goto_time_input, goto_time_subscription) =
+            Self::new_player_goto_time_input(window, cx);
 
         let visibility = visibility_service::VisibilityPolicy::from_env();
         let boot_plan = ProfilesState::boot_plan(visibility);
@@ -161,6 +163,7 @@ impl VistoraView {
             .chain(subtitle_search_subscriptions)
             .chain(std::iter::once(video_filter_subscription))
             .chain(audio_effects_subscriptions)
+            .chain(std::iter::once(goto_time_subscription))
             .collect(),
             search_debounce_task: None,
             history_ctl: HistoryState::new(Self::boot_history_state(boot_blocked)),
@@ -180,6 +183,7 @@ impl VistoraView {
                 video_filter_input,
                 audio_filter_input,
                 audio_preset_name_input,
+                goto_time_input,
             ),
             watchlist_ctl: Self::new_watchlist_ctl(initial_watchlist),
             collections_ctl: CollectionsState::new(

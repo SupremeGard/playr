@@ -18,7 +18,9 @@ mod section;
 mod storage;
 
 pub(crate) use pin::{PinGateInputs, render_pin_gate};
-pub(crate) use playback::{AudioSettingsHandlers, CaptureSettingsHandlers, SubtitleStyleHandlers};
+pub(crate) use playback::{
+    AudioSettingsHandlers, CaptureSettingsHandlers, PlaybackSettingsHandlers, SubtitleStyleHandlers,
+};
 pub(crate) use profiles::{ProfileAction, ProfileActionHandler, ProfilesSection};
 pub(crate) use storage::{StorageAction, StorageActionHandler, StorageSection};
 
@@ -43,6 +45,7 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) on_cycle_playback: SettingsHandler,
     pub(crate) on_toggle_autoplay: SettingsHandler,
     pub(crate) on_cycle_autoplay_countdown: SettingsHandler,
+    pub(crate) on_playback_settings: PlaybackSettingsHandlers,
     pub(crate) on_toggle_hash_duplicates: SettingsHandler,
     pub(crate) on_cycle_subtitle_size: SettingsHandler,
     pub(crate) on_subtitle_delay_down: SettingsHandler,
@@ -73,6 +76,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
     let on_cycle_playback = inputs.on_cycle_playback.clone();
     let on_toggle_autoplay = inputs.on_toggle_autoplay.clone();
     let on_cycle_autoplay_countdown = inputs.on_cycle_autoplay_countdown.clone();
+    let on_playback_settings = inputs.on_playback_settings.clone();
     let on_toggle_hash_duplicates = inputs.on_toggle_hash_duplicates.clone();
     let on_cycle_subtitle_size = inputs.on_cycle_subtitle_size.clone();
     let on_subtitle_delay_down = inputs.on_subtitle_delay_down.clone();
@@ -113,6 +117,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
             on_cycle_playback,
             on_toggle_autoplay,
             on_cycle_autoplay_countdown,
+            on_playback_settings,
             on_cycle_subtitle_size,
             on_subtitle_delay_down,
             on_subtitle_delay_up,

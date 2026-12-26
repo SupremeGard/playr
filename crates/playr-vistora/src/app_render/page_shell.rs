@@ -59,6 +59,7 @@ impl VistoraView {
                 on_cycle_playback: handlers.cycle_playback.clone(),
                 on_toggle_autoplay: handlers.toggle_autoplay.clone(),
                 on_cycle_autoplay_countdown: handlers.cycle_autoplay_countdown.clone(),
+                on_playback_settings: handlers.playback_settings.clone(),
                 on_toggle_hash_duplicates: handlers.toggle_hash_setting.clone(),
                 on_cycle_subtitle_size: handlers.cycle_subtitle_size.clone(),
                 on_subtitle_delay_down: handlers.subtitle_delay_down.clone(),
@@ -138,6 +139,7 @@ impl VistoraView {
                         filter,
                         preset_name,
                     }),
+                goto_time_input: self.player_ctl.goto_time_input.clone(),
             },
             cx,
         )

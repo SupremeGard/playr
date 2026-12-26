@@ -793,3 +793,31 @@ fn progressive_state_maps_snapshots_and_rejects_stale_tokens() {
     assert_eq!(mapped.position, Some(12.5));
     assert_eq!(mapped.duration, Some(120.0));
 }
+
+#[test]
+fn capabilities_report_native_and_webview_transport_limits() {
+    let webview = BackendCapabilities::webview().transport();
+    assert_eq!(
+        webview.speed_range,
+        crate::state::player_ui_state::SpeedRange::WEBVIEW
+    );
+    assert_eq!(webview.speed_range.max, 4.0);
+    assert_eq!(webview.speed_range.presets().len(), 8);
+    assert!(!webview.repeat_file);
+    assert!(!webview.frame_step);
+    assert!(!webview.shuttle);
+    assert!(!webview.exact_seek);
+
+    let native = BackendCapabilities::native().transport();
+    assert_eq!(
+        native.speed_range,
+        crate::state::player_ui_state::SpeedRange::NATIVE
+    );
+    assert_eq!(native.speed_range.max, 16.0);
+    assert_eq!(native.speed_range.min, 0.25);
+    assert_eq!(native.speed_range.presets().len(), 10);
+    assert!(native.repeat_file);
+    assert!(native.frame_step);
+    assert!(native.shuttle);
+    assert!(native.exact_seek);
+}

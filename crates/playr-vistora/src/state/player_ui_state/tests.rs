@@ -10,4 +10,5 @@ mod info;
 mod media;
 mod menu;
 mod state;
+mod transport;
 mod video;

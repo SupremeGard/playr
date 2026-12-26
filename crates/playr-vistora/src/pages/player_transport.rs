@@ -12,8 +12,8 @@ use gpui_kit::{
 
 use crate::state::player_ui_state::{
     AudioEffectsCommand, OPEN_EXTERNAL_PLAYER_LABEL, PlayerCommand, PlayerMenu, PlayerUiState,
-    SEEK_BACK_LABEL, SEEK_FORWARD_LABEL, clamp_speed, clamp_volume, display_position_secs,
-    duration_known, format_clock, format_speed_label, play_pause_label, seek_controls_enabled,
+    clamp_speed, clamp_volume, display_position_secs, duration_known, format_clock,
+    format_speed_label, play_pause_label, seek_controls_enabled,
 };
 
 use crate::pages::player::{PlayerControlDensity, PlayerHandler};
@@ -125,14 +125,15 @@ pub(crate) fn seek_back_button(
     on_command: &PlayerHandler,
 ) -> AnyElement {
     let handler = on_command.clone();
+    let step = state.effective_playback_extras().seek_step_secs;
     Button::new(id)
         .ghost()
         .small()
         .icon(IconName::RotateCcw)
-        .accessibility_label(SEEK_BACK_LABEL)
+        .accessibility_label(format!("Back {step} seconds"))
         .disabled(!seek_controls_enabled(state))
         .on_click(move |_, window, cx| {
-            handler(PlayerCommand::SeekBy(-10.0), window, cx);
+            handler(PlayerCommand::SeekBy(-f64::from(step)), window, cx);
         })
         .into_any_element()
 }
@@ -143,14 +144,15 @@ pub(crate) fn seek_forward_button(
     on_command: &PlayerHandler,
 ) -> AnyElement {
     let handler = on_command.clone();
+    let step = state.effective_playback_extras().seek_step_secs;
     Button::new(id)
         .ghost()
         .small()
         .icon(IconName::RotateCw)
-        .accessibility_label(SEEK_FORWARD_LABEL)
+        .accessibility_label(format!("Forward {step} seconds"))
         .disabled(!seek_controls_enabled(state))
         .on_click(move |_, window, cx| {
-            handler(PlayerCommand::SeekBy(10.0), window, cx);
+            handler(PlayerCommand::SeekBy(f64::from(step)), window, cx);
         })
         .into_any_element()
 }

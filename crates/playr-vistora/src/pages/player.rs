@@ -2,17 +2,22 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::base::{StyledExt as _, v_flex};
+use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
-    AnyElement, App, Bounds, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Role, Size, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    canvas, div, px, rems,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Entity, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Role, Size,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas, div, px,
+    rems,
 };
 
 use crate::player_backend::MenuPresentation;
-use crate::state::player_ui_state::{PlayerCommand, PlayerUiState};
+use crate::state::player_ui_state::{
+    PlayerCommand, PlayerUiState, WHEEL_LINE_PX, duration_known, feedback_animation, format_clock,
+};
 
 use super::player_controls::{control_bar, seek_preview_overlay};
 use super::player_menu_panel::menu_elements;
@@ -76,6 +81,7 @@ pub(crate) struct PlayerPresentation {
     pub(crate) subtitle_search_inputs: Option<SubtitleSearchInputs>,
     pub(crate) video_filter_input: Option<Entity<InputState>>,
     pub(crate) audio_effects_inputs: Option<AudioEffectsInputs>,
+    pub(crate) goto_time_input: Option<Entity<InputState>>,
 }
 
 pub(crate) fn render(
@@ -100,31 +106,192 @@ pub(crate) fn render(
         page = page.bg(cx.theme().background);
     }
     page = page.child(video);
-    if !overlay_present {
-        return page;
-    }
-    let mut overlay = v_flex()
-        .absolute()
-        .bottom_0()
-        .left_0()
-        .right_0()
-        .child(chrome_bounds_probe(chrome_bounds));
-    if let Some(card) = &state.up_next {
-        overlay = overlay.child(up_next_card(card, &on_command, cx));
-    }
-    if let Some(chrome) = chrome_layer(state, &on_command, &presentation, cx) {
-        overlay = overlay.child(chrome);
-    }
-    page = page.child(overlay);
-    if let Some(preview) = seek_preview_overlay(state, &presentation, cx) {
-        page = page.child(preview);
-    }
-    if let Some(model) = native_menu_model.as_ref() {
-        for element in menu_elements(model, &on_command, &presentation, cx) {
-            page = page.child(element);
+    if overlay_present {
+        let mut overlay = v_flex()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .right_0()
+            .child(chrome_bounds_probe(chrome_bounds));
+        if let Some(card) = &state.up_next {
+            overlay = overlay.child(up_next_card(card, &on_command, cx));
+        }
+        if let Some(chrome) = chrome_layer(state, &on_command, &presentation, cx) {
+            overlay = overlay.child(chrome);
+        }
+        page = page.child(overlay);
+        if let Some(preview) = seek_preview_overlay(state, &presentation, cx) {
+            page = page.child(preview);
+        }
+        if let Some(model) = native_menu_model.as_ref() {
+            for element in menu_elements(model, &on_command, &presentation, cx) {
+                page = page.child(element);
+            }
         }
     }
+    if state.goto_time_open
+        && let Some(dialog) = goto_time_dialog(state, &on_command, &presentation, cx)
+    {
+        page = page.child(dialog);
+    }
     page
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "go-to-time dialog composes input, error, and actions in one declarative builder"
+)]
+fn goto_time_dialog(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    presentation: &PlayerPresentation,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let input = presentation.goto_time_input.as_ref()?;
+    let close_handler = on_command.clone();
+    let backdrop_handler = on_command.clone();
+    let submit_handler = on_command.clone();
+    let hint = if duration_known(state.duration_secs) {
+        format!("Video length {}", format_clock(state.duration_secs))
+    } else {
+        "Use mm:ss or hh:mm:ss".to_string()
+    };
+    let mut panel = v_flex()
+        .id("player-goto-dialog")
+        .test_support()
+        .role(Role::Dialog)
+        .aria_label("Go to time")
+        .w_full()
+        .max_w(rems(20.0))
+        .gap_2()
+        .p_4()
+        .rounded(rems(0.875))
+        .bg(cx.theme().popover)
+        .border_1()
+        .border_color(cx.theme().border)
+        .shadow_lg()
+        .text_color(cx.theme().foreground)
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(
+            div()
+                .id("player-goto-title")
+                .test_support()
+                .text_sm()
+                .font_semibold()
+                .child("Go to time"),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(hint),
+        )
+        .child(
+            Input::new(input)
+                .id("player-goto-input")
+                .aria_label("Go to time"),
+        );
+    if let Some(error) = state.goto_time_error.clone() {
+        panel = panel.child(
+            div()
+                .id("player-goto-error")
+                .role(Role::Note)
+                .aria_label(error.clone())
+                .text_xs()
+                .text_color(cx.theme().danger)
+                .child(error)
+                .test_support(),
+        );
+    }
+    panel = panel.child(
+        h_flex()
+            .justify_end()
+            .gap_2()
+            .child(
+                Button::new("player-goto-cancel")
+                    .ghost()
+                    .small()
+                    .label("Cancel")
+                    .on_click(move |_, window, cx| {
+                        close_handler(PlayerCommand::CloseGoToTime, window, cx);
+                    }),
+            )
+            .child(
+                Button::new("player-goto-submit")
+                    .primary()
+                    .small()
+                    .label("Go")
+                    .on_click(move |_, window, cx| {
+                        submit_handler(PlayerCommand::SubmitGoToTime, window, cx);
+                    }),
+            ),
+    );
+    let backdrop = div()
+        .id("player-goto-backdrop")
+        .occlude()
+        .absolute()
+        .inset_0()
+        .on_click(move |_, window, cx| {
+            backdrop_handler(PlayerCommand::CloseGoToTime, window, cx);
+        })
+        .test_support();
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .child(backdrop)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px_4()
+                    .child(panel),
+            )
+            .into_any_element(),
+    )
+}
+
+fn feedback_banner(state: &PlayerUiState, cx: &mut App) -> Option<AnyElement> {
+    let feedback = state.feedback.as_ref()?;
+    let text = feedback.text.clone();
+    let pill = div()
+        .id("player-status")
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .px_3()
+        .py_1()
+        .rounded_full()
+        .bg(cx.theme().primary.alpha(0.16))
+        .text_sm()
+        .font_semibold()
+        .text_color(cx.theme().primary)
+        .child(text)
+        .test_support();
+    let pill: AnyElement = match feedback_animation(cx.reduce_motion()) {
+        Some(duration) => pill
+            .with_animation(
+                "player-status-enter",
+                Animation::new(duration).with_easing(crate::motion::ease_out),
+                gpui_kit::Styled::opacity,
+            )
+            .into_any_element(),
+        None => pill.into_any_element(),
+    };
+    Some(
+        div()
+            .absolute()
+            .top(rems(0.75))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(pill)
+            .into_any_element(),
+    )
 }
 
 fn chrome_bounds_probe(chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
@@ -197,7 +364,29 @@ fn video_area(
         );
         video = video.child(not_embeddable(state, on_command, cx));
     }
-    video.id("player-video").test_support().into_any_element()
+    if let Some(feedback) = feedback_banner(state, cx) {
+        video = video.child(feedback);
+    }
+    let wheel_handler = on_command.clone();
+    let can_embed = state.can_embed;
+    let video = video.id("player-video").test_support();
+    let video = if can_embed {
+        video.on_scroll(move |event: &gpui_kit::ScrollEvent, window, cx| {
+            let delta = event.delta.pixel_delta(px(WHEEL_LINE_PX));
+            wheel_handler(
+                PlayerCommand::Wheel {
+                    delta_x: delta.x.as_f32(),
+                    delta_y: delta.y.as_f32(),
+                },
+                window,
+                cx,
+            );
+            cx.stop_propagation();
+        })
+    } else {
+        video
+    };
+    video.into_any_element()
 }
 
 const CAPTURE_NOTE_BACKDROP_ALPHA: f32 = 0.14;
@@ -279,10 +468,11 @@ mod tests {
         AudioEffectsCommand, CUSTOM_AUDIO_FILTERS_INVALID_NOTE, CUSTOM_VIDEO_FILTERS_INVALID_NOTE,
         CaptureCapabilities, CaptureNote, ChapterUi, CropPreset, DeinterlaceMode, EQ_BAND_MAX_DB,
         FIND_SUBTITLES_LABEL, FlipMode, INFO_EMPTY_MESSAGE, INFO_PANEL_TITLE, MediaInfo,
-        PITCH_STEP_SEMITONES, PlayerMenu, PlayerPreferences, PlayerSessionOverrides, PlayerTrack,
-        RgbaColor, Rotation as VideoRotation, STEREO_AMOUNT_STEP, SUBTITLE_OFFSET_STEP_SECS,
-        SUBTITLE_SEARCH_EMPTY_MESSAGE, SubtitlePosition, SubtitleSearchPhase, SubtitleStyle,
-        TrackId, TrackKind, VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP,
+        PITCH_STEP_SEMITONES, PlaybackExtras, PlayerMenu, PlayerPreferences,
+        PlayerSessionOverrides, PlayerTrack, RepeatMode, RgbaColor, Rotation as VideoRotation,
+        STEREO_AMOUNT_STEP, SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SEARCH_EMPTY_MESSAGE,
+        SubtitlePosition, SubtitleSearchPhase, SubtitleStyle, TrackId, TrackKind,
+        TransportCapabilities, VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP,
         VIDEO_HUE_STEP, VIDEO_PAN_STEP, VIDEO_SATURATION_STEP, VideoAdjustControl,
         VideoAdjustments, ZoomMode,
     };
@@ -384,6 +574,7 @@ mod tests {
                     subtitle_search_inputs: None,
                     video_filter_input: None,
                     audio_effects_inputs: None,
+                    goto_time_input: None,
                 },
                 cx,
             ))
@@ -459,6 +650,7 @@ mod tests {
         video_filter_input: Entity<InputState>,
         audio_filter_input: Entity<InputState>,
         audio_preset_name_input: Entity<InputState>,
+        goto_time_input: Entity<InputState>,
     }
 
     impl Render for MenuHarness {
@@ -492,6 +684,7 @@ mod tests {
                         filter: self.audio_filter_input.clone(),
                         preset_name: self.audio_preset_name_input.clone(),
                     }),
+                    goto_time_input: Some(self.goto_time_input.clone()),
                 },
                 cx,
             ))
@@ -503,6 +696,7 @@ mod tests {
         view: Entity<MenuHarness>,
         chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
         commands: Rc<RefCell<Vec<PlayerCommand>>>,
+        goto_time_input: Entity<InputState>,
     }
 
     fn open_menu_window(
@@ -526,6 +720,7 @@ mod tests {
         let initial_video_filters = state.effective_video_adjustments().custom_filters;
         let initial_audio_filters = state.effective_audio_effects().custom_filters;
         let initial_audio_preset_name = state.audio_preset_name_draft.clone();
+        let mut goto_time_entity = None;
         let handle = cx.open_window(size, |window, cx| {
             let title_input = cx.new(|cx| InputState::new(window, cx).default_value(initial_query));
             let language_input =
@@ -536,6 +731,8 @@ mod tests {
                 cx.new(|cx| InputState::new(window, cx).default_value(initial_audio_filters));
             let audio_preset_name_input =
                 cx.new(|cx| InputState::new(window, cx).default_value(initial_audio_preset_name));
+            let goto_time_input = cx.new(|cx| InputState::new(window, cx));
+            goto_time_entity = Some(goto_time_input.clone());
             let view = cx.new(|_| MenuHarness {
                 state,
                 menu,
@@ -546,17 +743,20 @@ mod tests {
                 video_filter_input,
                 audio_filter_input,
                 audio_preset_name_input,
+                goto_time_input,
             });
             view_slot = Some(view.clone());
             Root::new(view, window, cx)
         });
         cx.run_until_parked();
         let view = view_slot.expect("menu harness view was constructed");
+        let goto_time_input = goto_time_entity.expect("menu harness goto input was constructed");
         MenuHarnessWindow {
             handle,
             view,
             chrome_bounds,
             commands,
+            goto_time_input,
         }
     }
 
@@ -724,9 +924,18 @@ mod tests {
         if window
             .try_find(id)
             .is_some_and(|snapshot| !snapshot.visible())
-            && window.try_find("player-tracks-panel").is_some()
         {
-            scroll_menu_to(window, cx, id);
+            let panel = [
+                "player-tracks-panel",
+                "player-options-panel",
+                "player-video-panel",
+                "player-audio-effects-panel",
+            ]
+            .into_iter()
+            .find(|panel| window.try_find(*panel).is_some());
+            if let Some(panel) = panel {
+                scroll_panel_to(window, cx, panel, id);
+            }
         }
         window.click(id, cx);
         window.render_frame(cx);
@@ -1506,6 +1715,314 @@ mod tests {
             );
         })
         .expect("render empty options panel test");
+    }
+
+    #[test]
+    fn gpui_options_panel_renders_transport_rows_selected_checks_and_emits_commands() {
+        let mut cx = TestAppContext::single();
+        let mut state = PlayerUiState {
+            speed: 1.25,
+            position_secs: 12.0,
+            chapters: vec![
+                ChapterUi {
+                    start_secs: 0.0,
+                    title: "Opening".to_string(),
+                },
+                ChapterUi {
+                    start_secs: 300.0,
+                    title: "Part Two".to_string(),
+                },
+            ],
+            transport_capabilities: TransportCapabilities::native(),
+            preferences: PlayerPreferences {
+                playback: PlaybackExtras {
+                    repeat: RepeatMode::File,
+                    exact_seek: true,
+                    seek_step_secs: 15,
+                },
+                ..PlayerPreferences::default()
+            },
+            ..PlayerUiState::new("GPUI Transport")
+        };
+        state.toggle_menu(PlayerMenu::Options);
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            for id in [
+                "player-options-panel",
+                "player-loop-set-a",
+                "player-repeat-file",
+                "player-repeat-file-value",
+                "player-frame-back",
+                "player-frame-forward",
+                "player-chapter-prev",
+                "player-chapter-next",
+                "player-open-goto-time",
+            ] {
+                scroll_panel_to(window, cx, "player-options-panel", id);
+                assert_menu_id_visible(window, id);
+            }
+            scroll_panel_to(window, cx, "player-options-panel", "player-repeat-file");
+            assert_menu_label(window, "player-repeat-file", "Repeat file On");
+            assert_eq!(window.find("player-repeat-file").checked(), Some(true));
+            assert_menu_label(window, "player-repeat-file-value", "On");
+            assert_menu_label(window, "player-open-goto-time", "Go to time");
+            assert_menu_label(window, "player-frame-back", "Previous frame");
+            assert_menu_label(window, "player-frame-forward", "Next frame");
+            assert_menu_label(window, "player-chapter-prev", "Previous chapter");
+            assert_menu_label(window, "player-chapter-next", "Next chapter");
+
+            click_menu_item(window, cx, "player-speed-1-25x");
+            assert_eq!(window.find("player-speed-1-25x").checked(), Some(true));
+            assert_menu_label(window, "player-speed-1-25x", "Playback speed 1.25x");
+            click_menu_item(window, cx, "player-speed-0-25x");
+            assert_eq!(window.find("player-speed-0-25x").checked(), Some(false));
+            window.scroll(
+                "player-options-panel",
+                ScrollDelta::Pixels(point(px(0.0), px(-1200.0))),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_menu_id_visible(window, "player-speed-16x");
+            window.click("player-speed-16x", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("player-speed-16x").checked(), Some(false));
+            click_menu_item(window, cx, "player-repeat-file");
+            click_menu_item(window, cx, "player-frame-back");
+            click_menu_item(window, cx, "player-frame-forward");
+            click_menu_item(window, cx, "player-chapter-prev");
+            click_menu_item(window, cx, "player-chapter-next");
+            click_menu_item(window, cx, "player-open-goto-time");
+            click_menu_item(window, cx, "player-options-close");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::SetSpeed(1.25),
+                    PlayerCommand::SetSpeed(0.25),
+                    PlayerCommand::SetSpeed(16.0),
+                    PlayerCommand::ToggleRepeatFile,
+                    PlayerCommand::FrameStep(
+                        crate::state::player_ui_state::FrameStepDirection::Back
+                    ),
+                    PlayerCommand::FrameStep(
+                        crate::state::player_ui_state::FrameStepDirection::Forward
+                    ),
+                    PlayerCommand::PrevChapter,
+                    PlayerCommand::NextChapter,
+                    PlayerCommand::OpenGoToTime,
+                    PlayerCommand::CloseMenu,
+                ]
+            );
+        })
+        .expect("render native transport options test");
+    }
+
+    #[test]
+    fn gpui_options_panel_hides_webview_unsupported_transport_rows_and_fits_narrow() {
+        let mut cx = TestAppContext::single();
+        let mut state = PlayerUiState {
+            speed: 2.0,
+            transport_capabilities: TransportCapabilities::webview(),
+            ..PlayerUiState::new("GPUI WebView Transport")
+        };
+        state.toggle_menu(PlayerMenu::Options);
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-options-panel");
+            assert_menu_id_absent(window, "player-speed-8x");
+            assert_menu_id_absent(window, "player-speed-16x");
+            scroll_panel_to(window, cx, "player-options-panel", "player-speed-4x");
+            assert_menu_id_visible(window, "player-speed-4x");
+            assert_menu_id_absent(window, "player-repeat-file");
+            assert_menu_id_absent(window, "player-frame-back");
+            assert_menu_id_absent(window, "player-frame-forward");
+            assert_menu_id_absent(window, "player-chapter-prev");
+            assert_menu_id_absent(window, "player-chapter-next");
+            scroll_panel_to(window, cx, "player-options-panel", "player-open-goto-time");
+            assert_menu_id_visible(window, "player-open-goto-time");
+            let viewport = window.viewport_size();
+            let panel = window.find("player-options-panel").bounds();
+            assert!(
+                panel.left() >= px(0.0) && panel.right() <= viewport.width - px(8.0),
+                "options panel fits narrow viewport; panel={panel:?} viewport={viewport:?}"
+            );
+            click_menu_item(window, cx, "player-speed-4x");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::SetSpeed(4.0)]
+            );
+        })
+        .expect("render webview transport options test");
+    }
+
+    #[test]
+    fn gpui_goto_time_dialog_renders_input_error_and_emits_dialog_commands() {
+        let mut cx = TestAppContext::single();
+        let mut state = PlayerUiState {
+            goto_time_open: true,
+            goto_time_error: Some("Use mm:ss or hh:mm:ss, like 1:23 or 1:02:03.".to_string()),
+            duration_secs: 300.0,
+            ..PlayerUiState::new("GPUI Goto")
+        };
+        let harness = open_menu_window(
+            &mut cx,
+            state.clone(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            for id in [
+                "player-goto-dialog",
+                "player-goto-input",
+                "player-goto-error",
+                "player-goto-submit",
+                "player-goto-cancel",
+                "player-goto-backdrop",
+            ] {
+                assert_menu_id_visible(window, id);
+            }
+            assert_menu_label(window, "player-goto-dialog", "Go to time");
+            assert_eq!(window.find("player-goto-dialog").role(), Some(Role::Dialog));
+            assert_menu_label(
+                window,
+                "player-goto-error",
+                "Use mm:ss or hh:mm:ss, like 1:23 or 1:02:03.",
+            );
+            assert_eq!(window.find("player-goto-error").role(), Some(Role::Note));
+            let input_handle =
+                gpui_kit::Focusable::focus_handle(harness.goto_time_input.read(cx), cx);
+            input_handle.focus(window, cx);
+            render_menu_frames(window, cx);
+            assert_eq!(
+                window.find("player-goto-input").focused(),
+                Some(true),
+                "go-to-time dialog input accepts focus"
+            );
+            click_menu_item(window, cx, "player-goto-submit");
+            click_menu_item(window, cx, "player-goto-cancel");
+            window.click_at("player-goto-backdrop", point(px(2.0), px(2.0)), cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::SubmitGoToTime,
+                    PlayerCommand::CloseGoToTime,
+                    PlayerCommand::CloseGoToTime,
+                ]
+            );
+        })
+        .expect("render goto dialog error test");
+
+        state.goto_time_error = None;
+        state.goto_time_draft.clear();
+        let empty_harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(empty_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-goto-dialog");
+            assert_menu_id_visible(window, "player-goto-input");
+            assert_menu_id_absent(window, "player-goto-error");
+            let viewport = window.viewport_size();
+            let dialog = window.find("player-goto-dialog").bounds();
+            assert!(
+                dialog.left() >= px(0.0) && dialog.right() <= viewport.width,
+                "narrow goto dialog fits; dialog={dialog:?} viewport={viewport:?}"
+            );
+        })
+        .expect("render goto dialog empty narrow test");
+    }
+
+    #[test]
+    fn gpui_player_status_live_region_renders_and_clears() {
+        let mut cx = TestAppContext::single();
+        let mut state = PlayerUiState::new("GPUI Status");
+        state.set_feedback("Playback speed 2x");
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-status");
+            assert_eq!(window.find("player-status").role(), Some(Role::Status));
+            assert_menu_label(window, "player-status", "Playback speed 2x");
+        })
+        .expect("render player status test");
+
+        let cleared = open_menu_window(
+            &mut cx,
+            PlayerUiState::new("GPUI Status Cleared"),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(cleared.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-status");
+        })
+        .expect("render cleared player status test");
+    }
+
+    #[test]
+    fn gpui_player_scroll_wheel_emits_pixel_deltas() {
+        let mut cx = TestAppContext::single();
+        let state = PlayerUiState {
+            duration_secs: 300.0,
+            position_secs: 60.0,
+            ..PlayerUiState::new("GPUI Wheel")
+        };
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            window.scroll("player-video", ScrollDelta::Lines(point(2.0, -1.0)), cx);
+            window.render_frame(cx);
+            let commands = recorded_menu_commands(&harness);
+            assert_eq!(
+                commands,
+                vec![PlayerCommand::Wheel {
+                    delta_x: 48.0,
+                    delta_y: -24.0,
+                }]
+            );
+            window.scroll(
+                "player-video",
+                ScrollDelta::Pixels(point(px(-10.0), px(12.0))),
+                cx,
+            );
+            window.render_frame(cx);
+            let commands = recorded_menu_commands(&harness);
+            assert_eq!(commands.len(), 2);
+            assert_eq!(
+                commands[1],
+                PlayerCommand::Wheel {
+                    delta_x: -10.0,
+                    delta_y: 12.0,
+                }
+            );
+        })
+        .expect("render player wheel test");
     }
 
     #[test]
@@ -3144,6 +3661,7 @@ mod tests {
                     subtitle_search_inputs: None,
                     video_filter_input: None,
                     audio_effects_inputs: None,
+                    goto_time_input: None,
                 },
                 cx,
             ))

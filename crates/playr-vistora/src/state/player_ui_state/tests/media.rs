@@ -136,3 +136,19 @@ fn play_pause_label_matches_playing_state() {
     assert_eq!(play_pause_label(true), "PAUSE");
     assert_eq!(play_pause_label(false), "PLAY");
 }
+
+#[test]
+fn playback_choice_helpers_cycle_sanitize_and_label() {
+    assert_eq!(next_repeat_mode(RepeatMode::Off), RepeatMode::File);
+    assert_eq!(next_repeat_mode(RepeatMode::File), RepeatMode::Off);
+    assert_eq!(repeat_mode_label(RepeatMode::Off), "Off");
+    assert_eq!(repeat_mode_label(RepeatMode::File), "On");
+    for (current, expected) in [(5, 10), (10, 15), (15, 30), (30, 5)] {
+        assert_eq!(next_seek_step_secs(current), expected);
+        assert_eq!(seek_step_label(current), format!("{current}s"));
+    }
+    assert_eq!(next_seek_step_secs(12), 15);
+    assert_eq!(seek_step_label(12), "10s");
+    assert_eq!(exact_seek_label(true), "Exact");
+    assert_eq!(exact_seek_label(false), "Keyframe");
+}

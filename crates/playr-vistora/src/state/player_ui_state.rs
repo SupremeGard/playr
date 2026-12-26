@@ -2,6 +2,7 @@ pub(crate) mod audio;
 pub(crate) mod audio_effects;
 mod capture;
 mod chapters;
+mod feedback;
 mod info;
 mod media;
 mod menu;
@@ -11,9 +12,12 @@ mod state;
 mod subtitle_search;
 #[cfg(test)]
 mod tests;
+pub(crate) mod transport;
 mod video_adjust;
 
 pub(crate) use crate::services::playback::capture::CaptureCapabilities;
+#[cfg(any(test, feature = "native-player"))]
+pub(crate) use crate::services::playback::player_preferences::PlaybackExtras;
 pub(crate) use crate::services::playback::player_preferences::{
     AssOverride, RgbaColor, SubtitlePosition,
 };
@@ -54,35 +58,39 @@ pub(crate) use capture::{
 };
 #[cfg(test)]
 pub(crate) use chapters::ab_loop_target;
-pub(crate) use chapters::{ab_marker_after_set, current_chapter_index};
-#[cfg(test)]
-pub(crate) use chapters::{next_chapter_target, prev_chapter_target};
+pub(crate) use chapters::{
+    ab_marker_after_set, current_chapter_index, next_chapter_target, prev_chapter_target,
+};
+pub(crate) use feedback::{
+    PlayerFeedback, feedback_animation, feedback_duration, feedback_should_clear,
+};
 pub(crate) use info::{
     INFO_EMPTY_MESSAGE, INFO_PANEL_TITLE, MediaInfo, PlayerMenuInfo, PlayerMenuInfoRow,
     PlayerTrack, TrackId, TrackKind,
 };
-#[cfg(test)]
-pub(crate) use media::format_audio_track_label;
 pub(crate) use media::{
-    BUFFERING_LABEL, OPEN_EXTERNAL_PLAYER_LABEL, SEEK_BACK_LABEL, SEEK_FORWARD_LABEL, SPEED_CYCLE,
-    SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_MAX_SECS,
-    SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SIZE_LABEL, clamp_speed,
-    format_audio_track_label_with_tracks, format_speed_label, format_subtitle_offset,
-    format_subtitle_px, format_subtitle_size_percent, next_audio_track, next_speed,
-    next_subtitle_ass_override, next_subtitle_background_color, next_subtitle_offset,
-    next_subtitle_outline_px, next_subtitle_position, next_subtitle_shadow_px, next_subtitle_size,
-    next_subtitle_text_color, play_pause_label, subtitle_ass_override_label,
+    BUFFERING_LABEL, OPEN_EXTERNAL_PLAYER_LABEL, SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL,
+    SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SIZE_LABEL, clamp_speed,
+    exact_seek_label, format_audio_track_label_with_tracks, format_speed_label,
+    format_subtitle_offset, format_subtitle_px, format_subtitle_size_percent, next_audio_track,
+    next_repeat_mode, next_seek_step_secs, next_subtitle_ass_override,
+    next_subtitle_background_color, next_subtitle_offset, next_subtitle_outline_px,
+    next_subtitle_position, next_subtitle_shadow_px, next_subtitle_size, next_subtitle_text_color,
+    play_pause_label, repeat_mode_label, seek_step_label, subtitle_ass_override_label,
     subtitle_background_color_label, subtitle_position_label, subtitle_text_color_label,
 };
+#[cfg(test)]
+pub(crate) use media::{SEEK_BACK_LABEL, SEEK_FORWARD_LABEL, format_audio_track_label, next_speed};
 #[cfg(test)]
 pub(crate) use menu::AudioDeviceListState;
 #[cfg(test)]
 pub(crate) use menu::format_loop_status;
 pub(crate) use menu::{
     PlayerMenuAudioDevice, PlayerMenuAudioEffects, PlayerMenuAudioTrack, PlayerMenuChapter,
-    PlayerMenuEqualizerPreset, PlayerMenuKind, PlayerMenuModel, PlayerMenuSubtitleSearchResult,
-    PlayerMenuSubtitleTrack, PlayerMenuVideo, SubtitleSearchPhaseKind, parse_menu_action,
-    subtitle_search_result_aria_label, subtitle_search_result_detail,
+    PlayerMenuEqualizerPreset, PlayerMenuKind, PlayerMenuModel, PlayerMenuSpeedPreset,
+    PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack, PlayerMenuVideo,
+    SubtitleSearchPhaseKind, parse_menu_action, subtitle_search_result_aria_label,
+    subtitle_search_result_detail,
 };
 #[cfg(test)]
 pub(crate) use preferences::{
@@ -90,7 +98,7 @@ pub(crate) use preferences::{
 };
 pub(crate) use preferences::{
     AudioEffects, CapturePreferences, Equalizer, PlayerPreferences, PlayerSessionOverrides,
-    ScreenshotFormat, SubtitleStyle, VideoAdjustments,
+    RepeatMode, ScreenshotFormat, SubtitleStyle, VideoAdjustments,
 };
 pub use seek::SeekDragState;
 #[cfg(test)]
@@ -113,6 +121,11 @@ pub(crate) use subtitle_search::{
 #[cfg(test)]
 pub(crate) use subtitle_search::{
     SUBTITLE_SEARCH_EMPTY_MESSAGE, SUBTITLE_SEARCH_KEY_MISSING_MESSAGE,
+};
+pub(crate) use transport::{
+    FrameStepDirection, GoToTimeError, SeekMode, ShuttleAction, SpeedRange, TransportCapabilities,
+    WHEEL_LINE_PX, WHEEL_VOLUME_STEP, WheelAccumulator, next_speed_in_range, parse_go_to_time,
+    shuttle_feedback, shuttle_transition, speed_preset_aria_label, speed_preset_slug,
 };
 pub(crate) use video_adjust::{
     CUSTOM_VIDEO_FILTERS_INVALID_NOTE, VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP,

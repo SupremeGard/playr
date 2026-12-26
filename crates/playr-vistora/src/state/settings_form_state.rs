@@ -4,8 +4,8 @@ use gpui_kit::component::input::InputState;
 use super::super::services::catalog_service::{CatalogFilters, upsert_filter_preset};
 use super::super::services::playback::capture::ScreenshotFormat;
 use super::super::services::playback::player_preferences::{
-    AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection, AudioPassthrough, ReplayGainMode,
-    SubtitleStyle, sanitize_volume_ceiling,
+    AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection, AudioPassthrough, RepeatMode,
+    ReplayGainMode, SubtitleStyle, sanitize_seek_step_secs, sanitize_volume_ceiling,
 };
 use super::super::services::settings_service::{self, UserSettings};
 
@@ -278,6 +278,18 @@ impl SettingsFormState {
 
     pub(crate) const fn apply_capture_show_buttons_pref(&mut self, show: bool) {
         self.settings.player_preferences.capture.show_buttons = show;
+    }
+
+    pub(crate) const fn apply_repeat_default_pref(&mut self, repeat: RepeatMode) {
+        self.settings.player_preferences.playback.repeat = repeat;
+    }
+
+    pub(crate) const fn apply_exact_seek_pref(&mut self, exact: bool) {
+        self.settings.player_preferences.playback.exact_seek = exact;
+    }
+
+    pub(crate) fn apply_seek_step_pref(&mut self, secs: u32) {
+        self.settings.player_preferences.playback.seek_step_secs = sanitize_seek_step_secs(secs);
     }
 
     pub(crate) fn apply_catalog_filters(&mut self, filters: &CatalogFilters) {

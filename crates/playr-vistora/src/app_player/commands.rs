@@ -6,6 +6,7 @@ use gpui_kit::{Context, Window};
 use super::super::app::VistoraView;
 use super::super::app_helpers::{
     apply_seek_drag, external_handoff_should_close_player, resolve_player_return_page,
+    seek_step_feedback,
 };
 use super::super::navigation::Page;
 use super::super::player_backend::{PlayerLoopAction, TrackSelection};
@@ -13,14 +14,17 @@ use super::super::player_shell::{ChromePhase, HoldClick, HoldInput};
 use super::super::services::player_audio;
 use super::super::state::player_ui_state::{
     AUDIO_DEVICE_GONE_MESSAGE, AUDIO_PRESET_DELETED_NOTE, AUDIO_PRESET_MISSING_NOTE, AudioEffects,
-    AudioEffectsCommand, AudioOutputDeviceSelection, PlayerCommand, PlayerMenu, SeekDragEvent,
-    TrackId, VideoAdjustControl, adjust_audio_effect, adjust_video_control,
-    audio_device_selection_available, display_fraction, next_stereo_mode,
+    AudioEffectsCommand, AudioOutputDeviceSelection, FrameStepDirection, PlayerCommand, PlayerMenu,
+    SeekDragEvent, SeekMode, ShuttleAction, TrackId, VideoAdjustControl, WHEEL_VOLUME_STEP,
+    adjust_audio_effect, adjust_video_control, audio_device_selection_available,
+    current_chapter_index, display_fraction, feedback_duration, feedback_should_clear,
+    format_clock, format_speed_label, next_chapter_target, next_stereo_mode,
     next_subtitle_ass_override, next_subtitle_background_color, next_subtitle_outline_px,
     next_subtitle_position, next_subtitle_shadow_px, next_subtitle_text_color, next_video_aspect,
     next_video_crop, next_video_deinterlace, next_video_flip, next_video_rotation, next_video_zoom,
-    sanitize_custom_audio_filters, sanitize_custom_video_filters, validate_audio_filter_chain,
-    validate_filter_chain,
+    prev_chapter_target, sanitize_custom_audio_filters, sanitize_custom_video_filters,
+    seek_controls_enabled, shuttle_feedback, shuttle_transition, validate_audio_filter_chain,
+    validate_filter_chain, volume_after_step,
 };
 use super::capture::CaptureUiCommand;
 
@@ -31,6 +35,20 @@ enum TransportCommand {
     SeekDrag(SeekDragEvent),
     SetVolume(f32),
     ToggleMute,
+    SetSpeed(f32),
+    ToggleRepeatFile,
+    FrameStep(FrameStepDirection),
+    Shuttle(ShuttleAction),
+    PrevChapter,
+    NextChapter,
+    GoToTime(f64),
+    Wheel { delta_x: f32, delta_y: f32 },
+}
+
+enum GoToTimeCommand {
+    Open,
+    Close,
+    Submit,
 }
 
 enum SubtitleTransportCommand {
@@ -110,6 +128,7 @@ enum SubtitleSearchCommand {
 
 enum PlayerCommandGroup {
     Transport(TransportCommand),
+    GoToTime(GoToTimeCommand),
     SubtitleTransport(SubtitleTransportCommand),
     SubtitleStyle(SubtitleStyleCommand),
     SubtitleSearch(SubtitleSearchCommand),
@@ -198,6 +217,21 @@ impl PlayerCommandGroup {
                 Self::SubtitleSearch(SubtitleSearchCommand::OpenSettings)
             }
             PlayerCommand::CycleSpeed => Self::Prefs(PrefsCommand::CycleSpeed),
+            PlayerCommand::SetSpeed(speed) => Self::Transport(TransportCommand::SetSpeed(speed)),
+            PlayerCommand::ToggleRepeatFile => Self::Transport(TransportCommand::ToggleRepeatFile),
+            PlayerCommand::FrameStep(direction) => {
+                Self::Transport(TransportCommand::FrameStep(direction))
+            }
+            PlayerCommand::Shuttle(action) => Self::Transport(TransportCommand::Shuttle(action)),
+            PlayerCommand::PrevChapter => Self::Transport(TransportCommand::PrevChapter),
+            PlayerCommand::NextChapter => Self::Transport(TransportCommand::NextChapter),
+            PlayerCommand::GoToTime(secs) => Self::Transport(TransportCommand::GoToTime(secs)),
+            PlayerCommand::OpenGoToTime => Self::GoToTime(GoToTimeCommand::Open),
+            PlayerCommand::CloseGoToTime => Self::GoToTime(GoToTimeCommand::Close),
+            PlayerCommand::SubmitGoToTime => Self::GoToTime(GoToTimeCommand::Submit),
+            PlayerCommand::Wheel { delta_x, delta_y } => {
+                Self::Transport(TransportCommand::Wheel { delta_x, delta_y })
+            }
             PlayerCommand::CycleAudioTrack => Self::Prefs(PrefsCommand::CycleAudioTrack),
             PlayerCommand::SelectAudioTrack(index) => Self::Audio(AudioCommand::SelectTrack(index)),
             PlayerCommand::AdjustAudioDelay(delta) => Self::Audio(AudioCommand::AdjustDelay(delta)),
@@ -307,6 +341,9 @@ impl VistoraView {
             PlayerCommandGroup::Transport(command) => {
                 self.player_command_transport(command, window, cx);
             }
+            PlayerCommandGroup::GoToTime(command) => {
+                self.player_command_goto_time(command, window, cx);
+            }
             PlayerCommandGroup::SubtitleTransport(command) => {
                 self.player_command_subtitle_transport(command, cx);
             }
@@ -378,6 +415,10 @@ impl VistoraView {
                 }
             }
             PlayerCommandGroup::Escape => {
+                if self.player_ctl.ui.goto_time_open {
+                    self.close_player_goto_time(window, cx);
+                    return;
+                }
                 if self.player_ctl.ui.subtitle_search.open {
                     self.close_player_subtitle_search(window, cx);
                     return;
@@ -485,6 +526,10 @@ impl VistoraView {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "transport dispatch owns seek, wheel, speed, repeat, frame, shuttle, and chapter actions in one place"
+    )]
     fn player_command_transport(
         &mut self,
         command: TransportCommand,
@@ -515,30 +560,24 @@ impl VistoraView {
             }
             TransportCommand::SeekTo(secs) => {
                 self.player_ctl.seek_run.reset();
+                let mode = self.player_ctl.ui.seek_mode();
                 if !self.seek_progressive_stream(secs, cx) {
-                    self.player_ctl.backend.seek(secs, cx);
+                    self.player_ctl.backend.seek(secs, mode, cx);
                     self.player_ctl.ui.seek_to(secs);
                 }
             }
             TransportCommand::SeekBy(delta) => {
-                let now = Instant::now();
-                let position = self.player_ctl.ui.position_secs;
-                let duration = self.player_ctl.ui.duration_secs;
-                let target = self
-                    .player_ctl
-                    .seek_run
-                    .step(position, delta, duration, now);
-                if !self.seek_progressive_stream(target, cx) {
-                    self.player_ctl.backend.seek(target, cx);
-                    self.player_ctl.ui.seek_to(target);
+                if self.seek_player_by(delta, cx).is_some() {
+                    self.show_player_feedback(seek_step_feedback(delta), cx);
                 }
             }
             TransportCommand::SeekDrag(event) => {
                 let was_dragging = self.player_ctl.ui.seek_drag.is_some();
                 if let Some(secs) = apply_seek_drag(&mut self.player_ctl.ui, event) {
                     self.player_ctl.seek_run.reset();
+                    let mode = self.player_ctl.ui.seek_mode();
                     if !self.seek_progressive_stream(secs, cx) {
-                        self.player_ctl.backend.seek(secs, cx);
+                        self.player_ctl.backend.seek(secs, mode, cx);
                     }
                 }
                 if self.player_ctl.ui.seek_drag.is_some() {
@@ -558,7 +597,279 @@ impl VistoraView {
                 self.player_ctl.backend.toggle_mute(cx);
                 self.player_ctl.ui.toggle_mute();
             }
+            TransportCommand::SetSpeed(speed) => {
+                let range = self.player_ctl.backend.capabilities().speed_range();
+                let next = range.clamp(speed);
+                self.player_ctl.speed_hold.forget();
+                self.apply_player_speed(next, cx);
+                self.persist_playback_speed(next, cx);
+                self.show_player_feedback(
+                    format!("Playback speed {}", format_speed_label(next)),
+                    cx,
+                );
+            }
+            TransportCommand::ToggleRepeatFile => {
+                let transport = self.player_ctl.backend.capabilities().transport();
+                if !self.player_ctl.ui.can_embed {
+                    return;
+                }
+                if !transport.repeat_file {
+                    self.show_player_feedback("Repeat file needs the native player.", cx);
+                    return;
+                }
+                let enabled = self.player_ctl.toggle_repeat_file();
+                self.player_ctl.backend.set_repeat_file(enabled, cx);
+                self.show_player_feedback(
+                    if enabled {
+                        "Repeat file on"
+                    } else {
+                        "Repeat file off"
+                    },
+                    cx,
+                );
+            }
+            TransportCommand::FrameStep(direction) => {
+                let transport = self.player_ctl.backend.capabilities().transport();
+                if !self.player_ctl.ui.can_embed {
+                    return;
+                }
+                if !transport.frame_step {
+                    self.show_player_feedback("Frame stepping needs the native player.", cx);
+                    return;
+                }
+                self.player_ctl.backend.frame_step(direction, cx);
+                self.player_ctl.ui.playing = false;
+                self.player_ctl.ui.buffering = false;
+                self.show_player_feedback(
+                    match direction {
+                        FrameStepDirection::Back => "Previous frame",
+                        FrameStepDirection::Forward => "Next frame",
+                    },
+                    cx,
+                );
+            }
+            TransportCommand::Shuttle(action) => {
+                let transport = self.player_ctl.backend.capabilities().transport();
+                if !self.player_ctl.ui.can_embed {
+                    return;
+                }
+                if !transport.shuttle {
+                    self.show_player_feedback("Shuttle needs the native player.", cx);
+                    return;
+                }
+                let transition = shuttle_transition(
+                    action,
+                    self.player_ctl.ui.playing,
+                    self.player_ctl.ui.speed,
+                    transport.speed_range,
+                );
+                if let Some(speed) = transition.speed {
+                    let next = transport.speed_range.clamp(speed);
+                    if (self.player_ctl.ui.speed - next).abs() > 0.001 {
+                        self.player_ctl.speed_hold.forget();
+                        self.apply_player_speed(next, cx);
+                        self.persist_playback_speed(next, cx);
+                    }
+                }
+                if let Some(play) = transition.play {
+                    self.player_ctl.ui.playing = play;
+                    self.player_ctl.ui.buffering = false;
+                    if play {
+                        self.player_ctl.backend.play(cx);
+                    } else {
+                        self.player_ctl.backend.pause(cx);
+                    }
+                }
+                if let Some(delta) = transition.seek_delta_secs {
+                    let _ = self.seek_player_by(delta, cx);
+                }
+                self.show_player_feedback(shuttle_feedback(action, &transition), cx);
+            }
+            command @ (TransportCommand::PrevChapter | TransportCommand::NextChapter) => {
+                if !self.player_ctl.ui.can_embed {
+                    return;
+                }
+                let next = matches!(command, TransportCommand::NextChapter);
+                let position = self.player_ctl.ui.position_secs;
+                let target = if next {
+                    next_chapter_target(&self.player_ctl.ui.chapters, position)
+                } else {
+                    prev_chapter_target(&self.player_ctl.ui.chapters, position)
+                };
+                let Some(secs) = target else {
+                    let message = if self.player_ctl.ui.chapters.is_empty() {
+                        "No chapters available."
+                    } else if next {
+                        "No next chapter."
+                    } else {
+                        "No previous chapter."
+                    };
+                    self.show_player_feedback(message, cx);
+                    return;
+                };
+                let mode = self.player_ctl.ui.seek_mode();
+                if !self.seek_progressive_stream(secs, cx) {
+                    self.player_ctl.backend.seek(secs, mode, cx);
+                }
+                self.player_ctl.ui.seek_to(secs);
+                let feedback = current_chapter_index(&self.player_ctl.ui.chapters, secs)
+                    .map_or_else(
+                        || format!("Seek to {}", format_clock(secs)),
+                        |index| {
+                            let title = self.player_ctl.ui.chapters[index].title.trim();
+                            if title.is_empty() {
+                                format!("Chapter {}", index + 1)
+                            } else {
+                                format!("Chapter {} · {}", index + 1, title)
+                            }
+                        },
+                    );
+                self.show_player_feedback(feedback, cx);
+            }
+            TransportCommand::GoToTime(secs) => {
+                self.player_go_to_time(secs, cx);
+            }
+            TransportCommand::Wheel { delta_x, delta_y } => {
+                if !self.player_ctl.ui.can_embed {
+                    return;
+                }
+                let outcome = self.player_ctl.player_wheel.push(delta_x, delta_y);
+                if outcome.seek_steps != 0 && seek_controls_enabled(&self.player_ctl.ui) {
+                    let step = self.player_ctl.ui.seek_step_secs();
+                    let delta = step * f64::from(outcome.seek_steps);
+                    if self.seek_player_by(delta, cx).is_some() {
+                        self.show_player_feedback(seek_step_feedback(delta), cx);
+                    }
+                }
+                if outcome.volume_steps != 0 {
+                    let steps = f32::from(outcome.volume_steps);
+                    let delta = WHEEL_VOLUME_STEP * steps;
+                    let target = volume_after_step(self.player_ctl.ui.volume, delta);
+                    self.player_ctl.backend.set_volume(target, cx);
+                    self.player_ctl.ui.apply_volume(target);
+                    self.show_player_feedback(format!("Volume {:.0}%", target * 100.0), cx);
+                }
+            }
         }
+    }
+
+    fn seek_player_by(&mut self, delta: f64, cx: &mut Context<Self>) -> Option<f64> {
+        if !delta.is_finite() {
+            return None;
+        }
+        let now = Instant::now();
+        let position = self.player_ctl.ui.position_secs;
+        let duration = self.player_ctl.ui.duration_secs;
+        let target = self
+            .player_ctl
+            .seek_run
+            .step(position, delta, duration, now);
+        let mode = self.player_ctl.ui.seek_mode();
+        if !self.seek_progressive_stream(target, cx) {
+            self.player_ctl.backend.seek(target, mode, cx);
+            self.player_ctl.ui.seek_to(target);
+        }
+        Some(target)
+    }
+
+    fn player_go_to_time(&mut self, secs: f64, cx: &mut Context<Self>) {
+        if !secs.is_finite() {
+            return;
+        }
+        let target = secs.max(0.0);
+        self.player_ctl.seek_run.reset();
+        if !self.seek_progressive_stream(target, cx) {
+            self.player_ctl.backend.seek(target, SeekMode::Exact, cx);
+        }
+        self.player_ctl.ui.seek_to(target);
+        self.show_player_feedback(format!("Seek to {}", format_clock(target)), cx);
+    }
+
+    fn player_command_goto_time(
+        &mut self,
+        command: GoToTimeCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            GoToTimeCommand::Open => {
+                if !self.player_ctl.ui.can_embed || self.player_ctl.ui.goto_time_open {
+                    return;
+                }
+                self.reset_player_subtitle_search();
+                self.player_ctl.ui.close_menus();
+                self.player_ctl.ui.open_goto_time();
+                if let Some(input) = self.player_ctl.goto_time_input.clone() {
+                    input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+                }
+                self.focus_player_goto_input(window, cx);
+                self.sync_player_menu(cx);
+                cx.notify();
+            }
+            GoToTimeCommand::Close => self.close_player_goto_time(window, cx),
+            GoToTimeCommand::Submit => {
+                if !self.player_ctl.ui.goto_time_open {
+                    return;
+                }
+                let value = self.player_ctl.goto_time_input.as_ref().map_or_else(
+                    || self.player_ctl.ui.goto_time_draft.clone(),
+                    |input| input.read(cx).value().to_string(),
+                );
+                self.player_ctl.ui.goto_time_draft = value;
+                match self.player_ctl.ui.submit_goto_time() {
+                    Ok(target) => {
+                        if let Some(input) = self.player_ctl.goto_time_input.clone() {
+                            input
+                                .update(cx, |state, cx| state.set_value(String::new(), window, cx));
+                        }
+                        self.focus.focus(window, cx);
+                        self.handle_player_command(PlayerCommand::GoToTime(target), window, cx);
+                        return;
+                    }
+                    Err(_) => {
+                        self.focus_player_goto_input(window, cx);
+                    }
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn close_player_goto_time(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.player_ctl.ui.close_goto_time();
+        if let Some(input) = self.player_ctl.goto_time_input.clone() {
+            input.update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        }
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn focus_player_goto_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.player_ctl.goto_time_input.as_ref() {
+            let handle = gpui_kit::Focusable::focus_handle(input.read(cx), cx);
+            handle.focus(window, cx);
+            return;
+        }
+        self.focus.focus(window, cx);
+    }
+
+    pub(crate) fn show_player_feedback(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.player_ctl.ui.set_feedback(text);
+        self.player_ctl.player_feedback_generation =
+            self.player_ctl.player_feedback_generation.wrapping_add(1);
+        let generation = self.player_ctl.player_feedback_generation;
+        self.player_ctl.player_feedback_task.take();
+        let duration = feedback_duration();
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(duration).await;
+            let _ = this.update(cx, |view, cx| {
+                if feedback_should_clear(generation, view.player_ctl.player_feedback_generation) {
+                    view.player_ctl.ui.clear_feedback();
+                    cx.notify();
+                }
+            });
+        });
+        self.player_ctl.player_feedback_task = Some(task);
     }
 
     fn player_command_subtitle_transport(
@@ -643,6 +954,10 @@ impl VistoraView {
                 self.player_ctl.speed_hold.forget();
                 self.apply_player_speed(next, cx);
                 self.persist_playback_speed(next, cx);
+                self.show_player_feedback(
+                    format!("Playback speed {}", format_speed_label(next)),
+                    cx,
+                );
             }
             PrefsCommand::CycleAudioTrack => {
                 if let Some(index) = self.player_ctl.cycle_audio_track() {

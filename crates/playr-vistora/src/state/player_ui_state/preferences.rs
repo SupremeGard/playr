@@ -5,7 +5,7 @@ use crate::services::settings_service::sanitize_subtitle_delay_secs;
 pub(crate) use crate::services::playback::capture::{CapturePreferences, ScreenshotFormat};
 pub(crate) use crate::services::playback::player_preferences::{
     AspectRatio, AudioEffects, CropPreset, DeinterlaceMode, Equalizer, FlipMode, PlaybackExtras,
-    PlayerPreferences, Rotation, SubtitleStyle, VideoAdjustments, ZoomMode,
+    PlayerPreferences, RepeatMode, Rotation, SubtitleStyle, VideoAdjustments, ZoomMode,
 };
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -113,6 +113,68 @@ impl PlayerUiState {
         neutral.reset();
         self.session_overrides.audio_effects = Some(neutral.clone());
         neutral
+    }
+
+    pub(crate) fn effective_playback_extras(&self) -> PlaybackExtras {
+        self.effective_preferences().playback
+    }
+
+    pub(crate) fn seek_mode(&self) -> super::SeekMode {
+        if self.effective_playback_extras().exact_seek {
+            super::SeekMode::Exact
+        } else {
+            super::SeekMode::Keyframe
+        }
+    }
+
+    pub(crate) fn seek_step_secs(&self) -> f64 {
+        f64::from(self.effective_playback_extras().seek_step_secs)
+    }
+
+    pub(crate) fn repeat_file_enabled(&self) -> bool {
+        self.effective_playback_extras().repeat == RepeatMode::File
+    }
+
+    pub(crate) fn set_session_repeat_file(&mut self, enabled: bool) -> bool {
+        let mut extras = self.effective_playback_extras();
+        extras.repeat = if enabled {
+            RepeatMode::File
+        } else {
+            RepeatMode::Off
+        };
+        let extras = extras.sanitized();
+        self.session_overrides.playback = Some(extras);
+        enabled
+    }
+
+    pub(crate) fn toggle_session_repeat_file(&mut self) -> bool {
+        let next = !self.repeat_file_enabled();
+        self.set_session_repeat_file(next)
+    }
+
+    pub(crate) fn open_goto_time(&mut self) {
+        self.goto_time_open = true;
+        self.goto_time_draft.clear();
+        self.goto_time_error = None;
+    }
+
+    pub(crate) fn close_goto_time(&mut self) {
+        self.goto_time_open = false;
+        self.goto_time_draft.clear();
+        self.goto_time_error = None;
+    }
+
+    pub(crate) fn submit_goto_time(&mut self) -> Result<f64, super::GoToTimeError> {
+        match super::parse_go_to_time(&self.goto_time_draft, self.duration_secs) {
+            Ok(target) => {
+                self.close_goto_time();
+                Ok(target)
+            }
+            Err(error) => {
+                self.goto_time_error = Some(error.message().to_string());
+                Err(error)
+            }
+        }
     }
 }
 

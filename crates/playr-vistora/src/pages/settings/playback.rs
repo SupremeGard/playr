@@ -13,15 +13,16 @@ use crate::state::player_ui_state::{
     AudioChannelLayout, AudioPassthrough, ReplayGainMode, SUBTITLE_EARLIER_LABEL,
     SUBTITLE_LATER_LABEL, SUBTITLE_SIZE_LABEL, ScreenshotFormat, SubtitleStyle,
     audio_channel_layout_label, audio_output_device_label_for, audio_passthrough_label,
-    format_subtitle_offset, format_subtitle_px, format_subtitle_size_percent,
-    format_volume_ceiling, replay_gain_label, subtitle_ass_override_label,
-    subtitle_background_color_label, subtitle_position_label, subtitle_text_color_label,
+    exact_seek_label, format_subtitle_offset, format_subtitle_px, format_subtitle_size_percent,
+    format_volume_ceiling, repeat_mode_label, replay_gain_label, seek_step_label,
+    subtitle_ass_override_label, subtitle_background_color_label, subtitle_position_label,
+    subtitle_text_color_label,
 };
 
 use super::SettingsHandler;
 use super::section;
 
-pub(super) const PLAYBACK_HELP: &str = "Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Quality cycles Auto → 720p → 1080p → 2160p. Playback cycles Integrated only → Integrated + VLC fallback → Always external: the integrated player plays first, VLC is only offered when the integrated player can’t play the stream, and Always external is the compatibility mode that always launches the external player. Autoplay next episode applies to integrated playback only and plays the verified next episode when playback ends. On Linux, the WebView needs an X11 window; PLAYR_VISTORA_WAYLAND=1 opts into native Wayland (the WebView integrated player falls back to the external offer), and a Linux build with the native-player feature uses the platform default (Wayland when available) when PLAYR_VISTORA_NATIVE_PLAYER selects the native player.";
+pub(super) const PLAYBACK_HELP: &str = "Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Quality cycles Auto → 720p → 1080p → 2160p. Playback cycles Integrated only → Integrated + VLC fallback → Always external: the integrated player plays first, VLC is only offered when the integrated player can’t play the stream, and Always external is the compatibility mode that always launches the external player. Autoplay next episode applies to integrated playback only and plays the verified next episode when playback ends. Repeat file, seek step (5/10/15/30 s), and exact vs keyframe seeking are saved defaults applied at native playback start; native playback supports 0.25×–16× speed, repeat file, frame stepping, J/K/L shuttle, go-to-time, and chapter keys, while the WebView fallback clamps speed to 0.25×–4× and hides unsupported transport controls. On Linux, the WebView needs an X11 window; PLAYR_VISTORA_WAYLAND=1 opts into native Wayland (the WebView integrated player falls back to the external offer), and a Linux build with the native-player feature uses the platform default (Wayland when available) when PLAYR_VISTORA_NATIVE_PLAYER selects the native player.";
 pub(super) const SUBTITLES_HELP: &str = "Subtitle language applies to torrent plays and same-stem sidecar subtitles for local videos, including direct and remuxed playback: a matching language sidecar is used when present, otherwise an untagged sidecar, and no subtitles are attached when neither exists. When set, it overrides any per-title remembered choice. Subtitle size cycles 100% → 125% → 150% and subtitle delay steps within ±10s in 0.1s steps; both are starting defaults for each player session. Style, delay, and secondary-track changes made during playback stay with that video. Subtitle color, background, position, outline, shadow, and ASS override defaults apply to native playback; the WebView fallback keeps the size and delay subset. The OpenSubtitles API key enables “Find subtitles online…” in the native player panel; it is stored in plaintext in vistora-settings.json, the PLAYR_VISTORA_OPENSUBTITLES_KEY environment variable works too without being saved, and backups strip the key.";
 pub(super) const AUDIO_HELP: &str = "Output device, volume ceiling (100% → 150% → 200%), ReplayGain, channel layout, and passthrough are saved defaults applied at native playback start; choose the output device in the player audio menu. Audio delay (±10s in 50ms steps) is per-video and resets on each new load. Equalizer presets, effects, stereo mode, pitch, and custom audio filters are saved defaults changed live from the player Audio effects panel. The WebView fallback keeps the volume, mute, and basic audio-track subset and hides these native-only controls.";
 pub(super) const CAPTURE_HELP: &str = "Screenshots save at the video source resolution and recordings capture the current stream to Matroska (MKV). Leave a folder blank to use Pictures/Vistora and Videos/Vistora (honouring XDG user folders). Include subtitles applies to saved screenshots and copied frames. Show capture buttons controls screenshot, clipboard, and idle recording controls in the player transport and Capture menu; an active or stopping recording keeps its stop control visible so it can always be ended. Capture is native-player only and stays hidden in the WebView fallback.";
@@ -31,6 +32,13 @@ pub(crate) struct CaptureSettingsHandlers {
     pub(crate) format: SettingsHandler,
     pub(crate) include_subtitles: SettingsHandler,
     pub(crate) show_buttons: SettingsHandler,
+}
+
+#[derive(Clone)]
+pub(crate) struct PlaybackSettingsHandlers {
+    pub(crate) repeat_file: SettingsHandler,
+    pub(crate) exact_seek: SettingsHandler,
+    pub(crate) seek_step: SettingsHandler,
 }
 
 #[derive(Clone)]
@@ -137,6 +145,7 @@ pub(super) struct RetainedPlaybackInputs<'a> {
     pub(super) on_cycle_playback: SettingsHandler,
     pub(super) on_toggle_autoplay: SettingsHandler,
     pub(super) on_cycle_autoplay_countdown: SettingsHandler,
+    pub(super) on_playback_settings: PlaybackSettingsHandlers,
     pub(super) on_cycle_subtitle_size: SettingsHandler,
     pub(super) on_subtitle_delay_down: SettingsHandler,
     pub(super) on_subtitle_delay_up: SettingsHandler,
@@ -164,6 +173,7 @@ pub(super) fn retained_playback_panel(
         on_cycle_playback,
         on_toggle_autoplay,
         on_cycle_autoplay_countdown,
+        on_playback_settings,
         on_cycle_subtitle_size,
         on_subtitle_delay_down,
         on_subtitle_delay_up,
@@ -174,6 +184,7 @@ pub(super) fn retained_playback_panel(
     let subtitle_style = settings.player_preferences.subtitle_style.sanitized();
     let audio_prefs = settings.player_preferences.audio.sanitized();
     let capture_prefs = settings.player_preferences.capture.sanitized();
+    let playback_prefs = settings.player_preferences.playback.sanitized();
     let mut panel = section::retained_panel(cx)
         .child(section::section_header(
             section::SECTION_TITLES[1],
@@ -200,6 +211,27 @@ pub(super) fn retained_playback_panel(
             "Autoplay countdown",
             autoplay_countdown_label(settings.autoplay_countdown_secs),
             on_cycle_autoplay_countdown,
+            cx,
+        ))
+        .child(section::cycle_row(
+            "settings-repeat-file",
+            "Repeat file",
+            repeat_mode_label(playback_prefs.repeat).to_string(),
+            on_playback_settings.repeat_file.clone(),
+            cx,
+        ))
+        .child(section::cycle_row(
+            "settings-exact-seek",
+            "Seeking",
+            exact_seek_label(playback_prefs.exact_seek).to_string(),
+            on_playback_settings.exact_seek.clone(),
+            cx,
+        ))
+        .child(section::cycle_row(
+            "settings-seek-step",
+            "Seek step",
+            seek_step_label(playback_prefs.seek_step_secs),
+            on_playback_settings.seek_step.clone(),
             cx,
         ))
         .child(section::section_header(
@@ -471,5 +503,24 @@ mod tests {
             "Auto",
             "automatic output device renders as Auto"
         );
+    }
+
+    #[test]
+    fn transport_default_labels_are_surfaced() {
+        assert_eq!(
+            repeat_mode_label(crate::state::player_ui_state::RepeatMode::Off),
+            "Off"
+        );
+        assert_eq!(
+            repeat_mode_label(crate::state::player_ui_state::RepeatMode::File),
+            "On"
+        );
+        assert_eq!(exact_seek_label(true), "Exact");
+        assert_eq!(exact_seek_label(false), "Keyframe");
+        assert_eq!(seek_step_label(5), "5s");
+        assert_eq!(seek_step_label(10), "10s");
+        assert_eq!(seek_step_label(15), "15s");
+        assert_eq!(seek_step_label(30), "30s");
+        assert_eq!(seek_step_label(99), "10s");
     }
 }

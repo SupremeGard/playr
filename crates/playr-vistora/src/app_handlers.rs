@@ -66,6 +66,7 @@ impl VistoraView {
             on_subtitle_style,
             on_audio_settings,
             on_capture_settings,
+            on_playback_settings,
         ) = Self::build_settings_playback_handlers(entity);
         let (
             on_profile_action,
@@ -101,6 +102,7 @@ impl VistoraView {
             cycle_playback: on_cycle_playback,
             toggle_autoplay: on_toggle_autoplay,
             cycle_autoplay_countdown: on_cycle_autoplay_countdown,
+            playback_settings: on_playback_settings,
             cycle_subtitle_size: on_cycle_subtitle_size,
             subtitle_delay_down: on_subtitle_delay_down,
             subtitle_delay_up: on_subtitle_delay_up,

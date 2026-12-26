@@ -208,6 +208,10 @@ impl VistoraView {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "boot wiring passes each retained player input entity once"
+    )]
     pub(super) fn new_player_ctl(
         native_player_requested: bool,
         presentation: PresentationMode,
@@ -216,6 +220,7 @@ impl VistoraView {
         video_filter_input: Entity<InputState>,
         audio_filter_input: Entity<InputState>,
         audio_preset_name_input: Entity<InputState>,
+        goto_time_input: Entity<InputState>,
     ) -> PlayerShellState {
         PlayerShellState {
             ui: PlayerUiState::default(),
@@ -263,6 +268,9 @@ impl VistoraView {
             #[cfg(feature = "native-player")]
             preview_worker: None,
             speed_hold: SpeedHold::default(),
+            player_wheel: crate::state::player_ui_state::WheelAccumulator::default(),
+            player_feedback_generation: 0,
+            player_feedback_task: None,
             last_pointer_activity: Instant::now(),
             last_page_key: String::new(),
             last_mouse_pos: None,
@@ -284,6 +292,7 @@ impl VistoraView {
             video_filter_input: Some(video_filter_input),
             audio_filter_input: Some(audio_filter_input),
             audio_preset_name_input: Some(audio_preset_name_input),
+            goto_time_input: Some(goto_time_input),
             subtitle_search_cancel: None,
             subtitle_search_task: None,
             subtitle_search_generation: 0,

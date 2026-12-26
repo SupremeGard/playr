@@ -7,7 +7,7 @@ use super::super::navigation::Page;
 use super::super::player_shell::{
     HOLD_DELAY, HOLD_SPEED, HoldInput, HoldRelease, SPEED_HOLD_EPSILON,
 };
-use super::super::state::player_ui_state::{PlayerCommand, clamp_speed};
+use super::super::state::player_ui_state::PlayerCommand;
 
 impl VistoraView {
     pub(crate) fn speed_hold_allowed(&self) -> bool {
@@ -18,7 +18,8 @@ impl VistoraView {
     }
 
     pub(crate) fn apply_player_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
-        let clamped = clamp_speed(speed);
+        let range = self.player_ctl.backend.capabilities().speed_range();
+        let clamped = range.clamp(speed);
         self.player_ctl.ui.speed = clamped;
         self.player_ctl.player_rate = clamped;
         self.player_ctl.backend.set_speed(clamped, cx);

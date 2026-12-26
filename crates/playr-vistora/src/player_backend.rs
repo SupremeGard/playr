@@ -18,9 +18,9 @@ use super::services::remux_service::progressive::{
 use super::services::stream_format_service;
 use super::state::player_ui_state::{
     AudioCapabilities, AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection,
-    AudioPassthrough, BackendRecordingOutcome, PlayerCommand, PlayerPreferences,
-    PlayerSessionOverrides, PlayerUiState, ReplayGainMode, SubtitleStyle, TrackId,
-    VideoAdjustments, sanitize_audio_delay,
+    AudioPassthrough, BackendRecordingOutcome, FrameStepDirection, PlayerCommand,
+    PlayerPreferences, PlayerSessionOverrides, PlayerUiState, ReplayGainMode, SeekMode, SpeedRange,
+    SubtitleStyle, TrackId, TransportCapabilities, VideoAdjustments, sanitize_audio_delay,
 };
 #[cfg(feature = "native-player")]
 pub(crate) use native::{NativeBackend, PreviewDecodeRequest, PreviewWorker, PreviewWorkerOutput};
@@ -77,6 +77,11 @@ pub(crate) enum PlayerCapability {
     Screenshots,
     ScreenshotClipboard,
     StreamRecording,
+    RepeatFile,
+    FrameStep,
+    Shuttle,
+    ExactSeek,
+    FullSpeedRange,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,7 +120,12 @@ impl CapabilitySet {
                 | PlayerCapability::TimelinePreview.bit()
                 | PlayerCapability::Screenshots.bit()
                 | PlayerCapability::ScreenshotClipboard.bit()
-                | PlayerCapability::StreamRecording.bit(),
+                | PlayerCapability::StreamRecording.bit()
+                | PlayerCapability::RepeatFile.bit()
+                | PlayerCapability::FrameStep.bit()
+                | PlayerCapability::Shuttle.bit()
+                | PlayerCapability::ExactSeek.bit()
+                | PlayerCapability::FullSpeedRange.bit(),
         )
     }
 
@@ -195,6 +205,26 @@ impl BackendCapabilities {
             screenshots: self.supports(PlayerCapability::Screenshots),
             clipboard: self.supports(PlayerCapability::ScreenshotClipboard),
             recording: self.supports(PlayerCapability::StreamRecording),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn speed_range(self) -> SpeedRange {
+        if self.supports(PlayerCapability::FullSpeedRange) {
+            SpeedRange::NATIVE
+        } else {
+            SpeedRange::WEBVIEW
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn transport(self) -> TransportCapabilities {
+        TransportCapabilities {
+            speed_range: self.speed_range(),
+            repeat_file: self.supports(PlayerCapability::RepeatFile),
+            frame_step: self.supports(PlayerCapability::FrameStep),
+            shuttle: self.supports(PlayerCapability::Shuttle),
+            exact_seek: self.supports(PlayerCapability::ExactSeek),
         }
     }
 }
@@ -675,7 +705,9 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn play(&mut self, cx: &mut App);
     fn pause(&mut self, cx: &mut App);
     fn retry(&mut self, cx: &mut App);
-    fn seek(&mut self, secs: f64, cx: &mut App);
+    fn seek(&mut self, secs: f64, mode: SeekMode, cx: &mut App);
+    fn set_repeat_file(&mut self, _enabled: bool, _cx: &mut App) {}
+    fn frame_step(&mut self, _direction: FrameStepDirection, _cx: &mut App) {}
     fn set_volume(&mut self, volume: f32, cx: &mut App);
     fn toggle_mute(&mut self, cx: &mut App);
     fn set_audio_device(&mut self, _selection: &AudioOutputDeviceSelection, _cx: &mut App) {}

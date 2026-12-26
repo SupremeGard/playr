@@ -144,6 +144,7 @@ impl VistoraView {
             .on_key_down(cx.listener(Self::on_player_digit_key_down))
             .on_key_down(cx.listener(Self::on_player_speed_hold_key_down))
             .on_key_up(cx.listener(Self::on_player_speed_hold_key_up))
+            .on_key_down(cx.listener(Self::on_player_transport_key_down))
             .on_mouse_move(cx.listener(Self::on_pointer_move))
             .on_mouse_down(
                 gpui_kit::MouseButton::Left,
@@ -211,6 +212,7 @@ pub(crate) struct PageHandlers {
     pub(crate) cycle_playback: pages::settings::SettingsHandler,
     pub(crate) toggle_autoplay: pages::settings::SettingsHandler,
     pub(crate) cycle_autoplay_countdown: pages::settings::SettingsHandler,
+    pub(crate) playback_settings: pages::settings::PlaybackSettingsHandlers,
     pub(crate) cycle_subtitle_size: pages::settings::SettingsHandler,
     pub(crate) subtitle_delay_down: pages::settings::SettingsHandler,
     pub(crate) subtitle_delay_up: pages::settings::SettingsHandler,

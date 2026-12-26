@@ -425,38 +425,33 @@ impl VistoraView {
         self.player_ctl.speed_hold.clear();
         self.player_ctl.player_media = Some(media.clone());
         let subtitle_available = subtitle_track.is_some();
+        let capabilities = self.player_ctl.backend.capabilities();
         let seeded = seeded_player_ui(
             media,
             &self.settings_ctl.settings,
             self.episode_nav_flags_for(media),
         );
+        let seeded_speed = capabilities.speed_range().clamp(seeded.speed);
         self.player_ctl.ui = PlayerUiState {
             can_embed: true,
             external_allowed: self.settings_ctl.settings.playback_mode
                 != PlaybackMode::IntegratedOnly,
             buffering: true,
+            speed: seeded_speed,
             subtitle_available,
             subtitle_note: subtitle_error.cloned(),
-            subtitle_search_available: self
-                .player_ctl
-                .backend
-                .capabilities()
+            subtitle_search_available: capabilities
                 .supports(super::super::player_backend::PlayerCapability::SubtitleSearch),
-            media_info_available: self
-                .player_ctl
-                .backend
-                .capabilities()
+            media_info_available: capabilities
                 .supports(super::super::player_backend::PlayerCapability::MediaInfo),
-            video_adjust_available: self
-                .player_ctl
-                .backend
-                .capabilities()
+            video_adjust_available: capabilities
                 .supports(super::super::player_backend::PlayerCapability::VideoAdjustments),
-            audio_capabilities: self.player_ctl.backend.capabilities().audio(),
-            capture_capabilities: self.player_ctl.backend.capabilities().capture(),
+            transport_capabilities: capabilities.transport(),
+            audio_capabilities: capabilities.audio(),
+            capture_capabilities: capabilities.capture(),
             ..seeded.ui
         };
-        (seeded.audio_track.is_some(), seeded.speed)
+        (seeded.audio_track.is_some(), seeded_speed)
     }
 
     fn dispose_superseded_served_session(&mut self, media: &MediaRef) {

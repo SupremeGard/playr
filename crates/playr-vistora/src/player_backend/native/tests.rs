@@ -31,12 +31,13 @@ use super::session::{
     FatalSlot, NativeCommand, NativeFailure, NativeObservations, NativeSource, SessionConfig,
     SessionHandle, TrackPropertyChange, ass_override_value, buffered_value, capture_frame_command,
     create_mpv, error_code_for_mpv, external_audio_add_args, failure_payload_json,
-    finalize_screenshot_file, loop_properties, mpv_log_level_is_warn, mpv_volume_to_fraction,
-    mpv_volume_to_fraction_with_ceiling, recording_failure_log, rgba_to_mpv_color,
-    seek_target_secs, speed_to_mpv, start_stream_recording, stop_stream_recording,
-    subtitle_add_args, subtitle_delay_value, subtitle_margin_for_inset, subtitle_position_value,
-    subtitle_scale_for_percent, subtitle_source_path, subtitle_style_properties,
-    summarize_track_list, track_selection_change, volume_to_mpv, volume_to_mpv_with_ceiling,
+    finalize_screenshot_file, frame_step_command, loop_file_value, loop_properties,
+    mpv_log_level_is_warn, mpv_volume_to_fraction, mpv_volume_to_fraction_with_ceiling,
+    recording_failure_log, rgba_to_mpv_color, seek_command_args, seek_target_secs, speed_to_mpv,
+    start_stream_recording, stop_stream_recording, subtitle_add_args, subtitle_delay_value,
+    subtitle_margin_for_inset, subtitle_position_value, subtitle_scale_for_percent,
+    subtitle_source_path, subtitle_style_properties, summarize_track_list, track_selection_change,
+    volume_to_mpv, volume_to_mpv_with_ceiling,
 };
 use super::sizing::{FrameLayout, RenderTargetSize, TargetSizeError};
 use super::video_adjust::{
@@ -56,8 +57,8 @@ use crate::services::remux_service::progressive::{
 };
 use crate::state::player_ui_state::{
     AspectRatio, AudioEffects, BackendRecordingOutcomeStatus, BackendRecordingState, ChapterUi,
-    CropPreset, DeinterlaceMode, FlipMode, MediaInfo, PlayerTrack, Rotation as VideoRotation,
-    TrackId, TrackKind, VideoAdjustments, ZoomMode,
+    CropPreset, DeinterlaceMode, FlipMode, FrameStepDirection, MediaInfo, PlayerTrack, RepeatMode,
+    Rotation as VideoRotation, SeekMode, TrackId, TrackKind, VideoAdjustments, ZoomMode,
 };
 
 fn decoded_snapshot(decode: PlayerStateDecode) -> PlayerSnapshot {
@@ -594,9 +595,42 @@ fn native_conversion_helpers_clamp_and_map() {
     assert_eq!(mpv_volume_to_fraction(f64::INFINITY), 0.0);
 
     assert_eq!(speed_to_mpv(1.5), 1.5);
-    assert_eq!(speed_to_mpv(10.0), 4.0);
+    assert_eq!(speed_to_mpv(10.0), 10.0);
+    assert_eq!(speed_to_mpv(16.0), 16.0);
+    assert_eq!(speed_to_mpv(20.0), 16.0);
     assert_eq!(speed_to_mpv(0.1), 0.25);
     assert_eq!(speed_to_mpv(f32::NAN), 1.0);
+    assert_eq!(loop_file_value(RepeatMode::Off), "no");
+    assert_eq!(loop_file_value(RepeatMode::File), "inf");
+    assert_eq!(
+        frame_step_command(FrameStepDirection::Back),
+        "frame-back-step"
+    );
+    assert_eq!(
+        frame_step_command(FrameStepDirection::Forward),
+        "frame-step"
+    );
+    assert_eq!(
+        seek_command_args(12.5, SeekMode::Keyframe),
+        Some([
+            "seek".to_string(),
+            "12.5".to_string(),
+            "absolute".to_string(),
+        ])
+    );
+    assert_eq!(
+        seek_command_args(12.5, SeekMode::Exact),
+        Some([
+            "seek".to_string(),
+            "12.5".to_string(),
+            "absolute+exact".to_string(),
+        ])
+    );
+    assert_eq!(
+        seek_command_args(-3.0, SeekMode::Exact).map(|args| args[1].clone()),
+        Some("0".to_string())
+    );
+    assert_eq!(seek_command_args(f64::INFINITY, SeekMode::Exact), None);
 
     assert_eq!(subtitle_scale_for_percent(125), 1.25);
     assert_eq!(subtitle_scale_for_percent(10), 0.5);
@@ -3258,6 +3292,73 @@ fn native_mpv_accepts_audio_effect_filters_and_preserves_other_audio_video_prope
             .as_deref(),
         Some("yes")
     );
+}
+
+#[test]
+fn native_mpv_accepts_repeat_speed_frame_step_and_exact_seek_commands() {
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
+    let mpv = create_mpv(DecodeMode::Software)
+        .expect("native mpv initializes without devices or display");
+    for speed in [0.25, 0.5, 1.0, 8.0, 16.0] {
+        mpv.set_property_f64("speed", speed)
+            .unwrap_or_else(|error| panic!("speed {speed} rejected: {error}"));
+        let observed = mpv
+            .get_property_node("speed")
+            .and_then(|node| numeric_value(&node));
+        assert!(
+            observed.is_some_and(|value| (value - speed).abs() < 1e-6),
+            "observed speed {observed:?} matches {speed}"
+        );
+    }
+    mpv.set_property_string("loop-file", loop_file_value(RepeatMode::File))
+        .expect("loop-file inf accepts");
+    assert_eq!(mpv.get_property_string("loop-file").as_deref(), Some("inf"));
+    mpv.set_property_string("loop-file", loop_file_value(RepeatMode::Off))
+        .expect("loop-file no accepts");
+    assert_eq!(mpv.get_property_string("loop-file").as_deref(), Some("no"));
+
+    mpv.set_property_string(AF_PROPERTY, "rubberband=pitch-scale=1.0")
+        .expect("pitch correction filter accepts");
+    mpv.set_property_f64("speed", speed_to_mpv(16.0))
+        .expect("16x speed stays accepted with pitch correction");
+    let observed = mpv
+        .get_property_node("speed")
+        .and_then(|node| numeric_value(&node));
+    assert!(
+        observed.is_some_and(|speed| (speed - 16.0).abs() < 1e-6),
+        "pitch filter keeps independent 16x speed: {observed:?}"
+    );
+    mpv.set_property_string(AF_PROPERTY, "")
+        .expect("clears pitch filter");
+
+    let dir = tempfile::tempdir().expect("transport fixture tempdir");
+    let Some(fixture) = make_capture_fixture(dir.path()) else {
+        return;
+    };
+    let fixture_path = fixture.to_str().expect("fixture path utf-8");
+    mpv.command(&["loadfile", fixture_path, "replace"])
+        .expect("load transport fixture");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while playback_time_secs(&mpv).is_none() && Instant::now() < deadline {
+        while mpv.next_event(0.0).is_some() {}
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    mpv.set_property_flag("pause", true)
+        .expect("pause fixture for frame stepping");
+    let exact = seek_command_args(0.2, SeekMode::Exact).expect("exact seek args");
+    let exact_refs: Vec<&str> = exact.iter().map(String::as_str).collect();
+    mpv.command(&exact_refs)
+        .expect("mpv accepts exact absolute seek");
+    let keyframe = seek_command_args(0.0, SeekMode::Keyframe).expect("keyframe seek args");
+    let keyframe_refs: Vec<&str> = keyframe.iter().map(String::as_str).collect();
+    mpv.command(&keyframe_refs)
+        .expect("mpv accepts keyframe absolute seek");
+    mpv.command(&[frame_step_command(FrameStepDirection::Forward)])
+        .expect("mpv accepts frame-step");
+    mpv.command(&[frame_step_command(FrameStepDirection::Back)])
+        .expect("mpv accepts frame-back-step");
 }
 
 #[test]

@@ -1011,11 +1011,7 @@ impl PlaybackExtras {
         Self {
             repeat: self.repeat,
             exact_seek: self.exact_seek,
-            seek_step_secs: if SEEK_STEP_CHOICES.contains(&self.seek_step_secs) {
-                self.seek_step_secs
-            } else {
-                DEFAULT_SEEK_STEP_SECS
-            },
+            seek_step_secs: sanitize_seek_step_secs(self.seek_step_secs),
         }
     }
 }
@@ -1026,6 +1022,15 @@ pub(crate) enum RepeatMode {
     #[default]
     Off,
     File,
+}
+
+#[must_use]
+pub(crate) fn sanitize_seek_step_secs(secs: u32) -> u32 {
+    if SEEK_STEP_CHOICES.contains(&secs) {
+        secs
+    } else {
+        DEFAULT_SEEK_STEP_SECS
+    }
 }
 
 const fn clamp_finite(value: f32, default: f32, min: f32, max: f32) -> f32 {
@@ -1689,5 +1694,25 @@ mod tests {
                 "invalid audio filters {invalid:?} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn playback_extras_sanitize_and_round_trip() {
+        assert_eq!(sanitize_seek_step_secs(12), 10);
+
+        let extras = PlaybackExtras {
+            repeat: RepeatMode::File,
+            exact_seek: true,
+            seek_step_secs: 30,
+        };
+        assert_eq!(extras.sanitized(), extras);
+        let json = serde_json::to_value(&extras).expect("serialize playback extras");
+        assert_eq!(json["repeat"], "file");
+        assert_eq!(json["exact_seek"], true);
+        assert_eq!(json["seek_step_secs"], 30);
+        assert_eq!(
+            serde_json::from_value::<PlaybackExtras>(json).expect("deserialize"),
+            extras
+        );
     }
 }

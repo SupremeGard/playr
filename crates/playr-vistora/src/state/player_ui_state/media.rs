@@ -1,11 +1,14 @@
-use super::{AssOverride, PlayerTrack, RgbaColor, SubtitlePosition, TrackKind};
+use super::{AssOverride, PlayerTrack, RepeatMode, RgbaColor, SubtitlePosition, TrackKind};
+use crate::services::playback::player_preferences::sanitize_seek_step_secs;
 
 pub(crate) const SUBTITLE_OFFSET_STEP_SECS: f64 = 0.1;
 pub(crate) const SUBTITLE_OFFSET_MAX_SECS: f64 = 10.0;
 pub(crate) const SUBTITLE_EARLIER_LABEL: &str = "Subtitles earlier (0.1s)";
 pub(crate) const SUBTITLE_LATER_LABEL: &str = "Subtitles later (0.1s)";
 pub(crate) const SUBTITLE_SIZE_LABEL: &str = "Subtitle size";
+#[cfg(test)]
 pub(crate) const SEEK_BACK_LABEL: &str = "Back 10 seconds";
+#[cfg(test)]
 pub(crate) const SEEK_FORWARD_LABEL: &str = "Forward 10 seconds";
 pub(crate) const BUFFERING_LABEL: &str = "Buffering…";
 pub(crate) const OPEN_EXTERNAL_PLAYER_LABEL: &str = "OPEN IN EXTERNAL PLAYER";
@@ -250,26 +253,19 @@ pub(crate) const fn play_pause_label(playing: bool) -> &'static str {
     if playing { "PAUSE" } else { "PLAY" }
 }
 
-pub(crate) const SPEED_CYCLE: [f32; 5] = [1.0, 1.25, 1.5, 2.0, 0.5];
-
+#[cfg(test)]
 #[must_use]
-#[expect(
-    clippy::float_cmp,
-    reason = "cycle values are exactly representable; equality is the cycle lookup"
-)]
 pub(crate) fn next_speed(current: f32) -> f32 {
-    super::SPEED_CYCLE
-        .iter()
-        .position(|speed| *speed == current)
-        .map_or(1.0, |index| {
-            super::SPEED_CYCLE[(index + 1) % super::SPEED_CYCLE.len()]
-        })
+    super::transport::next_speed_in_range(current, super::transport::SpeedRange::NATIVE)
 }
 
 #[must_use]
 pub(crate) const fn clamp_speed(speed: f32) -> f32 {
     if speed.is_finite() {
-        speed.clamp(0.25, 4.0)
+        speed.clamp(
+            super::transport::NATIVE_SPEED_MIN,
+            super::transport::NATIVE_SPEED_MAX,
+        )
     } else {
         1.0
     }
@@ -340,4 +336,40 @@ pub(crate) fn format_audio_track_label_with_tracks(
     Some(descriptor.map_or(label.clone(), |descriptor| {
         format!("{label} · {descriptor}")
     }))
+}
+
+#[must_use]
+pub(crate) const fn next_repeat_mode(current: RepeatMode) -> RepeatMode {
+    match current {
+        RepeatMode::Off => RepeatMode::File,
+        RepeatMode::File => RepeatMode::Off,
+    }
+}
+
+#[must_use]
+pub(crate) const fn repeat_mode_label(mode: RepeatMode) -> &'static str {
+    match mode {
+        RepeatMode::Off => "Off",
+        RepeatMode::File => "On",
+    }
+}
+
+#[must_use]
+pub(crate) fn next_seek_step_secs(current: u32) -> u32 {
+    match sanitize_seek_step_secs(current) {
+        5 => 10,
+        10 => 15,
+        15 => 30,
+        _ => 5,
+    }
+}
+
+#[must_use]
+pub(crate) fn seek_step_label(secs: u32) -> String {
+    format!("{}s", sanitize_seek_step_secs(secs))
+}
+
+#[must_use]
+pub(crate) const fn exact_seek_label(exact: bool) -> &'static str {
+    if exact { "Exact" } else { "Keyframe" }
 }

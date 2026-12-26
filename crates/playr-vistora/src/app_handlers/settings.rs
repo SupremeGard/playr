@@ -9,9 +9,10 @@ use super::super::pages;
 use super::super::services::settings_service;
 use super::super::state::player_ui_state::{
     SUBTITLE_OFFSET_STEP_SECS, SubtitleStyle, next_audio_channel_layout, next_audio_passthrough,
-    next_replay_gain_mode, next_subtitle_ass_override, next_subtitle_background_color,
-    next_subtitle_offset, next_subtitle_outline_px, next_subtitle_position,
-    next_subtitle_shadow_px, next_subtitle_size, next_subtitle_text_color, next_volume_ceiling,
+    next_repeat_mode, next_replay_gain_mode, next_seek_step_secs, next_subtitle_ass_override,
+    next_subtitle_background_color, next_subtitle_offset, next_subtitle_outline_px,
+    next_subtitle_position, next_subtitle_shadow_px, next_subtitle_size, next_subtitle_text_color,
+    next_volume_ceiling,
 };
 use super::super::state::settings_form_state::SettingsFormState;
 
@@ -128,6 +129,38 @@ fn build_capture_settings_handlers(
         format,
         include_subtitles,
         show_buttons,
+    }
+}
+
+fn build_playback_settings_handlers(
+    entity: &Entity<VistoraView>,
+) -> pages::settings::PlaybackSettingsHandlers {
+    let repeat_file = settings_handler(entity, |settings_ctl| {
+        let current = settings_ctl
+            .settings
+            .player_preferences
+            .playback
+            .sanitized()
+            .repeat;
+        settings_ctl.apply_repeat_default_pref(next_repeat_mode(current));
+    });
+    let exact_seek = settings_handler(entity, |settings_ctl| {
+        let current = settings_ctl.settings.player_preferences.playback.exact_seek;
+        settings_ctl.apply_exact_seek_pref(!current);
+    });
+    let seek_step = settings_handler(entity, |settings_ctl| {
+        let current = settings_ctl
+            .settings
+            .player_preferences
+            .playback
+            .sanitized()
+            .seek_step_secs;
+        settings_ctl.apply_seek_step_pref(next_seek_step_secs(current));
+    });
+    pages::settings::PlaybackSettingsHandlers {
+        repeat_file,
+        exact_seek,
+        seek_step,
     }
 }
 
@@ -275,6 +308,7 @@ impl VistoraView {
         pages::settings::SubtitleStyleHandlers,
         pages::settings::AudioSettingsHandlers,
         pages::settings::CaptureSettingsHandlers,
+        pages::settings::PlaybackSettingsHandlers,
     ) {
         let on_toggle_autoplay: pages::settings::SettingsHandler = {
             let entity = entity.clone();
@@ -351,6 +385,7 @@ impl VistoraView {
         let on_subtitle_style = build_subtitle_style_handlers(entity);
         let on_audio_settings = build_audio_settings_handlers(entity);
         let on_capture_settings = build_capture_settings_handlers(entity);
+        let on_playback_settings = build_playback_settings_handlers(entity);
         (
             on_toggle_autoplay,
             on_cycle_autoplay_countdown,
@@ -360,6 +395,7 @@ impl VistoraView {
             on_subtitle_style,
             on_audio_settings,
             on_capture_settings,
+            on_playback_settings,
         )
     }
 

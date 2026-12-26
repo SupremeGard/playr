@@ -33,11 +33,11 @@ use crate::services::player_audio::validate_external_audio_path;
 use crate::services::stream_format_service::mpv_source_path;
 use crate::state::player_ui_state::{
     AssOverride, AudioChannelLayout, AudioEffects, AudioOutputDevice, AudioOutputDeviceSelection,
-    AudioPassthrough, AudioPreferences, BackendRecordingState, ChapterUi, MediaInfo, PlayerTrack,
-    ReplayGainMode, RgbaColor, SubtitlePosition, SubtitleStyle, TrackKind, VideoAdjustments,
-    audio_channel_layout_mpv_value, audio_device_mpv_value, audio_passthrough_mpv_value,
-    clamp_speed, clamp_volume, next_subtitle_offset, replay_gain_mpv_value, sanitize_audio_delay,
-    sanitize_volume_ceiling,
+    AudioPassthrough, AudioPreferences, BackendRecordingState, ChapterUi, FrameStepDirection,
+    MediaInfo, PlaybackExtras, PlayerTrack, RepeatMode, ReplayGainMode, RgbaColor, SeekMode,
+    SubtitlePosition, SubtitleStyle, TrackKind, VideoAdjustments, audio_channel_layout_mpv_value,
+    audio_device_mpv_value, audio_passthrough_mpv_value, clamp_speed, clamp_volume,
+    next_subtitle_offset, replay_gain_mpv_value, sanitize_audio_delay, sanitize_volume_ceiling,
 };
 
 pub(crate) use super::observed::summarize_track_list;
@@ -273,6 +273,29 @@ pub(crate) fn speed_to_mpv(speed: f32) -> f64 {
     f64::from(clamp_speed(speed))
 }
 
+pub(crate) const fn loop_file_value(repeat: RepeatMode) -> &'static str {
+    match repeat {
+        RepeatMode::Off => "no",
+        RepeatMode::File => "inf",
+    }
+}
+
+pub(crate) const fn frame_step_command(direction: FrameStepDirection) -> &'static str {
+    match direction {
+        FrameStepDirection::Back => "frame-back-step",
+        FrameStepDirection::Forward => "frame-step",
+    }
+}
+
+pub(crate) fn seek_command_args(secs: f64, mode: SeekMode) -> Option<[String; 3]> {
+    let target = seek_target_secs(secs)?;
+    let flags = match mode {
+        SeekMode::Keyframe => "absolute",
+        SeekMode::Exact => "absolute+exact",
+    };
+    Some(["seek".to_string(), target.to_string(), flags.to_string()])
+}
+
 pub(crate) fn subtitle_scale_for_percent(percent: u32) -> f64 {
     f64::from(percent.clamp(50, 300)) / 100.0
 }
@@ -459,7 +482,10 @@ pub(crate) struct NativeSource {
 #[derive(Debug)]
 pub(crate) enum NativeCommand {
     SetPause(bool),
-    Seek(f64),
+    Seek {
+        secs: f64,
+        mode: SeekMode,
+    },
     SetVolume(f32),
     ToggleMute,
     SetAudioDevice(AudioOutputDeviceSelection),
@@ -480,6 +506,8 @@ pub(crate) enum NativeCommand {
     SetSubtitleStyle(Box<SubtitleStyle>),
     SetVideoAdjustments(Box<VideoAdjustments>),
     SetSpeed(f32),
+    SetRepeatFile(bool),
+    FrameStep(FrameStepDirection),
     SelectTrack(TrackSelection),
     ApplyLoop(PlayerLoopAction),
     ApplyPrefs(Box<PlayerPrefsApply>),
@@ -709,6 +737,8 @@ struct NativeSession {
     controls_inset_px: f32,
     volume_ceiling_percent: u32,
     volume_fraction: f32,
+    speed: f32,
+    repeat_file: RepeatMode,
     ended: bool,
     hwdec_current: Option<String>,
     rotation_mechanism: RotationMechanism,
@@ -771,6 +801,8 @@ impl NativeSession {
             controls_inset_px,
             volume_ceiling_percent: 100,
             volume_fraction: 1.0,
+            speed: 1.0,
+            repeat_file: RepeatMode::Off,
             ended: false,
             hwdec_current: None,
             rotation_mechanism,
@@ -887,12 +919,25 @@ impl NativeSession {
         self.file_loaded = true;
         self.load_error = None;
         self.ended = false;
+        self.apply_playback_properties();
         self.apply_subtitle_style_properties();
         self.apply_subtitle_margin();
         self.apply_pending_subtitle();
         self.applied_video_plan = None;
         self.apply_video_plan();
         self.apply_audio_effects_plan();
+    }
+
+    fn apply_playback_properties(&self) {
+        log_command_error(
+            "set repeat file",
+            self.mpv
+                .set_property_string("loop-file", loop_file_value(self.repeat_file)),
+        );
+        log_command_error(
+            "set speed",
+            self.mpv.set_property_f64("speed", speed_to_mpv(self.speed)),
+        );
     }
 
     fn handle_property_change(&mut self, name: &str, value: NodeValue) {
@@ -1273,6 +1318,14 @@ impl NativeSession {
             "clear secondary subtitle",
             self.mpv.set_property_string("secondary-sid", "no"),
         );
+        log_command_error(
+            "reset loop-file for new source",
+            self.mpv.set_property_string("loop-file", "no"),
+        );
+        log_command_error(
+            "reset speed for new source",
+            self.mpv.set_property_f64("speed", 1.0),
+        );
         let path = mpv_source_path(&source.url);
         if path.trim().is_empty() {
             self.load_error = Some(NativeFailure::media_load("empty media source"));
@@ -1295,7 +1348,7 @@ impl NativeSession {
             NativeCommand::SetPause(paused) => {
                 log_command_error("pause", self.mpv.set_property_flag("pause", paused));
             }
-            NativeCommand::Seek(secs) => self.handle_seek(secs),
+            NativeCommand::Seek { secs, mode } => self.handle_seek(secs, mode),
             NativeCommand::SetVolume(volume) => self.handle_set_volume(volume),
             NativeCommand::ToggleMute => self.handle_toggle_mute(),
             NativeCommand::SetAudioDevice(selection) => {
@@ -1357,12 +1410,15 @@ impl NativeSession {
             NativeCommand::SetVideoAdjustments(adjustments) => {
                 self.apply_video_adjustments(&adjustments);
             }
-            NativeCommand::SetSpeed(speed) => {
-                log_command_error(
-                    "set speed",
-                    self.mpv.set_property_f64("speed", speed_to_mpv(speed)),
-                );
+            NativeCommand::SetSpeed(speed) => self.handle_set_speed(speed),
+            NativeCommand::SetRepeatFile(enabled) => {
+                self.handle_set_repeat_file(if enabled {
+                    RepeatMode::File
+                } else {
+                    RepeatMode::Off
+                });
             }
+            NativeCommand::FrameStep(direction) => self.handle_frame_step(direction),
             NativeCommand::SelectTrack(selection) => self.handle_select_track(selection),
             NativeCommand::ApplyLoop(action) => self.handle_loop(action),
             NativeCommand::ApplyPrefs(prefs) => self.apply_prefs(&prefs),
@@ -1381,12 +1437,40 @@ impl NativeSession {
         }
     }
 
-    fn handle_seek(&mut self, secs: f64) {
-        let Some(target) = seek_target_secs(secs) else {
+    fn handle_seek(&mut self, secs: f64, mode: SeekMode) {
+        let Some(args) = seek_command_args(secs, mode) else {
             return;
         };
-        let target = format!("{target}");
-        log_command_error("seek", self.mpv.command(&["seek", &target, "absolute"]));
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        log_command_error("seek", self.mpv.command(&arg_refs));
+    }
+
+    fn handle_set_speed(&mut self, speed: f32) {
+        self.speed = clamp_speed(speed);
+        log_command_error(
+            "set speed",
+            self.mpv.set_property_f64("speed", speed_to_mpv(self.speed)),
+        );
+    }
+
+    fn handle_set_repeat_file(&mut self, repeat: RepeatMode) {
+        self.repeat_file = repeat;
+        log_command_error(
+            "set repeat file",
+            self.mpv
+                .set_property_string("loop-file", loop_file_value(repeat)),
+        );
+    }
+
+    fn handle_frame_step(&mut self, direction: FrameStepDirection) {
+        log_command_error(
+            "pause for frame step",
+            self.mpv.set_property_flag("pause", true),
+        );
+        log_command_error(
+            "frame step",
+            self.mpv.command(&[frame_step_command(direction)]),
+        );
     }
 
     fn handle_toggle_mute(&mut self) {
@@ -1869,11 +1953,7 @@ impl NativeSession {
             prefs.volume,
             prefs.audio_delay_secs,
         );
-        log_command_error(
-            "prefs speed",
-            self.mpv
-                .set_property_f64("speed", speed_to_mpv(prefs.speed)),
-        );
+        self.apply_playback_preferences(&prefs.preferences.playback, prefs.speed);
         if let Some(delay) = subtitle_delay_value(prefs.subtitle_offset_secs) {
             log_command_error(
                 "prefs subtitle offset",
@@ -1889,6 +1969,12 @@ impl NativeSession {
         self.apply_subtitle_style(&style);
         self.apply_video_adjustments(&prefs.preferences.video);
         self.apply_audio_effects(&prefs.preferences.audio_effects);
+    }
+
+    fn apply_playback_preferences(&mut self, playback: &PlaybackExtras, speed: f32) {
+        let playback = playback.sanitized();
+        self.handle_set_speed(speed);
+        self.handle_set_repeat_file(playback.repeat);
     }
 
     fn apply_video_adjustments(&mut self, adjustments: &VideoAdjustments) {

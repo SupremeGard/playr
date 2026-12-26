@@ -31,8 +31,8 @@ use std::time::Duration;
 use gpui_kit::{AnyElement, App, AppContext as _, Entity, IntoElement as _, Window};
 
 use crate::state::player_ui_state::{
-    AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection, AudioPassthrough, ReplayGainMode,
-    SubtitleStyle, VideoAdjustments,
+    AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection, AudioPassthrough,
+    FrameStepDirection, ReplayGainMode, SeekMode, SubtitleStyle, VideoAdjustments,
 };
 
 use super::super::services::diagnostics_service::WebViewBuildOutcome;
@@ -416,8 +416,16 @@ impl PlayerBackend for NativeBackend {
         self.send_command(NativeCommand::SetPause(false));
     }
 
-    fn seek(&mut self, secs: f64, _cx: &mut App) {
-        self.send_command(NativeCommand::Seek(secs));
+    fn seek(&mut self, secs: f64, mode: SeekMode, _cx: &mut App) {
+        self.send_command(NativeCommand::Seek { secs, mode });
+    }
+
+    fn set_repeat_file(&mut self, enabled: bool, _cx: &mut App) {
+        self.send_command(NativeCommand::SetRepeatFile(enabled));
+    }
+
+    fn frame_step(&mut self, direction: FrameStepDirection, _cx: &mut App) {
+        self.send_command(NativeCommand::FrameStep(direction));
     }
 
     fn set_volume(&mut self, volume: f32, _cx: &mut App) {
@@ -525,7 +533,10 @@ impl PlayerBackend for NativeBackend {
     }
 
     fn resume_playback(&mut self, position_secs: f64, _cx: &mut App) {
-        self.send_command(NativeCommand::Seek(position_secs));
+        self.send_command(NativeCommand::Seek {
+            secs: position_secs,
+            mode: SeekMode::Exact,
+        });
         self.send_command(NativeCommand::SetPause(false));
     }
 

@@ -193,7 +193,7 @@ fn seeded_player_prefs_come_from_settings_sanitized() {
     let seeded = seeded_player_prefs(&garbage);
     assert_eq!(seeded.volume, 1.0);
     assert!(!seeded.muted);
-    assert_eq!(seeded.speed, 4.0);
+    assert_eq!(seeded.speed, 16.0);
     assert_eq!(seeded.audio_track, Some(9999));
     assert_eq!(seeded.subtitle_size_percent, 50);
     assert_eq!(seeded.subtitle_offset_secs, 0.0);

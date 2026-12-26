@@ -61,7 +61,7 @@ pub(crate) fn duration_known(duration_secs: f64) -> bool {
     duration_secs.is_finite() && duration_secs > 0.0
 }
 
-/// Whether seek controls (full-player bar, mini bar, ±10s buttons)
+/// Whether seek controls (full-player bar, mini bar, seek-step buttons)
 /// are live: the format must be embeddable and the duration known
 /// and positive. Shared by the full player and the mini strip
 /// so both enable/disable identically.

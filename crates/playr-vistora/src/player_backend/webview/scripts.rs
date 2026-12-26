@@ -65,7 +65,9 @@ impl BridgeScript {
             }
             Self::SetControlsInset(inset_px) => render_controls_inset(*inset_px),
             Self::SetMenu { json } => render_menu(json.as_deref()),
-            Self::SetSpeed(speed) => format!("window.__vistora?.setSpeed({speed:.3})"),
+            Self::SetSpeed(speed) => {
+                format!("window.__vistora?.setSpeed({:.3})", webview_speed(*speed))
+            }
             Self::SelectAudioTrack(index) => {
                 format!("window.__vistora?.selectAudioTrack({index})")
             }
@@ -96,6 +98,10 @@ pub(super) fn normalize_controls_inset(inset_px: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+pub(super) const fn webview_speed(speed: f32) -> f32 {
+    crate::state::player_ui_state::SpeedRange::WEBVIEW.clamp(speed)
 }
 
 fn render_crop(crop: Option<VideoCropInsets>) -> String {
@@ -574,5 +580,35 @@ mod tests {
             load_source_script("http://host/path?x=\"q\"&y=\\z\nnext", true, 9).render(),
             r#"window.__vistora?.loadSource("http://host/path?x=\"q\"&y=\\z\nnext",true,9)"#
         );
+    }
+
+    #[test]
+    fn speed_scripts_clamp_to_the_webview_range() {
+        assert_eq!(
+            BridgeScript::SetSpeed(8.0).render(),
+            "window.__vistora?.setSpeed(4.000)"
+        );
+        assert_eq!(
+            BridgeScript::SetSpeed(0.1).render(),
+            "window.__vistora?.setSpeed(0.250)"
+        );
+        assert_eq!(
+            BridgeScript::SetSpeed(f32::NAN).render(),
+            "window.__vistora?.setSpeed(1.000)"
+        );
+        let mut prefs = PlayerPrefsApply {
+            speed: 16.0,
+            ..PlayerPrefsApply::default()
+        };
+        assert_eq!(
+            prefs_apply_scripts(&prefs)
+                .iter()
+                .map(BridgeScript::render)
+                .find(|script| script.starts_with("window.__vistora?.setSpeed("))
+                .as_deref(),
+            Some("window.__vistora?.setSpeed(4.000)")
+        );
+        prefs.speed = 1.25;
+        assert!(prefs_apply_scripts(&prefs).contains(&BridgeScript::SetSpeed(1.25)));
     }
 }

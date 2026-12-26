@@ -102,6 +102,49 @@ pub(crate) enum PlayerKeyAction {
     Digit(u32),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlayerTransportKey {
+    ShuttleSlower,
+    ShuttleFaster,
+    FrameBack,
+    FrameForward,
+    PrevChapter,
+    NextChapter,
+    GoToTime,
+}
+
+#[must_use]
+pub(crate) fn player_transport_key_action(key: &str, shift: bool) -> Option<PlayerTransportKey> {
+    match (key, shift) {
+        ("j", false) => Some(PlayerTransportKey::ShuttleSlower),
+        ("l", false) => Some(PlayerTransportKey::ShuttleFaster),
+        ("g", false) => Some(PlayerTransportKey::GoToTime),
+        ("pageup", false) => Some(PlayerTransportKey::PrevChapter),
+        ("pagedown", false) => Some(PlayerTransportKey::NextChapter),
+        ("left", true) => Some(PlayerTransportKey::FrameBack),
+        ("right", true) => Some(PlayerTransportKey::FrameForward),
+        _ => None,
+    }
+}
+
+#[must_use]
+pub(crate) fn seek_step_feedback(delta_secs: f64) -> String {
+    if !delta_secs.is_finite() {
+        return "Seek".to_string();
+    }
+    let magnitude = delta_secs.abs();
+    let seconds = if (magnitude - magnitude.round()).abs() < 0.05 {
+        format!("{magnitude:.0}")
+    } else {
+        format!("{magnitude:.1}")
+    };
+    if delta_secs < 0.0 {
+        format!("Back {seconds} seconds")
+    } else {
+        format!("Forward {seconds} seconds")
+    }
+}
+
 #[must_use]
 pub(crate) fn player_key_action(key: &str) -> Option<PlayerKeyAction> {
     match key {

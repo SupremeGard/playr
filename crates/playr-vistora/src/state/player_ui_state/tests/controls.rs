@@ -6,8 +6,13 @@ fn speed_cycle_table_wraps_and_restarts_on_unknown() {
     assert_eq!(next_speed(1.0), 1.25);
     assert_eq!(next_speed(1.25), 1.5);
     assert_eq!(next_speed(1.5), 2.0);
-    assert_eq!(next_speed(2.0), 0.5);
-    assert_eq!(next_speed(0.5), 1.0);
+    assert_eq!(next_speed(2.0), 4.0);
+    assert_eq!(next_speed(4.0), 8.0);
+    assert_eq!(next_speed(8.0), 16.0);
+    assert_eq!(next_speed(16.0), 0.25);
+    assert_eq!(next_speed(0.25), 0.5);
+    assert_eq!(next_speed(0.5), 0.75);
+    assert_eq!(next_speed(0.75), 1.0);
     assert_eq!(next_speed(1.75), 1.0);
     assert_eq!(next_speed(0.0), 1.0);
     assert_eq!(next_speed(f32::NAN), 1.0);
@@ -20,9 +25,12 @@ fn speed_label_and_clamp() {
     assert_eq!(format_speed_label(1.25), "1.25x");
     assert_eq!(format_speed_label(1.5), "1.5x");
     assert_eq!(format_speed_label(2.0), "2x");
+    assert_eq!(format_speed_label(8.0), "8x");
+    assert_eq!(format_speed_label(16.0), "16x");
     assert_eq!(format_speed_label(0.5), "0.5x");
     assert_eq!(clamp_speed(0.1), 0.25);
-    assert_eq!(clamp_speed(9.0), 4.0);
+    assert_eq!(clamp_speed(9.0), 9.0);
+    assert_eq!(clamp_speed(99.0), 16.0);
     assert_eq!(clamp_speed(1.25), 1.25);
     assert_eq!(clamp_speed(f32::NAN), 1.0);
 }

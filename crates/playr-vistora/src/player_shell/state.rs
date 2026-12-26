@@ -39,6 +39,8 @@ impl PlayerShellState {
         self.embedded_session_generation = self.embedded_session_generation.saturating_add(1);
         self.dispose_seek_preview();
         self.cancel_subtitle_search();
+        self.ui.close_goto_time();
+        self.clear_player_feedback();
     }
 
     pub(crate) fn dispose_seek_preview(&mut self) {
@@ -102,8 +104,16 @@ impl PlayerShellState {
         self.seek_hover = None;
         self.last_seek_preview = None;
         self.speed_hold.clear();
+        self.player_wheel.clear();
+        self.clear_player_feedback();
         self.ui = PlayerUiState::default();
         served
+    }
+
+    pub(crate) fn clear_player_feedback(&mut self) {
+        self.player_feedback_generation = self.player_feedback_generation.wrapping_add(1);
+        self.player_feedback_task = None;
+        self.ui.clear_feedback();
     }
 
     pub(crate) fn cleanup_tracked_remux(&mut self) {
@@ -226,6 +236,8 @@ impl PlayerShellState {
         self.seek_hover = None;
         self.last_seek_preview = None;
         self.speed_hold.clear();
+        self.player_wheel.clear();
+        self.clear_player_feedback();
     }
 
     pub(crate) fn supersede_previous(
@@ -240,6 +252,7 @@ impl PlayerShellState {
         self.serve_generation = self.serve_generation.saturating_add(1);
         self.last_seek_preview = None;
         self.speed_hold.clear();
+        self.player_wheel.clear();
         (served, self.serve_generation)
     }
 

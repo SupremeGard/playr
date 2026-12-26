@@ -33,8 +33,8 @@ fn settings_apply_playback_speed_sanitizes(cx: &mut gpui_kit::TestAppContext) {
 
     state.apply_playback_speed(99.0);
     assert_eq!(
-        state.settings.playback_speed, 4.0,
-        "speed above the bridge range clamps to 4.0"
+        state.settings.playback_speed, 16.0,
+        "speed above the native range clamps to 16.0"
     );
     state.apply_playback_speed(0.0);
     assert_eq!(
@@ -330,5 +330,30 @@ fn player_change_store_helpers_sanitize_into_settings() {
     assert_eq!(
         settings.player_preferences.audio.output_device,
         AudioOutputDeviceSelection::Named("pulse.alsa".to_string())
+    );
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn settings_apply_playback_defaults_sanitize_and_store(cx: &mut gpui_kit::TestAppContext) {
+    use crate::state::player_ui_state::RepeatMode;
+
+    let mut state = settings_form_state_fixture(cx);
+    state.apply_repeat_default_pref(RepeatMode::File);
+    assert_eq!(
+        state.settings.player_preferences.playback.repeat,
+        RepeatMode::File
+    );
+    state.apply_exact_seek_pref(true);
+    assert!(state.settings.player_preferences.playback.exact_seek);
+    state.apply_seek_step_pref(15);
+    assert_eq!(
+        state.settings.player_preferences.playback.seek_step_secs,
+        15
+    );
+    state.apply_seek_step_pref(12);
+    assert_eq!(
+        state.settings.player_preferences.playback.seek_step_secs, 10,
+        "unsupported seek steps sanitize to the 10s default"
     );
 }

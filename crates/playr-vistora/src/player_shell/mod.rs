@@ -23,7 +23,7 @@ use super::services::history_service;
 use super::services::playback_service;
 use super::services::player_preview::TimelinePreviewState;
 use super::services::range_proxy::RangeProxySession;
-use super::state::player_ui_state::PlayerUiState;
+use super::state::player_ui_state::{PlayerUiState, WheelAccumulator};
 
 pub(crate) use autoplay::{
     AutoplayAttempt, UpNextArm, autoplay_episode_coords, autoplay_generation_consumed,
@@ -107,6 +107,9 @@ pub(crate) struct PlayerShellState {
     #[cfg(feature = "native-player")]
     pub(crate) preview_worker: Option<super::player_backend::PreviewWorker>,
     pub(crate) speed_hold: SpeedHold,
+    pub(crate) player_wheel: WheelAccumulator,
+    pub(crate) player_feedback_generation: u64,
+    pub(crate) player_feedback_task: Option<gpui_kit::Task<()>>,
     pub(crate) last_pointer_activity: Instant,
     pub(crate) last_page_key: String,
     pub(crate) last_mouse_pos: Option<gpui_kit::Point<gpui_kit::Pixels>>,
@@ -128,6 +131,7 @@ pub(crate) struct PlayerShellState {
     pub(crate) video_filter_input: Option<Entity<InputState>>,
     pub(crate) audio_filter_input: Option<Entity<InputState>>,
     pub(crate) audio_preset_name_input: Option<Entity<InputState>>,
+    pub(crate) goto_time_input: Option<Entity<InputState>>,
     pub(crate) subtitle_search_cancel: Option<Arc<AtomicBool>>,
     pub(crate) subtitle_search_task: Option<gpui_kit::Task<()>>,
     pub(crate) subtitle_search_generation: u64,

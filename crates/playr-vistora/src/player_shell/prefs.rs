@@ -2,8 +2,7 @@ use super::super::state::player_ui_state::{
     AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection, AudioPassthrough,
     AudioPreferences, ReplayGainMode, SubtitleStyle, TrackId, TrackKind, VideoAdjustments,
     next_audio_channel_layout, next_audio_delay, next_audio_passthrough, next_audio_track,
-    next_replay_gain_mode, next_speed, next_subtitle_offset, next_subtitle_size,
-    next_volume_ceiling,
+    next_replay_gain_mode, next_subtitle_offset, next_subtitle_size, next_volume_ceiling,
 };
 use super::PlayerShellState;
 
@@ -150,10 +149,15 @@ impl PlayerShellState {
     }
 
     pub(crate) fn cycle_speed(&mut self) -> f32 {
-        let next = next_speed(self.ui.speed);
+        let range = self.backend.capabilities().speed_range();
+        let next = super::super::state::player_ui_state::next_speed_in_range(self.ui.speed, range);
         self.ui.speed = next;
         self.player_rate = next;
         next
+    }
+
+    pub(crate) fn toggle_repeat_file(&mut self) -> bool {
+        self.ui.toggle_session_repeat_file()
     }
 
     pub(crate) fn cycle_audio_track(&mut self) -> Option<usize> {
@@ -722,5 +726,49 @@ mod tests {
         assert_eq!(seeded_audio_track(Some(0), -1), None);
         assert_eq!(seeded_audio_track(Some(0), 0), None);
         assert_eq!(seeded_audio_track(Some(0), -2), None);
+    }
+
+    #[test]
+    fn toggle_repeat_file_and_reset_clear_transport_runtime_state() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.ui = PlayerUiState {
+            preferences: crate::state::player_ui_state::PlayerPreferences {
+                playback: crate::state::player_ui_state::PlaybackExtras {
+                    repeat: crate::state::player_ui_state::RepeatMode::File,
+                    exact_seek: true,
+                    seek_step_secs: 15,
+                },
+                ..Default::default()
+            },
+            ..PlayerUiState::new("Reset")
+        };
+        assert!(ctl.ui.repeat_file_enabled());
+        assert!(!ctl.toggle_repeat_file());
+        assert_eq!(
+            ctl.ui.effective_playback_extras().repeat,
+            crate::state::player_ui_state::RepeatMode::Off
+        );
+        assert!(ctl.toggle_repeat_file());
+
+        ctl.ui.set_feedback("Playback speed 2x");
+        ctl.ui.open_goto_time();
+        ctl.ui.goto_time_draft = "1:23".to_string();
+        let partial = ctl.player_wheel.push(30.0, 10.0);
+        assert_eq!((partial.seek_steps, partial.volume_steps), (0, 0));
+        let generation = ctl.player_feedback_generation;
+
+        let _ = ctl.reset_session(1.0);
+        assert_eq!(ctl.ui.feedback, None);
+        assert!(!ctl.ui.goto_time_open);
+        assert_eq!(ctl.ui.goto_time_draft, "");
+        assert!(ctl.player_feedback_generation > generation);
+        let after_reset = ctl.player_wheel.push(18.0, 14.0);
+        assert_eq!(
+            (after_reset.seek_steps, after_reset.volume_steps),
+            (0, 0),
+            "wheel accumulator resets with the session"
+        );
+        let next = ctl.player_wheel.push(30.0, 10.0);
+        assert_eq!((next.seek_steps, next.volume_steps), (1, 1));
     }
 }

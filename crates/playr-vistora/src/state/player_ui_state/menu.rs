@@ -6,7 +6,7 @@ use super::{
     AUDIO_DELAY_MAX_SECS, AUDIO_DEVICE_EMPTY_MESSAGE, AUDIO_DEVICE_UNAVAILABLE_MESSAGE,
     AudioOutputDeviceSelection, ChapterUi, EQ_BAND_MAX_DB, EQ_BAND_MIN_DB, Equalizer,
     PITCH_SEMITONES_MAX, PITCH_SEMITONES_MIN, PlayerCommand, PlayerMenu, PlayerMenuInfo,
-    PlayerTrack, PlayerUiState, SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS,
+    PlayerTrack, PlayerUiState, RepeatMode, SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS,
     SubtitleSearchPhase, TrackId, TrackKind, VideoAdjustments, active_equalizer_preset_name,
     audio_channel_layout_label, audio_effect_on_off_label, audio_eq_band_display_label,
     audio_output_device_label, audio_output_device_label_for, audio_passthrough_label,
@@ -16,12 +16,13 @@ use super::{
     format_pitch_semitones, format_subtitle_offset, format_subtitle_px,
     format_subtitle_size_percent, format_video_brightness, format_video_contrast,
     format_video_gamma, format_video_hue, format_video_pan, format_video_saturation,
-    format_volume_ceiling, replay_gain_label, sanitize_audio_delay, stereo_mode_label,
-    subtitle_ass_override_label, subtitle_background_color_label, subtitle_position_label,
-    subtitle_text_color_label, video_aspect_is_default, video_aspect_label, video_crop_is_default,
-    video_crop_label, video_deinterlace_is_default, video_deinterlace_label, video_flip_is_default,
-    video_flip_label, video_rotation_is_default, video_rotation_label, video_zoom_is_default,
-    video_zoom_label,
+    format_volume_ceiling, next_chapter_target, prev_chapter_target, repeat_mode_label,
+    replay_gain_label, sanitize_audio_delay, seek_step_label, speed_preset_aria_label,
+    speed_preset_slug, stereo_mode_label, subtitle_ass_override_label,
+    subtitle_background_color_label, subtitle_position_label, subtitle_text_color_label,
+    video_aspect_is_default, video_aspect_label, video_crop_is_default, video_crop_label,
+    video_deinterlace_is_default, video_deinterlace_label, video_flip_is_default, video_flip_label,
+    video_rotation_is_default, video_rotation_label, video_zoom_is_default, video_zoom_label,
 };
 use crate::services::playback::subtitle_search_service::SubtitleSearchResult;
 
@@ -80,6 +81,15 @@ impl From<PlayerMenu> for PlayerMenuKind {
 pub(crate) struct PlayerMenuChapter {
     pub(crate) start_secs: f64,
     pub(crate) title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct PlayerMenuSpeedPreset {
+    pub(crate) speed: f32,
+    pub(crate) label: String,
+    pub(crate) aria_label: String,
+    pub(crate) slug: String,
+    pub(crate) selected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -465,6 +475,23 @@ pub(crate) struct PlayerMenuModel {
     pub(crate) loop_a_label: Option<String>,
     pub(crate) loop_b_label: Option<String>,
     pub(crate) loop_status: Option<String>,
+    pub(crate) speed_min: f32,
+    pub(crate) speed_max: f32,
+    pub(crate) speed_label: String,
+    pub(crate) speed_presets: Vec<PlayerMenuSpeedPreset>,
+    pub(crate) repeat_file_available: bool,
+    pub(crate) repeat_file: bool,
+    pub(crate) repeat_file_label: String,
+    pub(crate) frame_step_available: bool,
+    pub(crate) shuttle_available: bool,
+    pub(crate) chapter_navigation_available: bool,
+    pub(crate) prev_chapter_disabled: bool,
+    pub(crate) next_chapter_disabled: bool,
+    pub(crate) go_to_time_available: bool,
+    pub(crate) exact_seek_available: bool,
+    pub(crate) exact_seek: bool,
+    pub(crate) seek_step_secs: u32,
+    pub(crate) seek_step_label: String,
     pub(crate) chapters: Vec<PlayerMenuChapter>,
     pub(crate) current_chapter: Option<usize>,
     pub(crate) video_adjust_available: bool,
@@ -504,6 +531,30 @@ impl PlayerMenuModel {
         let is_audio_effects = matches!(menu, PlayerMenu::AudioEffects);
         let is_info = matches!(menu, PlayerMenu::Info);
         let is_options = matches!(menu, PlayerMenu::Options);
+        let transport = state.transport_capabilities;
+        let effective_playback = state.effective_playback_extras();
+        let speed_presets = if is_options && state.can_embed {
+            transport
+                .speed_range
+                .presets()
+                .into_iter()
+                .map(|speed| PlayerMenuSpeedPreset {
+                    speed,
+                    label: super::format_speed_label(speed),
+                    aria_label: speed_preset_aria_label(speed),
+                    slug: speed_preset_slug(speed),
+                    selected: (speed - state.speed).abs() < 0.001,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let chapter_navigation_available = !state.chapters.is_empty();
+        let prev_chapter_disabled =
+            prev_chapter_target(&state.chapters, state.position_secs).is_none();
+        let next_chapter_disabled =
+            next_chapter_target(&state.chapters, state.position_secs).is_none();
+        let repeat_file = effective_playback.repeat == RepeatMode::File;
         let screenshot_available = is_options && state.screenshot_controls_available();
         let clipboard_available = is_options && state.clipboard_controls_available();
         let recording_available = is_options && state.recording_controls_available();
@@ -800,6 +851,23 @@ impl PlayerMenuModel {
             loop_a_label: loop_a.map(format_clock),
             loop_b_label: loop_b.map(format_clock),
             loop_status: format_loop_status(loop_a, loop_b),
+            speed_min: transport.speed_range.min,
+            speed_max: transport.speed_range.max,
+            speed_label: super::format_speed_label(state.speed),
+            speed_presets,
+            repeat_file_available: transport.repeat_file,
+            repeat_file,
+            repeat_file_label: repeat_mode_label(effective_playback.repeat).to_string(),
+            frame_step_available: transport.frame_step,
+            shuttle_available: transport.shuttle,
+            chapter_navigation_available,
+            prev_chapter_disabled,
+            next_chapter_disabled,
+            go_to_time_available: state.can_embed,
+            exact_seek_available: transport.exact_seek,
+            exact_seek: effective_playback.exact_seek,
+            seek_step_secs: effective_playback.seek_step_secs,
+            seek_step_label: seek_step_label(effective_playback.seek_step_secs),
             chapters,
             current_chapter,
             video_adjust_available,

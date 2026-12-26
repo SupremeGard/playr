@@ -7,8 +7,9 @@ use super::subtitle_search::SubtitleSearchUi;
 use super::video_adjust::VideoAdjustControl;
 use super::{
     AudioCapabilities, AudioObserved, AudioOutputDeviceSelection, CaptureCapabilities, CaptureNote,
-    MediaInfo, PlayerPreferences, PlayerSessionOverrides, PlayerTrack, RecordingUi, SeekDragEvent,
-    SeekDragState, TrackId, ab_marker_after_set,
+    FrameStepDirection, MediaInfo, PlayerFeedback, PlayerPreferences, PlayerSessionOverrides,
+    PlayerTrack, RecordingUi, SeekDragEvent, SeekDragState, ShuttleAction, TrackId,
+    TransportCapabilities, ab_marker_after_set,
 };
 
 /// Transport command emitted by the player controls (shell executes it).
@@ -34,8 +35,6 @@ pub(crate) enum PlayerCommand {
     Fullscreen,
     /// Leave the player and return to the previous page.
     Back,
-    /// Escape key semantics: exit fullscreen if fullscreen, otherwise
-    /// no-op; NEVER leaves the player — that is Back (button).
     Escape,
     /// Open the current media in the external player.
     OpenExternal,
@@ -70,8 +69,21 @@ pub(crate) enum PlayerCommand {
     SubtitleSearchResult(usize),
     /// Open Settings to configure the `OpenSubtitles` API key.
     OpenSubtitleSettings,
-    /// Cycle playback speed (1.0 → 1.25 → 1.5 → 2.0 → 0.5 → 1.0).
     CycleSpeed,
+    SetSpeed(f32),
+    ToggleRepeatFile,
+    FrameStep(FrameStepDirection),
+    Shuttle(ShuttleAction),
+    PrevChapter,
+    NextChapter,
+    GoToTime(f64),
+    OpenGoToTime,
+    CloseGoToTime,
+    SubmitGoToTime,
+    Wheel {
+        delta_x: f32,
+        delta_y: f32,
+    },
     /// Cycle to the next audio track (only when more than one exists).
     CycleAudioTrack,
     SelectAudioTrack(usize),
@@ -271,6 +283,13 @@ pub struct PlayerUiState {
     pub media_info_available: bool,
     /// Whether this session's backend can apply video adjustments.
     pub video_adjust_available: bool,
+    pub(crate) transport_capabilities: TransportCapabilities,
+    pub(crate) feedback: Option<PlayerFeedback>,
+    /// Whether the go-to-time input dialog is open.
+    pub goto_time_open: bool,
+    pub(crate) goto_time_draft: String,
+    /// Validation message shown inside the go-to-time dialog.
+    pub goto_time_error: Option<String>,
     pub(crate) video_filter_draft: String,
     /// Non-fatal custom video filter validation note for this session.
     pub video_note: Option<String>,
@@ -365,6 +384,11 @@ impl PlayerUiState {
             subtitle_search: SubtitleSearchUi::default(),
             media_info_available: false,
             video_adjust_available: false,
+            transport_capabilities: TransportCapabilities::webview(),
+            feedback: None,
+            goto_time_open: false,
+            goto_time_draft: String::new(),
+            goto_time_error: None,
             video_filter_draft: String::new(),
             video_note: None,
             speed: 1.0,
@@ -556,6 +580,14 @@ impl PlayerUiState {
 
     pub(crate) fn clear_capture_note(&mut self) {
         self.capture_note = None;
+    }
+
+    pub(crate) fn set_feedback(&mut self, text: impl Into<String>) {
+        self.feedback = Some(PlayerFeedback::new(text));
+    }
+
+    pub(crate) fn clear_feedback(&mut self) {
+        self.feedback = None;
     }
 }
 
