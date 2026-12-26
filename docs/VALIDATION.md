@@ -527,3 +527,33 @@ the end-of-series validation pass.
   and pitch correction on (`pr8-panel.png`, `pr8-eq-rock.png`,
   `pr8-pitch.png`, `pr8-reset.png`). PipeWire monitor spectral/RMS comparison
   and final perf measurements remain for the final validation pass.
+
+- PR-9 `37f7712` timeline hover previews: 1,766 tests; live local 1080p60
+  hover showed a silent decoded frame card above the seek bar with timestamp
+  `0:05` and left-edge clamped `0:00` card, playback continued, worker disposed
+  without extra windows, and clean close left 0 Vistora processes and 0 sink
+  inputs (`pr9-hover.png`, `pr9-hover-left.png`). Hover perf/paint timing
+  remains for the final validation pass.
+- PR-10 `c7f530b` media information inspector: 1,792 tests; live `I` toggled
+  the Info panel on `hd1080p60.mp4`. Values matched ffprobe/mpv: container
+  mov/mp4, file size 76.6 KB, H.264 1920x1080, 60 fps, 39.4 kbps live bitrate,
+  color format `nv12` (VAAPI `hw-pixelformat`), bt.709/bt.1886/limited, video
+  decoder `h264`, hardware decode `vaapi`, AAC/2ch/48 kHz, 0 dropped frames,
+  0 s buffered, 0 ms A/V sync (`pr10-final-crop.png`,
+  `pr10-final-bottom-crop.png`). A live check caught and fixed codec-name and
+  missing-decoder mapping bugs before commit.
+- PR-11 `81b1478` screenshots/stream recording: 1,837 tests; live PNG and JPEG
+  captures saved to isolated `Pictures/Vistora` at source resolution
+  1280x720 with collision naming (`Multi Track.png`, `Multi Track (2).png`),
+  subtitles included/excluded per setting (`Multi Track.jpg`), and status/toast
+  notes; live recording of a 12 s 6.5 MB H.264/AAC fixture produced a 6.148 s
+  1280x720 H.264/AAC MKV validated by ffprobe, with REC indicator/status and
+  stable control geometry; an unsupported `mov_text` recording failed cleanly
+  with REC leaving and the partial file removed; clean UI close left 0
+  processes/sink inputs (`pr11-shot-small.png`, `pr11-recording.png`,
+  `pr11e-rec.png`, `pr11j-small.png`). Clipboard image bytes passed the GPUI
+  headless/test-seam check, but on this Wayland host `wl-paste` saw only GPUI's
+  text MIME offers (pinned GPUI Wayland backend does not send image MIME), so
+  desktop clipboard image content remains a platform limitation to revisit;
+  save remains functional. Wayland GPU fixture with mov_text also required
+  recording failure detection/cleanup, now covered.
