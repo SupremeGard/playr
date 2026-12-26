@@ -128,6 +128,7 @@ impl VistoraView {
                         }
                         if !view.player_ctl.backend.is_mounted() {
                             view.player_ctl.player_polling = false;
+                            view.player_ctl.dispose_seek_preview();
                             return None;
                         }
                         if !started {

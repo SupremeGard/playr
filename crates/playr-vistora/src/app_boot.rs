@@ -146,6 +146,7 @@ impl VistoraView {
             root_underlay_active: false,
             window_was_active: false,
             player_chrome_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
+            player_seek_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             _subscriptions: vec![
                 subscription,
                 explore_query_subscription,

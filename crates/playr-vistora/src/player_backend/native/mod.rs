@@ -5,6 +5,7 @@ mod ffi;
 mod gpu_texture;
 mod library;
 mod observed;
+mod preview;
 mod render;
 mod rotation;
 mod session;
@@ -15,6 +16,8 @@ mod tests;
 mod video_adjust;
 #[cfg(target_os = "linux")]
 mod wayland_video;
+
+pub(crate) use preview::{PreviewDecodeRequest, PreviewWorker, PreviewWorkerOutput};
 
 #[cfg(target_os = "linux")]
 use std::rc::Rc;

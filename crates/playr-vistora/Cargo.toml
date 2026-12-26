@@ -69,6 +69,7 @@ sha2 = { workspace = true }
 getrandom = { workspace = true }
 thiserror = { workspace = true }
 ureq = { workspace = true }
+image = { version = "0.25", default-features = false }
 
 # Linux Wayland GPU presentation path only; non-Linux builds skip these crates.
 [target.'cfg(target_os = "linux")'.dependencies]

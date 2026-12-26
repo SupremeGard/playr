@@ -21,6 +21,7 @@ use super::player_backend::{PlayerBackend, SeekPreview};
 use super::services::MediaRef;
 use super::services::history_service;
 use super::services::playback_service;
+use super::services::player_preview::TimelinePreviewState;
 use super::services::range_proxy::RangeProxySession;
 use super::state::player_ui_state::PlayerUiState;
 
@@ -48,6 +49,12 @@ pub(crate) fn known_duration_secs(duration_secs: f64) -> Option<u64> {
     }
     let secs = Duration::try_from_secs_f64(duration_secs).ok()?.as_secs();
     (secs > 0).then_some(secs)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SeekPreviewImage {
+    pub(crate) generation: u64,
+    pub(crate) image: std::sync::Arc<gpui_kit::RenderImage>,
 }
 
 #[derive(Debug)]
@@ -90,6 +97,15 @@ pub(crate) struct PlayerShellState {
     pub(crate) seek_run: SeekRun,
     pub(crate) seek_hover: Option<f32>,
     pub(crate) last_seek_preview: Option<SeekPreview>,
+    pub(crate) preview: TimelinePreviewState,
+    pub(crate) preview_source: Option<String>,
+    pub(crate) preview_image: Option<SeekPreviewImage>,
+    pub(crate) preview_debounce_task: Option<gpui_kit::Task<()>>,
+    pub(crate) preview_scale_factor: f32,
+    #[cfg(feature = "native-player")]
+    pub(crate) preview_results_task: Option<gpui_kit::Task<()>>,
+    #[cfg(feature = "native-player")]
+    pub(crate) preview_worker: Option<super::player_backend::PreviewWorker>,
     pub(crate) speed_hold: SpeedHold,
     pub(crate) last_pointer_activity: Instant,
     pub(crate) last_page_key: String,

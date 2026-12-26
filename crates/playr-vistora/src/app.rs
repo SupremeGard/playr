@@ -66,6 +66,7 @@ pub struct VistoraView {
     pub(crate) root_underlay_active: bool,
     pub(crate) window_was_active: bool,
     pub(crate) player_chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) player_seek_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) _subscriptions: Vec<Subscription>,
     pub(crate) search_debounce_task: Option<Task<()>>,
     pub(crate) history_ctl: HistoryState,

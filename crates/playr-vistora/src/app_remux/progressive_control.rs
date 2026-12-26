@@ -263,6 +263,7 @@ impl VistoraView {
         self.player_ctl.ui.buffering = true;
         self.player_ctl.ui.playing = was_playing;
         self.player_ctl.ui.error_note = None;
+        self.clear_preview_source(cx);
         self.player_ctl.backend.load_progressive_source(
             ProgressiveSourceLoad {
                 url: &url,

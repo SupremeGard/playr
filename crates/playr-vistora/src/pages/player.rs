@@ -1,18 +1,19 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::base::v_flex;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
     AnyElement, App, Bounds, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Styled as _, TestSupportExt as _, Window, canvas, div, px,
+    Pixels, Size, Styled as _, TestSupportExt as _, Window, canvas, div, px,
 };
 
 use crate::player_backend::MenuPresentation;
 use crate::state::player_ui_state::{PlayerCommand, PlayerUiState};
 
-use super::player_controls::control_bar;
+use super::player_controls::{control_bar, seek_preview_overlay};
 use super::player_menu_panel::menu_elements;
 use super::player_panels::{
     buffering_indicator, not_embeddable, temporary_error_panel, up_next_card,
@@ -34,9 +35,20 @@ pub(crate) enum PlayerControlDensity {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PlayerSeekPreviewCard {
+    pub(crate) label: String,
+    pub(crate) image: Arc<gpui_kit::RenderImage>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "seek overlay fields belong to one preview presentation group"
+)]
 pub(crate) struct PlayerOverlayPresentation {
     pub(crate) seek_hover: Option<f32>,
     pub(crate) seek_preview_fallback: bool,
+    pub(crate) seek_preview_card: Option<PlayerSeekPreviewCard>,
 }
 
 #[derive(Clone, Debug)]
@@ -56,6 +68,8 @@ pub(crate) struct PlayerPresentation {
     pub(crate) backdrop: VideoBackdrop,
     pub(crate) control_density: PlayerControlDensity,
     pub(crate) chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) seek_bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) viewport_size: Size<Pixels>,
     pub(crate) overlay: PlayerOverlayPresentation,
     pub(crate) menu: MenuPresentation,
     pub(crate) subtitle_search_inputs: Option<SubtitleSearchInputs>,
@@ -101,6 +115,9 @@ pub(crate) fn render(
         overlay = overlay.child(chrome);
     }
     page = page.child(overlay);
+    if let Some(preview) = seek_preview_overlay(state, &presentation, cx) {
+        page = page.child(preview);
+    }
     if let Some(model) = native_menu_model.as_ref() {
         for element in menu_elements(model, &on_command, &presentation, cx) {
             page = page.child(element);
@@ -226,9 +243,9 @@ mod tests {
     use gpui_kit::base::Root;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        AppContext as _, Context, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
-        IntoElement, LayoutId, Render, Role, ScrollDelta, Size, Style, TestAppContext,
-        WindowHandle, div, point,
+        AppContext as _, Context, Element, ElementId, Entity, FocusHandle, GlobalElementId,
+        InspectorElementId, IntoElement, LayoutId, Render, Role, ScrollDelta, Size, Style,
+        TestAppContext, WindowHandle, div, point,
     };
 
     struct ClipProbe {
@@ -310,9 +327,12 @@ mod tests {
                     backdrop: VideoBackdrop::Paint,
                     control_density: PlayerControlDensity::Regular,
                     chrome_bounds: Rc::clone(&self.chrome_bounds),
+                    seek_bar_bounds: Rc::new(Cell::new(None)),
+                    viewport_size: Size::new(px(1280.), px(720.)),
                     overlay: PlayerOverlayPresentation {
                         seek_hover: None,
                         seek_preview_fallback: false,
+                        seek_preview_card: None,
                     },
                     menu: MenuPresentation::WebViewHtml,
                     subtitle_search_inputs: None,
@@ -409,9 +429,12 @@ mod tests {
                     backdrop: VideoBackdrop::Paint,
                     control_density: PlayerControlDensity::Regular,
                     chrome_bounds: Rc::clone(&self.chrome_bounds),
+                    seek_bar_bounds: Rc::new(Cell::new(None)),
+                    viewport_size: Size::new(px(1280.), px(720.)),
                     overlay: PlayerOverlayPresentation {
                         seek_hover: None,
                         seek_preview_fallback: false,
+                        seek_preview_card: None,
                     },
                     menu: self.menu,
                     subtitle_search_inputs: Some(SubtitleSearchInputs {
@@ -3040,5 +3063,277 @@ mod tests {
             assert_menu_id_visible(window, "player-toggle-tracks");
         })
         .expect("WebView hides audio effects controls");
+    }
+
+    struct PreviewHarness {
+        state: PlayerUiState,
+        overlay: PlayerOverlayPresentation,
+        chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        seek_bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+        viewport_size: Size<Pixels>,
+        focus: FocusHandle,
+    }
+
+    impl Render for PreviewHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let handler: PlayerHandler = Rc::new(|_, _, _| {});
+            div().track_focus(&self.focus).size_full().child(render(
+                &self.state,
+                div().size_full().into_any_element(),
+                handler,
+                PlayerPresentation {
+                    backdrop: VideoBackdrop::Paint,
+                    control_density: PlayerControlDensity::Regular,
+                    chrome_bounds: Rc::clone(&self.chrome_bounds),
+                    seek_bar_bounds: Rc::clone(&self.seek_bar_bounds),
+                    viewport_size: self.viewport_size,
+                    overlay: self.overlay.clone(),
+                    menu: MenuPresentation::WebViewHtml,
+                    subtitle_search_inputs: None,
+                    video_filter_input: None,
+                    audio_effects_inputs: None,
+                },
+                cx,
+            ))
+        }
+    }
+
+    fn preview_state() -> PlayerUiState {
+        PlayerUiState {
+            title: "Preview".to_string(),
+            can_embed: true,
+            chrome_progress: 1.0,
+            duration_secs: 600.0,
+            chapters: vec![
+                ChapterUi {
+                    start_secs: 120.0,
+                    title: "Act Two".to_string(),
+                },
+                ChapterUi {
+                    start_secs: 420.0,
+                    title: "Act Three".to_string(),
+                },
+            ],
+            ..PlayerUiState::default()
+        }
+    }
+
+    fn preview_test_image(color: [u8; 4]) -> Arc<gpui_kit::RenderImage> {
+        let (width, height) = (192_u32, 108_u32);
+        let pixel_count = usize::try_from(width * height).expect("pixel count");
+        let mut bytes = Vec::with_capacity(pixel_count * 4);
+        for _ in 0..pixel_count {
+            bytes.extend_from_slice(&color);
+        }
+        let image = image::RgbaImage::from_raw(width, height, bytes).expect("valid test image");
+        Arc::new(gpui_kit::RenderImage::new(vec![image::Frame::new(image)]))
+    }
+
+    fn preview_card(label: &str, color: [u8; 4]) -> PlayerSeekPreviewCard {
+        PlayerSeekPreviewCard {
+            label: label.to_string(),
+            image: preview_test_image(color),
+        }
+    }
+
+    fn open_preview_harness(
+        cx: &mut TestAppContext,
+        viewport: (f32, f32),
+        overlay: PlayerOverlayPresentation,
+    ) -> (WindowHandle<Root>, Entity<PreviewHarness>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+            cx.set_reduce_motion(true);
+        });
+        let window_size = Size::new(px(viewport.0), px(viewport.1));
+        let mut slot = None;
+        let handle = cx.open_window(window_size, |window, cx| {
+            let view = cx.new(|cx| PreviewHarness {
+                state: preview_state(),
+                overlay,
+                chrome_bounds: Rc::new(Cell::new(None)),
+                seek_bar_bounds: Rc::new(Cell::new(None)),
+                viewport_size: window_size,
+                focus: cx.focus_handle(),
+            });
+            slot = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        let view = slot.expect("preview harness view");
+        (handle, view)
+    }
+
+    fn render_preview_frames(window: &mut Window, cx: &mut App) {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    }
+
+    fn assert_inside_viewport(bounds: Bounds<Pixels>, viewport: Size<Pixels>, context: &str) {
+        assert!(
+            bounds.left() >= px(0.)
+                && bounds.top() >= px(0.)
+                && bounds.right() <= viewport.width
+                && bounds.bottom() <= viewport.height,
+            "{context}: bounds {bounds:?} must fit inside viewport {viewport:?}"
+        );
+    }
+
+    #[test]
+    fn preview_card_stays_inside_window_and_updates_in_place() {
+        let mut cx = TestAppContext::single();
+        let overlay = PlayerOverlayPresentation {
+            seek_hover: Some(0.0),
+            seek_preview_fallback: true,
+            seek_preview_card: Some(preview_card("2:30 · Act Two", [80, 120, 200, 255])),
+        };
+        let (handle, view) = open_preview_harness(&mut cx, (1280., 800.), overlay);
+        cx.update_window(handle.into(), |_, window, cx| {
+            render_preview_frames(window, cx);
+            let viewport = window.viewport_size();
+            let left_bounds = window.find("player-seek-preview-card").bounds();
+            let baseline_height = window.find("player-control-bar").bounds().size.height;
+            assert_inside_viewport(left_bounds, viewport, "left edge card");
+            assert_eq!(
+                window.find("player-seek-preview-card").label(),
+                Some("2:30 · Act Two"),
+                "card carries timestamp and chapter"
+            );
+            assert!(
+                window.try_find("player-seek-preview").is_none(),
+                "frame card replaces the pending text fallback"
+            );
+
+            view.update(cx, |harness, cx| {
+                harness.overlay.seek_hover = Some(1.0);
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let right_bounds = window.find("player-seek-preview-card").bounds();
+            assert_inside_viewport(right_bounds, viewport, "right edge card");
+            assert!(
+                right_bounds.left() > left_bounds.left(),
+                "card follows the hover position across the seek bar"
+            );
+
+            view.update(cx, |harness, cx| {
+                harness.overlay.seek_hover = Some(0.5);
+                harness.overlay.seek_preview_card =
+                    Some(preview_card("7:30 · Act Three", [200, 80, 80, 255]));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find_all(ElementId::from("player-seek-preview-card"))
+                    .len(),
+                1,
+                "the card element is replaced in place"
+            );
+            assert_eq!(
+                window.find("player-seek-preview-card").label(),
+                Some("7:30 · Act Three")
+            );
+            let updated = window.find("player-seek-preview-card").bounds();
+            assert_inside_viewport(updated, viewport, "updated center card");
+            assert_eq!(
+                window.find("player-control-bar").bounds().size.height,
+                baseline_height,
+                "showing and updating the overlay does not grow the control bar"
+            );
+            let seek_bounds = view
+                .read(cx)
+                .seek_bar_bounds
+                .get()
+                .expect("seek bar geometry is captured for clamping");
+            assert!(
+                seek_bounds.size.width > px(0.) && seek_bounds.size.height > px(0.),
+                "seek bar track bounds are usable: {seek_bounds:?}"
+            );
+        })
+        .expect("preview card geometry flow");
+
+        let overlay = PlayerOverlayPresentation {
+            seek_hover: Some(0.5),
+            seek_preview_fallback: true,
+            seek_preview_card: Some(preview_card("2:30 · Act Two", [80, 120, 200, 255])),
+        };
+        let (handle, _view) = open_preview_harness(&mut cx, (390., 160.), overlay);
+        cx.update_window(handle.into(), |_, window, cx| {
+            render_preview_frames(window, cx);
+            let viewport = window.viewport_size();
+            let bounds = window.find("player-seek-preview-card").bounds();
+            assert_inside_viewport(bounds, viewport, "short viewport card");
+        })
+        .expect("short viewport preview card flow");
+    }
+
+    #[test]
+    fn preview_text_fallback_pending_and_webview_and_focus_stability() {
+        let mut cx = TestAppContext::single();
+        let overlay = PlayerOverlayPresentation {
+            seek_hover: Some(0.25),
+            seek_preview_fallback: true,
+            seek_preview_card: None,
+        };
+        let (handle, view) = open_preview_harness(&mut cx, (1280., 800.), overlay);
+        cx.update_window(handle.into(), |_, window, cx| {
+            render_preview_frames(window, cx);
+            let viewport = window.viewport_size();
+            assert!(window.try_find("player-seek-preview-card").is_none());
+            let bubble = window.find("player-seek-preview");
+            assert_inside_viewport(bubble.bounds(), viewport, "pending text bubble");
+            let label = bubble.label().map(str::to_owned);
+            assert!(
+                label.as_deref().is_some_and(|label| label.contains("2:30")),
+                "pending fallback keeps the timestamp label: {label:?}"
+            );
+
+            let focus = view.read(cx).focus.clone();
+            focus.focus(window, cx);
+            assert_eq!(window.focused(cx), Some(focus.clone()));
+            view.update(cx, |harness, cx| {
+                harness.overlay.seek_preview_card =
+                    Some(preview_card("2:30 · Act Two", [80, 120, 200, 255]));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(
+                window.focused(cx),
+                Some(focus),
+                "frame card arrival must not move keyboard focus"
+            );
+            assert!(window.try_find("player-seek-preview").is_none());
+            assert!(window.try_find("player-seek-preview-card").is_some());
+
+            view.update(cx, |harness, cx| {
+                harness.state.duration_secs = 0.0;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(
+                window.try_find("player-seek-preview-card").is_none()
+                    && window.try_find("player-seek-preview").is_none(),
+                "stale hover cannot paint when seek controls are disabled"
+            );
+        })
+        .expect("pending fallback and focus flow");
+
+        let overlay = PlayerOverlayPresentation {
+            seek_hover: Some(0.25),
+            seek_preview_fallback: false,
+            seek_preview_card: None,
+        };
+        let (handle, _view) = open_preview_harness(&mut cx, (1280., 800.), overlay);
+        cx.update_window(handle.into(), |_, window, cx| {
+            render_preview_frames(window, cx);
+            assert!(
+                window.try_find("player-seek-preview").is_none()
+                    && window.try_find("player-seek-preview-card").is_none(),
+                "WebView capability fallback paints no GPUI preview overlay"
+            );
+        })
+        .expect("WebView fallback flow");
     }
 }

@@ -26,23 +26,32 @@ pub(crate) fn format_clock(secs: f64) -> String {
     }
 }
 
+#[must_use]
+pub(crate) fn seek_preview_chapter(state: &PlayerUiState, time_secs: f64) -> Option<String> {
+    let index = super::current_chapter_index(&state.chapters, time_secs)?;
+    let title = state.chapters.get(index)?.title.trim();
+    (!title.is_empty()).then(|| title.to_string())
+}
+
+#[must_use]
+pub(crate) fn preview_caption(time_secs: f64, chapter: Option<&str>) -> String {
+    let mut label = format_clock(time_secs);
+    if let Some(title) = chapter.map(str::trim).filter(|title| !title.is_empty()) {
+        label.push_str(" · ");
+        label.push_str(title);
+    }
+    label
+}
+
 pub(crate) fn seek_preview_text(
     state: &PlayerUiState,
     time_secs: f64,
     include_chapter: bool,
 ) -> String {
-    let mut label = format_clock(time_secs);
-    if include_chapter
-        && let Some(index) = super::current_chapter_index(&state.chapters, time_secs)
-        && let Some(chapter) = state.chapters.get(index)
-    {
-        let title = chapter.title.trim();
-        if !title.is_empty() {
-            label.push_str(" · ");
-            label.push_str(title);
-        }
-    }
-    label
+    let chapter = include_chapter
+        .then(|| seek_preview_chapter(state, time_secs))
+        .flatten();
+    preview_caption(time_secs, chapter.as_deref())
 }
 
 /// Whether a finite, positive duration is known. Chunked progressive

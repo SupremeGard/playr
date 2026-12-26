@@ -701,14 +701,14 @@ fn join_render_handle(handle: JoinHandle<Result<(), String>>) -> Result<(), Stri
 
 #[expect(
     unsafe_code,
-    reason = "libmpv SW render context creation requires the live core address; the worker owns the Mpv and joins this thread before teardown"
+    reason = "libmpv SW render context creation requires the live core address; the owning render thread or preview worker keeps its Mpv alive and drops the context first"
 )]
-fn create_sw_render_context(
+pub(super) fn create_sw_render_context(
     mpv_addr: usize,
     wake: Arc<UpdateWake>,
 ) -> Result<SwRenderContext, String> {
-    // SAFETY: the worker thread starts this render thread while its Mpv handle is alive and
-    // joins it before dropping the handle; no second render context exists for that core.
+    // SAFETY: the caller passes the exposed address of an initialized Mpv it owns, no other
+    // render context is attached, and the caller drops the returned context before Mpv.
     unsafe { SwRenderContext::new(mpv_addr, wake) }
 }
 

@@ -224,6 +224,7 @@ impl VistoraView {
         if !self.ensure_embedded_webview(&request.media, source, window, cx) {
             return;
         }
+        self.set_preview_source(&source_url, cx);
         self.finish_embedded_open_tail(
             EmbeddedOpenTail {
                 request,

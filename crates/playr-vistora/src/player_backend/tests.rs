@@ -606,6 +606,7 @@ fn native_capabilities_report_the_native_feature_set() {
         PlayerCapability::AudioPassthrough,
         PlayerCapability::ExternalAudioFile,
         PlayerCapability::AudioEffects,
+        PlayerCapability::TimelinePreview,
     ] {
         assert!(
             capabilities.supports(capability),
@@ -629,6 +630,10 @@ fn webview_test_capability_override_keeps_html_surface_and_subtitle_mode() {
     assert!(!capabilities.supports(PlayerCapability::SubtitleTrackSelection));
     assert!(!capabilities.supports(PlayerCapability::SubtitleSearch));
     assert!(!capabilities.supports(PlayerCapability::VideoAdjustments));
+    assert!(
+        !capabilities.supports(PlayerCapability::TimelinePreview),
+        "WebView capability fallback keeps the HTML text preview without GPUI frame cards"
+    );
 }
 
 #[test]

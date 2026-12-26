@@ -19,7 +19,7 @@ use super::state::player_ui_state::{
     ReplayGainMode, SubtitleStyle, TrackId, VideoAdjustments, sanitize_audio_delay,
 };
 #[cfg(feature = "native-player")]
-pub(crate) use native::NativeBackend;
+pub(crate) use native::{NativeBackend, PreviewDecodeRequest, PreviewWorker, PreviewWorkerOutput};
 pub(crate) use progressive_state::ProgressiveState;
 
 #[cfg(test)]
@@ -69,6 +69,7 @@ pub(crate) enum PlayerCapability {
     AudioPassthrough,
     ExternalAudioFile,
     AudioEffects,
+    TimelinePreview,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -103,7 +104,8 @@ impl CapabilitySet {
                 | PlayerCapability::AudioChannelLayout.bit()
                 | PlayerCapability::AudioPassthrough.bit()
                 | PlayerCapability::ExternalAudioFile.bit()
-                | PlayerCapability::AudioEffects.bit(),
+                | PlayerCapability::AudioEffects.bit()
+                | PlayerCapability::TimelinePreview.bit(),
         )
     }
 

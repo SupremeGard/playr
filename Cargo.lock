@@ -6981,6 +6981,7 @@ dependencies = [
  "gpui-fast-wgpu",
  "gpui-kit",
  "gpui-webview",
+ "image",
  "libloading",
  "playr",
  "raw-window-handle",

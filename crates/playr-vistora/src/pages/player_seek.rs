@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -63,9 +63,17 @@ pub(crate) fn seek_bar(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     hover: SeekHoverInput,
+    bounds_out: Rc<Cell<Option<Bounds<Pixels>>>>,
     cx: &mut App,
 ) -> impl IntoElement {
-    seek_bar_with_id(state, on_command, cx, "player-seek-bar", hover)
+    seek_bar_inner(
+        state,
+        on_command,
+        cx,
+        "player-seek-bar",
+        hover,
+        Some(bounds_out),
+    )
 }
 
 pub(crate) fn seek_bar_with_id(
@@ -74,6 +82,17 @@ pub(crate) fn seek_bar_with_id(
     cx: &mut App,
     bar_id: &'static str,
     hover: SeekHoverInput,
+) -> impl IntoElement {
+    seek_bar_inner(state, on_command, cx, bar_id, hover, None)
+}
+
+fn seek_bar_inner(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+    bar_id: &'static str,
+    hover: SeekHoverInput,
+    bounds_out: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
 ) -> impl IntoElement {
     let seek_enabled = seek_controls_enabled(state);
     let fraction = if seek_enabled {
@@ -99,7 +118,11 @@ pub(crate) fn seek_bar_with_id(
     }
     hit_div
         .on_children_prepainted(move |children, _window, _cx| {
-            *prepaint_slot.borrow_mut() = children.first().copied();
+            let track_bounds = children.first().copied();
+            *prepaint_slot.borrow_mut() = track_bounds;
+            if let (Some(bounds), Some(out)) = (track_bounds, bounds_out.as_ref()) {
+                out.set(Some(bounds));
+            }
         })
         .id(bar_id)
         .test_support()

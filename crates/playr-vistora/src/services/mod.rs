@@ -38,6 +38,7 @@ pub(crate) use playback::playback_service;
 pub(crate) use playback::player_audio;
 pub(crate) use playback::player_html;
 pub(crate) use playback::player_preferences;
+pub(crate) use playback::player_preview;
 pub(crate) use playback::player_subtitle;
 pub(crate) use playback::range_proxy;
 pub(crate) use playback::ratings_service;

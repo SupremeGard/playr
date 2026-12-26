@@ -37,7 +37,21 @@ impl PlayerShellState {
         self.player_polling = false;
         self.player_ipc_task = None;
         self.embedded_session_generation = self.embedded_session_generation.saturating_add(1);
+        self.dispose_seek_preview();
         self.cancel_subtitle_search();
+    }
+
+    pub(crate) fn dispose_seek_preview(&mut self) {
+        self.preview.cancel();
+        self.preview_debounce_task = None;
+        self.preview_scale_factor = 1.0;
+        #[cfg(feature = "native-player")]
+        {
+            self.preview_results_task = None;
+            self.preview_worker = None;
+        }
+        self.preview_image = None;
+        self.preview_source = None;
     }
 
     pub(crate) fn cancel_subtitle_search(&mut self) {
@@ -317,5 +331,6 @@ impl PlayerShellState {
 impl Drop for PlayerShellState {
     fn drop(&mut self) {
         self.cancel_pending_serve();
+        self.dispose_seek_preview();
     }
 }

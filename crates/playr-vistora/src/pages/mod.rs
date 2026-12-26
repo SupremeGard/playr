@@ -15,6 +15,7 @@ pub(crate) mod player_episodes;
 pub(crate) mod player_menu_panel;
 pub(crate) mod player_mini;
 pub(crate) mod player_panels;
+pub(crate) mod player_preview;
 pub(crate) mod player_seek;
 pub(crate) mod player_transport;
 pub(crate) mod search;

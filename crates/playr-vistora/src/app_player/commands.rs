@@ -274,7 +274,7 @@ impl VistoraView {
             let changed = self.player_ctl.seek_hover != hover;
             if changed || (hover.is_some() && self.player_ctl.last_seek_preview.is_none()) {
                 self.player_ctl.seek_hover = hover;
-                self.update_seek_preview(hover, cx);
+                self.update_seek_preview(hover, window.scale_factor(), cx);
                 cx.notify();
             }
             return;
@@ -297,7 +297,9 @@ impl VistoraView {
             return;
         };
         match group {
-            PlayerCommandGroup::Transport(command) => self.player_command_transport(command, cx),
+            PlayerCommandGroup::Transport(command) => {
+                self.player_command_transport(command, window, cx);
+            }
             PlayerCommandGroup::SubtitleTransport(command) => {
                 self.player_command_subtitle_transport(command, cx);
             }
@@ -473,7 +475,12 @@ impl VistoraView {
         }
     }
 
-    fn player_command_transport(&mut self, command: TransportCommand, cx: &mut Context<Self>) {
+    fn player_command_transport(
+        &mut self,
+        command: TransportCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match command {
             TransportCommand::TogglePlay => {
                 match self.player_ctl.speed_hold.release_click() {
@@ -527,7 +534,7 @@ impl VistoraView {
                 if self.player_ctl.ui.seek_drag.is_some() {
                     let drag = self.player_ctl.ui.seek_drag;
                     let fraction = display_fraction(&self.player_ctl.ui, drag);
-                    self.update_seek_preview(Some(fraction), cx);
+                    self.update_seek_preview(Some(fraction), window.scale_factor(), cx);
                 } else if was_dragging {
                     self.clear_seek_preview(cx);
                     self.player_ctl.seek_hover = None;

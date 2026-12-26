@@ -102,6 +102,7 @@ impl VistoraView {
         let overlay = pages::player::PlayerOverlayPresentation {
             seek_hover: self.player_ctl.seek_hover,
             seek_preview_fallback: capabilities.is_native_surface(),
+            seek_preview_card: self.preview_card(),
         };
         pages::player::render(
             &self.player_ctl.ui,
@@ -111,6 +112,8 @@ impl VistoraView {
                 backdrop,
                 control_density,
                 chrome_bounds: std::rc::Rc::clone(&self.player_chrome_bounds),
+                seek_bar_bounds: std::rc::Rc::clone(&self.player_seek_bounds),
+                viewport_size: window.viewport_size(),
                 overlay,
                 menu: capabilities.menu,
                 subtitle_search_inputs: self

@@ -251,6 +251,15 @@ impl VistoraView {
             seek_run: SeekRun::default(),
             seek_hover: None,
             last_seek_preview: None,
+            preview: crate::services::player_preview::TimelinePreviewState::new(),
+            preview_source: None,
+            preview_image: None,
+            preview_debounce_task: None,
+            preview_scale_factor: 1.0,
+            #[cfg(feature = "native-player")]
+            preview_results_task: None,
+            #[cfg(feature = "native-player")]
+            preview_worker: None,
             speed_hold: SpeedHold::default(),
             last_pointer_activity: Instant::now(),
             last_page_key: String::new(),

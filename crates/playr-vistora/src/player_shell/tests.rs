@@ -44,6 +44,15 @@ pub(crate) fn player_shell_state_fixture() -> PlayerShellState {
         seek_run: SeekRun::default(),
         seek_hover: None,
         last_seek_preview: None,
+        preview: crate::services::player_preview::TimelinePreviewState::new(),
+        preview_source: None,
+        preview_image: None,
+        preview_debounce_task: None,
+        preview_scale_factor: 1.0,
+        #[cfg(feature = "native-player")]
+        preview_results_task: None,
+        #[cfg(feature = "native-player")]
+        preview_worker: None,
         speed_hold: SpeedHold::default(),
         last_pointer_activity: Instant::now(),
         last_page_key: String::new(),
@@ -77,6 +86,48 @@ pub(crate) fn player_shell_state_fixture() -> PlayerShellState {
 mod embedded;
 mod lifecycle;
 mod session;
+
+#[cfg(feature = "native-player")]
+#[test]
+fn terminating_embedded_session_disposes_preview_worker_and_state() {
+    use std::time::Instant;
+
+    use crate::player_backend::PreviewWorker;
+    use crate::services::player_preview::{PreviewEligibility, PreviewHoverTarget};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let clip = dir.path().join("preview.mkv");
+    std::fs::write(&clip, b"fixture").expect("write fixture");
+    let clip_path = clip.to_string_lossy().into_owned();
+    let mut state = player_shell_state_fixture();
+    state.preview_source = Some(clip_path.clone());
+    let (worker, _receiver) = PreviewWorker::spawn(clip_path).expect("spawn preview worker");
+    assert!(worker.is_running(), "preview worker starts running");
+    state.preview_worker = Some(worker);
+    let transition = state.preview.hover(
+        PreviewHoverTarget {
+            fraction: 0.5,
+            time_secs: 30.0,
+            chapter: None,
+        },
+        PreviewEligibility::Frame,
+        Instant::now(),
+    );
+    assert!(transition.schedule_debounce.is_some());
+
+    state.terminate_embedded_session();
+    assert!(
+        state.preview_worker.is_none(),
+        "terminating the embedded session joins and drops the preview worker"
+    );
+    assert!(state.preview_source.is_none());
+    assert!(state.preview_image.is_none());
+    assert_eq!(
+        state.preview.status(),
+        crate::services::player_preview::PreviewStatus::Idle
+    );
+    assert!(state.preview.card().is_none());
+}
 
 #[test]
 fn subtitle_search_cancel_token_is_flipped_and_stale_generation_rejected() {
