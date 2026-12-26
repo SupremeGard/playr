@@ -171,7 +171,7 @@ pub(crate) fn parse_tracks(
             language: map_string(fields, "lang").or_else(|| map_string(fields, "language")),
             codec: map_string(fields, "codec"),
             external_path: map_string(fields, "external-filename"),
-            rotation: map_i64(fields, "rotate").and_then(|value| i32::try_from(value).ok()),
+            rotation: track_rotation(fields).and_then(|value| i32::try_from(value).ok()),
             width: map_dimension(fields, ["w", "demux-w"]),
             height: map_dimension(fields, ["h", "demux-h"]),
             albumart: map_bool(fields, "albumart").unwrap_or(false),
@@ -422,6 +422,46 @@ fn map_i64(entries: &[(String, NodeValue)], key: &str) -> Option<i64> {
     map_value(entries, key).and_then(node_i64)
 }
 
+fn track_rotation(entries: &[(String, NodeValue)]) -> Option<i64> {
+    map_i64(entries, "demux-rotation").or_else(|| map_i64(entries, "rotate"))
+}
+
+pub(crate) fn rotation_from_track_list(node: Option<&NodeValue>, vid: Option<i64>) -> Option<i64> {
+    let Some(NodeValue::Array(entries)) = node else {
+        return None;
+    };
+    let mut first_video = None;
+    for entry in entries {
+        let NodeValue::Map(fields) = entry else {
+            continue;
+        };
+        if map_text(fields, "type") != Some("video") || map_bool(fields, "albumart") == Some(true) {
+            continue;
+        }
+        let selected = map_bool(fields, "selected").unwrap_or(false)
+            || (vid.is_some() && map_i64(fields, "id") == vid);
+        if selected {
+            return track_rotation(fields);
+        }
+        if first_video.is_none() {
+            first_video = Some(track_rotation(fields));
+        }
+    }
+    first_video.flatten()
+}
+
+pub(crate) fn rotation_from_video_params(node: Option<&NodeValue>) -> Option<i64> {
+    let Some(NodeValue::Map(fields)) = node else {
+        return None;
+    };
+    track_rotation(fields)
+}
+
+pub(crate) fn observed_video_rotation(properties: &ObservedProperties) -> Option<i64> {
+    rotation_from_track_list(properties.track_list.as_ref(), properties.vid)
+        .or_else(|| rotation_from_video_params(properties.video_params.as_ref()))
+}
+
 fn map_bool(entries: &[(String, NodeValue)], key: &str) -> Option<bool> {
     map_value(entries, key).and_then(node_bool)
 }
@@ -563,6 +603,7 @@ mod tests {
                 ("w", NodeValue::Int(1920)),
                 ("h", NodeValue::Int(1080)),
                 ("rotate", NodeValue::Int(90)),
+                ("demux-rotation", NodeValue::Int(270)),
                 ("selected", NodeValue::Flag(true)),
             ]),
             map(&[
@@ -600,7 +641,11 @@ mod tests {
         assert_eq!(tracks[0].kind, TrackKind::Video);
         assert_eq!(tracks[0].width, Some(1920));
         assert_eq!(tracks[0].height, Some(1080));
-        assert_eq!(tracks[0].rotation, Some(90));
+        assert_eq!(
+            tracks[0].rotation,
+            Some(270),
+            "track metadata prefers demux-rotation over the legacy rotate field"
+        );
         assert!(tracks[0].selected);
         assert_eq!(tracks[1].language.as_deref(), Some("eng"));
         assert_eq!(tracks[1].title.as_deref(), Some("Commentary"));

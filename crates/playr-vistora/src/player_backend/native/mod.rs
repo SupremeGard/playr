@@ -5,7 +5,9 @@ mod gpu_texture;
 mod library;
 mod observed;
 mod render;
+mod rotation;
 mod session;
+mod sizing;
 mod surface;
 #[cfg(test)]
 mod tests;
@@ -16,7 +18,7 @@ mod wayland_video;
 use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -31,17 +33,33 @@ use super::{
     ProgressiveState, SurfaceKind, SurfaceOpenOutcome, SurfaceOpenRequest, TrackSelection,
     plan_gpu_presentation,
 };
+use render::{
+    FrameMailbox, RenderBackend, frame_signal_channel, gpu_decode_mode, platform_decode_mode,
+};
 #[cfg(target_os = "linux")]
-use render::GpuFrameGate;
-use render::{FrameMailbox, RenderBackend, frame_signal_channel, platform_decode_mode};
+use render::{GpuFrameGate, RenderTarget, SourceFence};
 use session::{
     FatalSlot, NativeCommand, NativeFailure, NativeSource, SessionConfig, SessionHandle,
 };
+use sizing::{FrameLayout, RenderTargetSize};
 use surface::{NativeSurface, NativeTexture};
 #[cfg(target_os = "linux")]
 use wayland_video::WaylandVideoSurface;
 
 const RENDER_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn initial_render_target(window: &Window) -> RenderTargetSize {
+    let viewport = window.viewport_size();
+    RenderTargetSize::from_logical_area_or_fallback(
+        viewport.width.as_f32(),
+        viewport.height.as_f32(),
+        window.scale_factor(),
+    )
+}
+
+fn initial_frame_layout(window: &Window) -> FrameLayout {
+    FrameLayout::new(initial_render_target(window)).unwrap_or_default()
+}
 
 pub(crate) struct NativeBackend {
     surface: Option<Entity<NativeSurface>>,
@@ -110,6 +128,7 @@ impl NativeBackend {
         if self.surface.is_some() {
             self.subtitle_url = subtitle_url.map(str::to_string);
             self.source_token = 0;
+            self.reset_surface_for_source(cx);
             let source = NativeSource {
                 url: url.to_string(),
                 subtitle_url: self.subtitle_url.clone(),
@@ -158,11 +177,14 @@ impl NativeBackend {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(), String> {
-        let gpu_surface = Rc::new(WaylandVideoSurface::connect(window)?);
+        let target = Arc::new(RenderTarget::new(initial_render_target(window)));
+        let gpu_surface = Rc::new(WaylandVideoSurface::connect(window, Arc::clone(&target))?);
+        let decode_mode = gpu_decode_mode();
         let fatal = Arc::new(FatalSlot::new());
         let (signal_tx, signal_rx) = frame_signal_channel();
-        let presented = Arc::new(AtomicBool::new(false));
-        let gate = GpuFrameGate::new(Arc::clone(&presented), signal_tx);
+        let fence = Arc::new(SourceFence::new());
+        let presented = Arc::new(AtomicU64::new(0));
+        let gate = GpuFrameGate::new(Arc::clone(&presented), signal_tx, Arc::clone(&fence));
         let initial_source = NativeSource {
             url: url.to_string(),
             subtitle_url: subtitle_url.map(str::to_string),
@@ -174,6 +196,9 @@ impl NativeBackend {
             render: RenderBackend::WaylandGpu {
                 surface: gpu_surface.render_target(),
                 gate,
+                target,
+                fence: Arc::clone(&fence),
+                decode_mode,
             },
             fatal: Arc::clone(&fatal),
             controls_inset_px: self.controls_inset_px,
@@ -188,7 +213,8 @@ impl NativeBackend {
             NativeSurface::new_wayland_gpu(
                 cx,
                 surface_gpu,
-                Arc::clone(&presented),
+                presented,
+                fence,
                 signal_rx,
                 surface_fatal,
             )
@@ -199,7 +225,10 @@ impl NativeBackend {
         self.subtitle_url = subtitle_url.map(str::to_string);
         self.source_token = 0;
         self.build_outcome = WebViewBuildOutcome::BuiltOk;
-        tracing::info!("native video presentation: wayland-gpu (hwdec=auto-safe)");
+        tracing::info!(
+            "native video presentation: wayland-gpu (hwdec={})",
+            decode_mode.hwdec()
+        );
         tracing::info!("native libmpv player surface ready");
         Ok(())
     }
@@ -211,7 +240,8 @@ impl NativeBackend {
         window: &mut Window,
         cx: &mut App,
     ) -> SurfaceOpenOutcome {
-        let texture = match NativeTexture::new(window) {
+        let layout = initial_frame_layout(window);
+        let texture = match NativeTexture::new(window, layout) {
             Ok(texture) => texture,
             Err(error) => {
                 let error = format!("could not create native video texture: {error}");
@@ -220,7 +250,7 @@ impl NativeBackend {
                 return SurfaceOpenOutcome::Failed { error };
             }
         };
-        let mailbox = Arc::new(FrameMailbox::new());
+        let mailbox = Arc::new(FrameMailbox::with_layout(layout));
         let (signal_tx, signal_rx) = frame_signal_channel();
         let fatal = Arc::new(FatalSlot::new());
         let initial_source = NativeSource {
@@ -256,6 +286,12 @@ impl NativeBackend {
         tracing::info!("native video presentation: software");
         tracing::info!("native libmpv player surface ready");
         SurfaceOpenOutcome::Built
+    }
+
+    fn reset_surface_for_source(&mut self, cx: &mut App) {
+        if let Some(surface) = self.surface.as_ref() {
+            surface.update(cx, NativeSurface::reset_for_source);
+        }
     }
 
     fn request_state_poll(&mut self) -> Option<PlayerStatePoll> {
@@ -452,8 +488,9 @@ impl PlayerBackend for NativeBackend {
         &mut self.progressive
     }
 
-    fn load_progressive_source(&mut self, source: ProgressiveSourceLoad<'_>, _cx: &mut App) {
+    fn load_progressive_source(&mut self, source: ProgressiveSourceLoad<'_>, cx: &mut App) {
         self.source_token = source.source_token;
+        self.reset_surface_for_source(cx);
         let load = NativeSource {
             url: source.url.to_string(),
             subtitle_url: self.subtitle_url.clone(),

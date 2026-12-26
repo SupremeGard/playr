@@ -9,9 +9,11 @@ use super::ffi::{
     Event, MPV_ERROR_AO_INIT_FAILED, MPV_ERROR_VO_INIT_FAILED, Mpv, NodeValue, error_string,
 };
 use super::observed::{
-    ObservedProperties, node_string, observe_properties, parse_chapters, parse_tracks,
+    ObservedProperties, node_string, observe_properties, observed_video_rotation, parse_chapters,
+    parse_tracks,
 };
-use super::render::{DecodeMode, RenderBackend, RenderThread};
+use super::render::{DecodeMode, RenderBackend, RenderThread, SourceControl};
+use super::rotation::{Rotation, RotationMechanism, RotationPlan};
 use crate::services::stream_format_service::mpv_source_path;
 use crate::state::player_ui_state::{
     AssOverride, ChapterUi, MediaInfo, PlayerTrack, RgbaColor, SubtitlePosition, SubtitleStyle,
@@ -446,6 +448,7 @@ fn configure_mpv(mpv: &Mpv, decode_mode: DecodeMode) -> Result<(), String> {
         ("terminal", "no"),
         ("vo", "libmpv"),
         ("hwdec", decode_mode.hwdec()),
+        ("video-rotate", "no"),
         ("pause", "yes"),
         ("audio-display", "no"),
         ("audio-client-name", "VISTORA"),
@@ -529,6 +532,7 @@ struct NativeSession {
     render: Option<RenderThread>,
     mpv: Mpv,
     fatal: Arc<FatalSlot>,
+    source_control: SourceControl,
     properties: ObservedProperties,
     source_token: u64,
     file_loaded: bool,
@@ -539,6 +543,8 @@ struct NativeSession {
     controls_inset_px: f32,
     ended: bool,
     hwdec_current: Option<String>,
+    rotation_mechanism: RotationMechanism,
+    applied_rotation: RotationPlan,
 }
 
 impl NativeSession {
@@ -550,14 +556,27 @@ impl NativeSession {
             controls_inset_px,
         } = config;
         let decode_mode = backend.decode_mode();
+        let rotation_mechanism = backend.rotation_mechanism();
+        let source_control = backend.source_control();
         let mpv = create_mpv(decode_mode)?;
+        if rotation_mechanism == RotationMechanism::VideoRotateProperty {
+            let initial_value = RotationPlan::default().user_video_rotate_property_value();
+            mpv.set_property_string("video-rotate", initial_value)
+                .map_err(NativeFailure::decoder_init)?;
+        }
         observe_properties(&mpv);
         let render =
             RenderThread::spawn(mpv.handle_addr(), backend).map_err(NativeFailure::decoder_init)?;
+        tracing::info!(
+            hwdec = decode_mode.hwdec(),
+            rotation_mechanism = ?rotation_mechanism,
+            "native libmpv decode mode"
+        );
         let mut session = Self {
             render: Some(render),
             mpv,
             fatal,
+            source_control,
             properties: ObservedProperties::default(),
             source_token: 0,
             file_loaded: false,
@@ -568,6 +587,8 @@ impl NativeSession {
             controls_inset_px,
             ended: false,
             hwdec_current: None,
+            rotation_mechanism,
+            applied_rotation: RotationPlan::default(),
         };
         if let Err(error) = session.wait_render_ready() {
             if let Err(cleanup) = session.shutdown_render() {
@@ -669,6 +690,7 @@ impl NativeSession {
         self.apply_subtitle_style_properties();
         self.apply_subtitle_margin();
         self.apply_pending_subtitle();
+        self.refresh_rotation();
     }
 
     fn handle_property_change(&mut self, name: &str, value: NodeValue) {
@@ -678,14 +700,95 @@ impl NativeSession {
                 && current != self.hwdec_current
                 && let Some(value) = &current
             {
-                tracing::info!("native video hardware decode: {value}");
+                if value.eq_ignore_ascii_case("no") {
+                    tracing::info!(
+                        "native video hardware decode unavailable; using software decode"
+                    );
+                } else {
+                    tracing::info!("native video hardware decode: {value}");
+                }
             }
             self.hwdec_current = current;
         }
         if matches!(name, "track-list" | "chapter-list") {
             tracing::info!(property = name, "native observed property updated");
         }
+        let rotation_related = matches!(name, "track-list" | "video-params" | "vid");
         self.properties.apply(name, value);
+        if rotation_related && self.file_loaded {
+            self.refresh_rotation();
+        }
+    }
+
+    fn apply_rotation_plan(&mut self, plan: RotationPlan) {
+        if self.applied_rotation == plan {
+            return;
+        }
+        match self.rotation_mechanism {
+            RotationMechanism::VideoRotateProperty => {
+                let value = plan.user_video_rotate_property_value();
+                if self.applied_rotation.user_video_rotate_property_value() == value {
+                    self.applied_rotation = plan;
+                    let rotation = plan.effective();
+                    if rotation != Rotation::None {
+                        tracing::info!(
+                            rotation_degrees = rotation.degrees(),
+                            property = "video-rotate",
+                            value,
+                            "native video rotation uses container metadata"
+                        );
+                    }
+                    return;
+                }
+                match self.mpv.set_property_string("video-rotate", value) {
+                    Ok(()) => {
+                        self.applied_rotation = plan;
+                        let rotation = plan.effective();
+                        if rotation != Rotation::None {
+                            tracing::info!(
+                                rotation_degrees = rotation.degrees(),
+                                property = "video-rotate",
+                                value,
+                                "native video rotation property applied"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            "native video rotation property video-rotate={value:?} failed: {error}"
+                        );
+                    }
+                }
+            }
+            RotationMechanism::TransposeFilter => {
+                if self.applied_rotation.filter_string() == plan.filter_string() {
+                    self.applied_rotation = plan;
+                    return;
+                }
+                let value = plan.filter_string().unwrap_or("");
+                match self.mpv.set_property_string("vf", value) {
+                    Ok(()) => {
+                        self.applied_rotation = plan;
+                        let rotation = plan.effective();
+                        if rotation != Rotation::None {
+                            tracing::info!(
+                                rotation_degrees = rotation.degrees(),
+                                filter = value,
+                                "native video rotation filter applied"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!("native video rotation filter {value:?} failed: {error}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn refresh_rotation(&mut self) {
+        let metadata = observed_video_rotation(&self.properties);
+        self.apply_rotation_plan(RotationPlan::new(metadata, Rotation::None));
     }
 
     fn apply_subtitle_margin(&self) {
@@ -778,6 +881,10 @@ impl NativeSession {
             .subtitle_url
             .as_deref()
             .and_then(subtitle_source_path);
+        self.apply_rotation_plan(RotationPlan::default());
+        self.properties.track_list = None;
+        self.properties.video_params = None;
+        self.properties.vid = None;
         log_command_error(
             "clear secondary subtitle",
             self.mpv.set_property_string("secondary-sid", "no"),
@@ -786,9 +893,12 @@ impl NativeSession {
         let path = mpv_source_path(&source.url);
         if path.trim().is_empty() {
             self.load_error = Some(NativeFailure::media_load("empty media source"));
+            self.source_control.invalidate();
             return;
         }
-        if let Err(error) = self.mpv.command(&["loadfile", &path, "replace"]) {
+        let load_result = self.mpv.command(&["loadfile", &path, "replace"]);
+        self.source_control.invalidate();
+        if let Err(error) = load_result {
             self.load_error = Some(NativeFailure::media_load(error));
             return;
         }

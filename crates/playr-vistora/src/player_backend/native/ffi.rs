@@ -675,7 +675,11 @@ impl RenderBuffer {
         let capacity = len
             .checked_add(align - 1)
             .ok_or_else(|| "native render buffer size overflow".to_string())?;
-        let bytes = vec![0_u8; capacity];
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(capacity).map_err(|error| {
+            format!("could not allocate native render buffer of {len} bytes: {error}")
+        })?;
+        bytes.resize(capacity, 0);
         let misalignment = bytes.as_ptr().addr() % align;
         let offset = if misalignment == 0 {
             0
@@ -899,7 +903,7 @@ impl SwRenderContext {
             },
         ];
         // SAFETY: self.raw is live; render params point to valid locals and a writable buffer
-        // with the checked size, 64-byte stride, and alignment for the duration of the call.
+        // with the checked size, 64-byte-aligned stride, and alignment for the duration of the call.
         let rc = unsafe {
             (self.library.mpv_render_context_render)(self.raw.as_ptr(), params.as_mut_ptr())
         };

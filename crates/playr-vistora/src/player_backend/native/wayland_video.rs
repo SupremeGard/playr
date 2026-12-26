@@ -9,6 +9,9 @@ use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use super::render::RenderTarget;
+use super::sizing::RenderTargetSize;
+
 use gpui_kit::{Bounds, Pixels, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_backend::client::{Backend, ObjectId};
@@ -166,10 +169,10 @@ impl VideoSubsurface {
         Ok(())
     }
 
-    fn place(&self, left: f64, top: f64, width: f64, height: f64) {
+    fn place(&self, left: f64, top: f64, width: f64, height: f64) -> bool {
         self.drain();
         let Some(rect) = covering(left, top, width, height) else {
-            return;
+            return false;
         };
         let destination = (rect.width, rect.height);
         if self.destination.get() != Some(destination) {
@@ -189,6 +192,7 @@ impl VideoSubsurface {
         self.wanted.set(Some((rect.x, rect.y)));
         self.place_role();
         self.shared.flush();
+        true
     }
 
     fn set_visible(&self, visible: bool) {
@@ -250,10 +254,11 @@ impl VideoSubsurface {
 pub(crate) struct WaylandVideoSurface {
     shared: Arc<SharedSurface>,
     subsurface: VideoSubsurface,
+    target: Arc<RenderTarget>,
 }
 
 impl WaylandVideoSurface {
-    pub(crate) fn connect(window: &Window) -> Result<Self, String> {
+    pub(crate) fn connect(window: &Window, target: Arc<RenderTarget>) -> Result<Self, String> {
         let (display, window_surface) = wayland_handles(window)?;
         // SAFETY: GPUI owns the Wayland display for the whole application lifetime; the
         // wrapping connection is kept in ManuallyDrop so it never closes that display.
@@ -298,7 +303,11 @@ impl WaylandVideoSurface {
             visible: Cell::new(false),
         };
         subsurface.attach(window_surface)?;
-        Ok(Self { shared, subsurface })
+        Ok(Self {
+            shared,
+            subsurface,
+            target,
+        })
     }
 
     pub(crate) fn render_target(&self) -> Arc<SharedSurface> {
@@ -318,7 +327,16 @@ impl WaylandVideoSurface {
         let top = f64::from(bounds.origin.y.as_f32());
         let width = f64::from(bounds.size.width.as_f32());
         let height = f64::from(bounds.size.height.as_f32());
-        self.subsurface.place(left, top, width, height);
+        if !self.subsurface.place(left, top, width, height) {
+            return false;
+        }
+        if let Ok(size) = RenderTargetSize::from_logical_area(
+            bounds.size.width.as_f32(),
+            bounds.size.height.as_f32(),
+            window.scale_factor(),
+        ) {
+            self.target.request(size);
+        }
         true
     }
 

@@ -1,10 +1,9 @@
 use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::component::ActiveTheme as _;
-#[cfg(target_os = "linux")]
 use gpui_kit::fill;
 use gpui_kit::{
     App, Bounds, Context, DevicePixels, DynamicTexture, Element, ElementId, GlobalElementId, Hsla,
@@ -14,57 +13,98 @@ use gpui_kit::{
 
 use super::ffi::RenderBuffer;
 use super::gpu_texture::GpuVideoTexture;
+#[cfg(target_os = "linux")]
+use super::render::INITIAL_REQUIRED_GENERATION;
 use super::render::{
-    FRAME_BYTES, FrameMailbox, FrameSignalReceiver, VIDEO_HEIGHT_PX, VIDEO_STRIDE_U32,
-    VIDEO_WIDTH_PX, force_opaque_alpha,
+    FrameFreshness, FrameMailbox, FrameSignalReceiver, FrameUploadOutcome, SourceFence,
+    force_opaque_alpha, next_required_generation,
 };
 use super::session::{FatalSlot, NativeFailure};
+use super::sizing::FrameLayout;
 #[cfg(target_os = "linux")]
 use super::wayland_video::WaylandVideoSurface;
 
 #[derive(Clone)]
 pub(crate) enum NativeTexture {
     Gpu(Rc<GpuVideoTexture>),
-    Cpu(DynamicTexture),
+    Cpu {
+        texture: DynamicTexture,
+        layout: FrameLayout,
+    },
 }
 
 impl NativeTexture {
-    pub(crate) fn new(window: &mut Window) -> Result<Self, String> {
-        match GpuVideoTexture::new(window) {
+    pub(crate) fn new(window: &mut Window, layout: FrameLayout) -> Result<Self, String> {
+        match GpuVideoTexture::new(window, layout) {
             Ok(texture) => {
                 tracing::info!("native video texture path: gpu-written");
                 Ok(Self::Gpu(Rc::new(texture)))
             }
             Err(error) => {
                 tracing::warn!("native video texture path: cpu-fallback ({error})");
-                Self::new_cpu(window)
+                Self::new_cpu(window, layout)
             }
         }
     }
 
-    fn new_cpu(window: &mut Window) -> Result<Self, String> {
-        let initial = initial_frame_bytes();
+    fn new_cpu(window: &mut Window, layout: FrameLayout) -> Result<Self, String> {
+        let initial = initial_frame_bytes(layout)?;
         window
             .create_dynamic_texture(
-                size(DevicePixels(VIDEO_WIDTH_PX), DevicePixels(VIDEO_HEIGHT_PX)),
+                size(
+                    DevicePixels(layout.width_i32()),
+                    DevicePixels(layout.height_i32()),
+                ),
                 &initial,
-                VIDEO_STRIDE_U32,
+                layout.stride_u32(),
             )
-            .map(Self::Cpu)
+            .map(|texture| Self::Cpu { texture, layout })
             .map_err(|error| error.to_string())
     }
 
+    pub(crate) fn layout(&self) -> FrameLayout {
+        match self {
+            Self::Gpu(texture) => texture.layout(),
+            Self::Cpu { layout, .. } => *layout,
+        }
+    }
+
+    fn resized(&self, window: &mut Window, layout: FrameLayout) -> Result<Self, String> {
+        match self {
+            Self::Gpu(_) => GpuVideoTexture::new(window, layout)
+                .map(|texture| Self::Gpu(Rc::new(texture)))
+                .map_err(|error| format!("GPU texture resize failed: {error}")),
+            Self::Cpu { .. } => Self::new_cpu(window, layout),
+        }
+    }
+
     fn upload(&self, window: &mut Window, pixels: &mut RenderBuffer) -> Result<(), String> {
+        let layout = self.layout();
+        if pixels.len() != layout.frame_bytes() {
+            return Err(format!(
+                "native video frame is {} bytes, expected {}",
+                pixels.len(),
+                layout.frame_bytes()
+            ));
+        }
         match self {
             Self::Gpu(texture) => texture.upload(window, pixels.as_slice()),
-            Self::Cpu(texture) => {
+            Self::Cpu { texture, layout } => {
                 force_opaque_alpha(pixels.as_mut_slice());
                 let bounds = Bounds {
                     origin: point(DevicePixels(0), DevicePixels(0)),
-                    size: size(DevicePixels(VIDEO_WIDTH_PX), DevicePixels(VIDEO_HEIGHT_PX)),
+                    size: size(
+                        DevicePixels(layout.width_i32()),
+                        DevicePixels(layout.height_i32()),
+                    ),
                 };
                 window
-                    .update_dynamic_texture(*texture, bounds, pixels.as_slice(), VIDEO_STRIDE_U32)
+                    .update_dynamic_texture(
+                        *texture,
+                        bounds,
+                        pixels.as_slice(),
+                        layout.stride_u32(),
+                    )
                     .map_err(|error| error.to_string())
             }
         }
@@ -73,23 +113,32 @@ impl NativeTexture {
     fn paint(&self, window: &mut Window, bounds: Bounds<Pixels>) -> Result<(), String> {
         match self {
             Self::Gpu(texture) => texture.paint(window, bounds),
-            Self::Cpu(texture) => window
+            Self::Cpu { texture, .. } => window
                 .paint_dynamic_texture(bounds, *texture)
                 .map_err(|error| error.to_string()),
         }
     }
 
     pub(crate) fn release(&self) {
-        if let Self::Cpu(texture) = self {
+        if let Self::Cpu { texture, .. } = self {
             texture.remove();
         }
     }
 }
 
-fn initial_frame_bytes() -> Vec<u8> {
-    let mut pixels = vec![0_u8; FRAME_BYTES];
-    force_opaque_alpha(&mut pixels);
+fn initial_frame_bytes(layout: FrameLayout) -> Result<Vec<u8>, String> {
+    let mut pixels = Vec::new();
     pixels
+        .try_reserve_exact(layout.frame_bytes())
+        .map_err(|error| {
+            format!(
+                "could not allocate initial native video frame of {} bytes: {error}",
+                layout.frame_bytes()
+            )
+        })?;
+    pixels.resize(layout.frame_bytes(), 0);
+    force_opaque_alpha(&mut pixels);
+    Ok(pixels)
 }
 
 enum SurfaceContent {
@@ -97,12 +146,15 @@ enum SurfaceContent {
         texture: NativeTexture,
         mailbox: Arc<FrameMailbox>,
         uploaded_seq: u64,
+        freshness: FrameFreshness,
         _frame_task: gpui_kit::Task<()>,
     },
     #[cfg(target_os = "linux")]
     WaylandGpu {
         surface: Rc<WaylandVideoSurface>,
-        presented: Arc<AtomicBool>,
+        presented_epoch: Arc<AtomicU64>,
+        required_epoch: u64,
+        fence: Arc<SourceFence>,
         _first_frame_task: gpui_kit::Task<()>,
     },
 }
@@ -122,8 +174,8 @@ impl NativeSurface {
     ) -> Self {
         let task = cx.spawn(async move |this, cx| {
             while signal.recv().await {
-                let updated = this.update_in(cx, |surface, window, _cx| {
-                    surface.upload_latest(window);
+                let updated = this.update_in(cx, |surface, window, cx| {
+                    surface.upload_latest(window, cx);
                 });
                 if updated.is_err() {
                     break;
@@ -135,6 +187,7 @@ impl NativeSurface {
                 texture,
                 mailbox,
                 uploaded_seq: 0,
+                freshness: FrameFreshness::new(),
                 _frame_task: task,
             },
             failure,
@@ -145,30 +198,58 @@ impl NativeSurface {
     pub(crate) fn new_wayland_gpu(
         cx: &mut Context<Self>,
         surface: Rc<WaylandVideoSurface>,
-        presented: Arc<AtomicBool>,
+        presented_epoch: Arc<AtomicU64>,
+        fence: Arc<SourceFence>,
         signal: FrameSignalReceiver,
         failure: Arc<FatalSlot>,
     ) -> Self {
         let task = cx.spawn(async move |this, cx| {
-            if signal.recv().await && this.update(cx, |_surface, cx| cx.notify()).is_err() {
-                tracing::debug!("native GPU surface closed before first frame update");
+            while signal.recv().await {
+                if this.update(cx, |_surface, cx| cx.notify()).is_err() {
+                    tracing::debug!("native GPU surface closed before frame update");
+                    break;
+                }
             }
         });
         Self {
             content: SurfaceContent::WaylandGpu {
                 surface,
-                presented,
+                presented_epoch,
+                required_epoch: INITIAL_REQUIRED_GENERATION,
+                fence,
                 _first_frame_task: task,
             },
             failure,
         }
     }
 
-    fn upload_latest(&mut self, window: &mut Window) {
+    pub(crate) fn reset_for_source(&mut self, cx: &mut Context<Self>) {
+        match &mut self.content {
+            SurfaceContent::Texture {
+                mailbox, freshness, ..
+            } => {
+                freshness.reset_for_source(mailbox.fence().current());
+            }
+            #[cfg(target_os = "linux")]
+            SurfaceContent::WaylandGpu {
+                surface,
+                fence,
+                required_epoch,
+                ..
+            } => {
+                *required_epoch = next_required_generation(*required_epoch, fence.current());
+                surface.set_visible(false);
+            }
+        }
+        cx.notify();
+    }
+
+    fn upload_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let SurfaceContent::Texture {
             texture,
             mailbox,
             uploaded_seq,
+            freshness,
             ..
         } = &mut self.content
         else {
@@ -177,11 +258,48 @@ impl NativeSurface {
         let Some(mut snapshot) = mailbox.take_latest_after(*uploaded_seq) else {
             return;
         };
+        if !freshness.accepts_generation(snapshot.generation) {
+            mailbox.recycle(snapshot.pixels);
+            return;
+        }
+        let mut resized = false;
+        if texture.layout() != snapshot.layout {
+            let previous_layout = texture.layout();
+            match texture.resized(window, snapshot.layout) {
+                Ok(new_texture) => {
+                    texture.release();
+                    *texture = new_texture;
+                    resized = true;
+                    tracing::debug!(
+                        width = snapshot.layout.width(),
+                        height = snapshot.layout.height(),
+                        "native video texture resized"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        width = snapshot.layout.width(),
+                        height = snapshot.layout.height(),
+                        "native video texture resize rejected"
+                    );
+                    mailbox.revert_layout(snapshot.layout, previous_layout);
+                    mailbox.recycle(snapshot.pixels);
+                    return;
+                }
+            }
+        }
         let result = texture.upload(window, &mut snapshot.pixels);
         let seq = snapshot.seq;
         mailbox.recycle(snapshot.pixels);
         match result {
-            Ok(()) => *uploaded_seq = seq,
+            Ok(()) => {
+                *uploaded_seq = seq;
+                let outcome = freshness.mark_frame_uploaded();
+                if outcome == FrameUploadOutcome::BecameVisible || resized {
+                    cx.notify();
+                }
+            }
             Err(error) => {
                 let message = format!("native video texture upload failed: {error}");
                 tracing::error!("{message}");
@@ -203,16 +321,30 @@ impl Render for NativeSurface {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background = cx.theme().background;
         let surface = match &self.content {
-            SurfaceContent::Texture { texture, .. } => {
-                VideoElementSurface::Texture(texture.clone())
-            }
+            SurfaceContent::Texture {
+                texture,
+                mailbox,
+                freshness,
+                ..
+            } => VideoElementSurface::Texture {
+                texture: texture.clone(),
+                mailbox: Arc::clone(mailbox),
+                has_frame: freshness.has_frame(),
+            },
             #[cfg(target_os = "linux")]
             SurfaceContent::WaylandGpu {
-                surface, presented, ..
-            } => VideoElementSurface::WaylandGpu {
-                surface: Rc::clone(surface),
-                presented: presented.load(Ordering::Acquire),
-            },
+                surface,
+                presented_epoch,
+                required_epoch,
+                fence,
+                ..
+            } => {
+                let presented = presented_epoch.load(Ordering::Acquire);
+                VideoElementSurface::WaylandGpu {
+                    surface: Rc::clone(surface),
+                    presented: presented >= *required_epoch && presented == fence.current(),
+                }
+            }
         };
         div().size_full().child(
             VideoSurfaceElement::new(surface, Arc::clone(&self.failure), background).size_full(),
@@ -222,7 +354,11 @@ impl Render for NativeSurface {
 
 #[derive(Clone)]
 enum VideoElementSurface {
-    Texture(NativeTexture),
+    Texture {
+        texture: NativeTexture,
+        mailbox: Arc<FrameMailbox>,
+        has_frame: bool,
+    },
     #[cfg(target_os = "linux")]
     WaylandGpu {
         surface: Rc<WaylandVideoSurface>,
@@ -233,19 +369,15 @@ enum VideoElementSurface {
 struct VideoSurfaceElement {
     surface: VideoElementSurface,
     failure: Arc<FatalSlot>,
-    #[cfg(target_os = "linux")]
     background: Hsla,
     style: StyleRefinement,
 }
 
 impl VideoSurfaceElement {
     fn new(surface: VideoElementSurface, failure: Arc<FatalSlot>, background: Hsla) -> Self {
-        #[cfg(not(target_os = "linux"))]
-        let _ = background;
         Self {
             surface,
             failure,
-            #[cfg(target_os = "linux")]
             background,
             style: StyleRefinement::default(),
         }
@@ -305,14 +437,21 @@ impl Element for VideoSurfaceElement {
         window: &mut Window,
         _cx: &mut App,
     ) {
-        #[cfg(not(target_os = "linux"))]
-        let _ = bounds;
         match &self.surface {
-            VideoElementSurface::Texture(texture) => {
-                if let Err(error) = texture.paint(window, *fitted_bounds) {
-                    let message = format!("native video texture paint failed: {error}");
-                    tracing::warn!("{message}");
-                    self.failure.record(NativeFailure::decoder_init(message));
+            VideoElementSurface::Texture {
+                texture,
+                mailbox,
+                has_frame,
+            } => {
+                request_texture_target(mailbox, window.scale_factor(), *fitted_bounds);
+                if *has_frame {
+                    if let Err(error) = texture.paint(window, *fitted_bounds) {
+                        let message = format!("native video texture paint failed: {error}");
+                        tracing::warn!("{message}");
+                        self.failure.record(NativeFailure::decoder_init(message));
+                    }
+                } else {
+                    paint_rect(window, bounds, self.background);
                 }
             }
             #[cfg(target_os = "linux")]
@@ -326,6 +465,17 @@ impl Element for VideoSurfaceElement {
             }
         }
     }
+}
+
+fn request_texture_target(mailbox: &FrameMailbox, scale_factor: f32, fitted: Bounds<Pixels>) {
+    let Ok(layout) = FrameLayout::from_logical_area(
+        fitted.size.width.as_f32(),
+        fitted.size.height.as_f32(),
+        scale_factor,
+    ) else {
+        return;
+    };
+    mailbox.request_layout(layout);
 }
 
 #[cfg(target_os = "linux")]
@@ -397,7 +547,6 @@ fn pixel_rect(left: f32, right: f32, top: f32, bottom: f32) -> Bounds<Pixels> {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn paint_rect(window: &mut Window, rect: Bounds<Pixels>, color: Hsla) {
     if rect.size.width.as_f32() > 0.0 && rect.size.height.as_f32() > 0.0 {
         window.paint_quad(fill(rect, color));
@@ -454,8 +603,9 @@ mod tests {
 
     #[test]
     fn initial_cpu_frame_is_opaque_black() {
-        let pixels = initial_frame_bytes();
-        assert_eq!(pixels.len(), FRAME_BYTES);
+        let layout = FrameLayout::fallback();
+        let pixels = initial_frame_bytes(layout).expect("fallback frame allocates");
+        assert_eq!(pixels.len(), layout.frame_bytes());
         assert!(
             pixels
                 .as_chunks::<4>()
@@ -464,6 +614,14 @@ mod tests {
                 .all(|pixel| *pixel == [0, 0, 0, 255]),
             "each initial CPU frame pixel must be opaque black"
         );
+    }
+
+    #[test]
+    fn initial_cpu_frame_uses_the_requested_layout_bytes() {
+        let layout =
+            FrameLayout::from_logical_area(500.0, 100.0, 1.0).expect("padded layout is valid");
+        let pixels = initial_frame_bytes(layout).expect("padded frame allocates");
+        assert_eq!(pixels.len(), layout.frame_bytes());
     }
 
     fn assert_fitted(

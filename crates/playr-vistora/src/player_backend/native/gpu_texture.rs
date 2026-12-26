@@ -2,7 +2,7 @@ use gpui_kit::{Bounds, DevicePixels, Pixels, Window, size};
 use gpui_wgpu::wgpu;
 use gpui_wgpu::{WgpuContext, WgpuDynamicTexture, wgpu_context};
 
-use super::render::{FRAME_BYTES, VIDEO_HEIGHT_PX, VIDEO_STRIDE_U32, VIDEO_WIDTH_PX};
+use super::sizing::FrameLayout;
 
 const BLIT_SHADER: &str = "
 struct VertexOutput {
@@ -48,21 +48,19 @@ const fn fragment_entry_point(format: wgpu::TextureFormat) -> Option<&'static st
     }
 }
 
-fn frame_extent() -> Result<wgpu::Extent3d, String> {
-    let width = u32::try_from(VIDEO_WIDTH_PX).map_err(|_| "video width is negative".to_string())?;
-    let height =
-        u32::try_from(VIDEO_HEIGHT_PX).map_err(|_| "video height is negative".to_string())?;
-    Ok(wgpu::Extent3d {
-        width,
-        height,
+const fn frame_extent(layout: FrameLayout) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width: layout.width(),
+        height: layout.height(),
         depth_or_array_layers: 1,
-    })
+    }
 }
 
-fn validate_frame_length(len: usize) -> Result<(), String> {
-    if len != FRAME_BYTES {
+fn validate_frame_length(layout: FrameLayout, len: usize) -> Result<(), String> {
+    if len != layout.frame_bytes() {
         return Err(format!(
-            "native video frame is {len} bytes, expected {FRAME_BYTES}"
+            "native video frame is {len} bytes, expected {}",
+            layout.frame_bytes()
         ));
     }
     Ok(())
@@ -74,11 +72,11 @@ pub(crate) struct GpuVideoTexture {
     staging: wgpu::Texture,
     bind_group: wgpu::BindGroup,
     pipeline: wgpu::RenderPipeline,
-    extent: wgpu::Extent3d,
+    layout: FrameLayout,
 }
 
 impl GpuVideoTexture {
-    pub(crate) fn new(window: &mut Window) -> Result<Self, String> {
+    pub(crate) fn new(window: &mut Window, layout: FrameLayout) -> Result<Self, String> {
         let context = wgpu_context().ok_or_else(|| "wgpu context is unavailable".to_string())?;
         if context.device_lost() {
             return Err("wgpu device is lost".to_string());
@@ -86,11 +84,19 @@ impl GpuVideoTexture {
         let format = context.color_texture_format();
         let entry_point = fragment_entry_point(format)
             .ok_or_else(|| format!("unsupported dynamic texture format {format:?}"))?;
-        let extent = frame_extent()?;
+        let extent = frame_extent(layout);
+        let max_dimension = context.device.limits().max_texture_dimension_2d;
+        if layout.width() > max_dimension || layout.height() > max_dimension {
+            return Err(format!(
+                "native video target {}x{} exceeds the GPU texture limit {max_dimension}",
+                layout.width(),
+                layout.height()
+            ));
+        }
         let target = context
             .create_dynamic_texture(size(
-                DevicePixels(VIDEO_WIDTH_PX),
-                DevicePixels(VIDEO_HEIGHT_PX),
+                DevicePixels(layout.width_i32()),
+                DevicePixels(layout.height_i32()),
             ))
             .map_err(|error| error.to_string())?;
         let device = &context.device;
@@ -105,7 +111,7 @@ impl GpuVideoTexture {
             staging,
             bind_group,
             pipeline,
-            extent,
+            layout,
         };
         texture.clear(window)?;
         Ok(texture)
@@ -115,13 +121,13 @@ impl GpuVideoTexture {
         if self.context.device_lost() {
             return Err("wgpu device is lost".to_string());
         }
-        validate_frame_length(pixels.len())?;
+        validate_frame_length(self.layout, pixels.len())?;
+        let extent = frame_extent(self.layout);
         let device = &self.context.device;
         let queue = &self.context.queue;
         let staging = &self.staging;
         let pipeline = &self.pipeline;
         let bind_group = &self.bind_group;
-        let extent = self.extent;
         self.target
             .render(window, |view| {
                 queue.write_texture(
@@ -134,7 +140,7 @@ impl GpuVideoTexture {
                     pixels,
                     wgpu::TexelCopyBufferLayout {
                         offset: 0,
-                        bytes_per_row: Some(VIDEO_STRIDE_U32),
+                        bytes_per_row: Some(self.layout.stride_u32()),
                         rows_per_image: None,
                     },
                     extent,
@@ -143,6 +149,10 @@ impl GpuVideoTexture {
                 Ok(())
             })
             .map_err(|error| error.to_string())
+    }
+
+    pub(crate) const fn layout(&self) -> FrameLayout {
+        self.layout
     }
 
     pub(crate) fn paint(&self, window: &mut Window, bounds: Bounds<Pixels>) -> Result<(), String> {
@@ -362,18 +372,31 @@ mod tests {
     }
 
     #[test]
-    fn frame_extent_and_length_match_full_video_frame() {
-        let extent = frame_extent().expect("video dimensions are positive");
-        assert_eq!(extent.width, 1920);
-        assert_eq!(extent.height, 1080);
+    fn frame_extent_and_length_match_layout() {
+        let layout =
+            FrameLayout::from_logical_area(1920.0, 1080.0, 2.0).expect("4K target layout is valid");
+        let extent = frame_extent(layout);
+        assert_eq!(extent.width, 3840);
+        assert_eq!(extent.height, 2160);
         assert_eq!(extent.depth_or_array_layers, 1);
-        assert!(validate_frame_length(FRAME_BYTES).is_ok());
+        assert_eq!(layout.stride_u32(), 3840 * 4);
+        assert!(validate_frame_length(layout, layout.frame_bytes()).is_ok());
         assert_eq!(
-            validate_frame_length(FRAME_BYTES - 1),
+            validate_frame_length(layout, layout.frame_bytes() - 1),
             Err(format!(
-                "native video frame is {} bytes, expected {FRAME_BYTES}",
-                FRAME_BYTES - 1
+                "native video frame is {} bytes, expected {}",
+                layout.frame_bytes() - 1,
+                layout.frame_bytes()
             ))
         );
+    }
+
+    #[test]
+    fn frame_layout_pads_rows_to_the_sw_alignment() {
+        let layout =
+            FrameLayout::from_logical_area(500.0, 100.0, 1.0).expect("target layout is valid");
+        assert_eq!(layout.stride_u32(), 2048);
+        assert_eq!(layout.frame_bytes(), 2048 * 100);
+        assert_eq!(layout.stride_u32() % 64, 0);
     }
 }

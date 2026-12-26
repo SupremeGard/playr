@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -10,20 +10,22 @@ use super::egl_video::{EglPresenter, proc_address};
 #[cfg(target_os = "linux")]
 use super::ffi::GlRenderContext;
 use super::ffi::{RenderBuffer, SwRenderContext, UpdateWake, render_update_frame_flag};
+use super::rotation::RotationMechanism;
+use super::sizing::FrameLayout;
+#[cfg(target_os = "linux")]
+use super::sizing::RenderTargetSize;
 #[cfg(target_os = "linux")]
 use super::wayland_video::SharedSurface;
 
-pub(crate) const VIDEO_WIDTH_PX: i32 = 1920;
-pub(crate) const VIDEO_HEIGHT_PX: i32 = 1080;
-pub(crate) const VIDEO_STRIDE: usize = 7680;
-pub(crate) const VIDEO_STRIDE_U32: u32 = 7680;
-pub(crate) const FRAME_BYTES: usize = 8_294_400;
-const SW_ALIGNMENT: usize = 64;
+pub(crate) const SW_ALIGNMENT: usize = 64;
+pub(crate) const HWDEC_ENV: &str = "PLAYR_VISTORA_HWDEC";
 const RENDER_WAIT: Duration = Duration::from_millis(10);
+const MAX_SPARE_BUFFERS: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DecodeMode {
     Software,
+    HardwareCopy,
     HardwareSafe,
 }
 
@@ -31,33 +33,222 @@ impl DecodeMode {
     pub(crate) const fn hwdec(self) -> &'static str {
         match self {
             Self::Software => "no",
+            Self::HardwareCopy => "auto-copy",
             Self::HardwareSafe => "auto-safe",
         }
     }
 }
 
-pub(crate) const fn platform_decode_mode() -> DecodeMode {
+pub(crate) const fn platform_decode_mode_default() -> DecodeMode {
     if cfg!(target_os = "linux") {
-        DecodeMode::Software
+        DecodeMode::HardwareCopy
     } else {
         DecodeMode::HardwareSafe
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const fn gpu_decode_mode_default() -> DecodeMode {
+    DecodeMode::HardwareSafe
+}
+
+pub(crate) fn decode_mode_from_override(value: Option<&str>) -> Option<DecodeMode> {
+    let value = value?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    match value.to_ascii_lowercase().as_str() {
+        "no" | "software" | "off" => Some(DecodeMode::Software),
+        "auto-copy" | "copy" => Some(DecodeMode::HardwareCopy),
+        "auto-safe" | "safe" => Some(DecodeMode::HardwareSafe),
+        _ => None,
+    }
+}
+
+pub(crate) fn decode_mode_with_override(default: DecodeMode, value: Option<&str>) -> DecodeMode {
+    let overridden = decode_mode_from_override(value);
+    if overridden.is_none()
+        && let Some(value) = value.filter(|value| !value.trim().is_empty())
+    {
+        tracing::warn!(
+            env = HWDEC_ENV,
+            value = %value,
+            "ignoring unknown native hardware decode override"
+        );
+    }
+    overridden.unwrap_or(default)
+}
+
+fn decode_mode_from_env(default: DecodeMode) -> DecodeMode {
+    decode_mode_with_override(default, std::env::var(HWDEC_ENV).ok().as_deref())
+}
+
+pub(crate) fn platform_decode_mode() -> DecodeMode {
+    decode_mode_from_env(platform_decode_mode_default())
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn gpu_decode_mode() -> DecodeMode {
+    decode_mode_from_env(gpu_decode_mode_default())
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct SourceFence {
+    generation: AtomicU64,
+}
+
+impl SourceFence {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn current(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn bump(&self) -> u64 {
+        self.generation
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    pub(crate) fn is_current(&self, generation: u64) -> bool {
+        self.current() == generation
+    }
+}
+
+pub(crate) const INITIAL_REQUIRED_GENERATION: u64 = 1;
+
+pub(crate) fn next_required_generation(required: u64, current: u64) -> u64 {
+    required.max(current).saturating_add(1)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrameUploadOutcome {
+    BecameVisible,
+    AlreadyVisible,
+}
+
+#[derive(Debug)]
+pub(crate) struct FrameFreshness {
+    required_generation: u64,
+    has_frame: bool,
+}
+
+impl FrameFreshness {
+    pub(crate) const fn new() -> Self {
+        Self {
+            required_generation: INITIAL_REQUIRED_GENERATION,
+            has_frame: false,
+        }
+    }
+
+    pub(crate) const fn has_frame(&self) -> bool {
+        self.has_frame
+    }
+
+    pub(crate) fn reset_for_source(&mut self, current_generation: u64) {
+        self.required_generation =
+            next_required_generation(self.required_generation, current_generation);
+        self.has_frame = false;
+    }
+
+    pub(crate) const fn accepts_generation(&self, generation: u64) -> bool {
+        generation >= self.required_generation
+    }
+
+    pub(crate) const fn mark_frame_uploaded(&mut self) -> FrameUploadOutcome {
+        if self.has_frame {
+            FrameUploadOutcome::AlreadyVisible
+        } else {
+            self.has_frame = true;
+            FrameUploadOutcome::BecameVisible
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct TargetState {
+    size: RenderTargetSize,
+    rejected: Option<RenderTargetSize>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub(crate) struct RenderTarget {
+    inner: Mutex<TargetState>,
+}
+
+#[cfg(target_os = "linux")]
+impl RenderTarget {
+    pub(crate) const fn new(size: RenderTargetSize) -> Self {
+        Self {
+            inner: Mutex::new(TargetState {
+                size,
+                rejected: None,
+            }),
+        }
+    }
+
+    pub(crate) fn get(&self) -> RenderTargetSize {
+        self.lock().size
+    }
+
+    pub(crate) fn request(&self, size: RenderTargetSize) -> bool {
+        let mut state = self.lock();
+        if state.size == size || state.rejected == Some(size) {
+            return false;
+        }
+        state.rejected = None;
+        state.size = size;
+        true
+    }
+
+    pub(crate) fn fallback_to(&self, previous: RenderTargetSize) -> bool {
+        let mut state = self.lock();
+        let failed = state.size;
+        if failed == previous {
+            return false;
+        }
+        state.rejected = Some(failed);
+        state.size = previous;
+        true
+    }
+
+    fn lock(&self) -> MutexGuard<'_, TargetState> {
+        self.inner
+            .lock()
+            .expect("native render target mutex poisoned")
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) struct GpuFrameGate {
-    pub(crate) presented: Arc<AtomicBool>,
+    pub(crate) presented: Arc<AtomicU64>,
     signal: FrameSignalSender,
+    fence: Arc<SourceFence>,
 }
 
 #[cfg(target_os = "linux")]
 impl GpuFrameGate {
-    pub(crate) const fn new(presented: Arc<AtomicBool>, signal: FrameSignalSender) -> Self {
-        Self { presented, signal }
+    pub(crate) const fn new(
+        presented: Arc<AtomicU64>,
+        signal: FrameSignalSender,
+        fence: Arc<SourceFence>,
+    ) -> Self {
+        Self {
+            presented,
+            signal,
+            fence,
+        }
     }
 
-    fn mark_presented(&self) {
-        if !self.presented.swap(true, Ordering::AcqRel) && self.signal.notify().is_err() {
+    pub(crate) fn mark_presented(&self, epoch: u64) {
+        if !self.fence.is_current(epoch) {
+            return;
+        }
+        if self.presented.swap(epoch, Ordering::AcqRel) != epoch && self.signal.notify().is_err() {
             tracing::debug!("native GPU first-frame signal receiver closed");
         }
     }
@@ -73,6 +264,9 @@ pub(crate) enum RenderBackend {
     WaylandGpu {
         surface: Arc<SharedSurface>,
         gate: GpuFrameGate,
+        target: Arc<RenderTarget>,
+        fence: Arc<SourceFence>,
+        decode_mode: DecodeMode,
     },
 }
 
@@ -81,7 +275,44 @@ impl RenderBackend {
         match self {
             Self::Software { decode_mode, .. } => *decode_mode,
             #[cfg(target_os = "linux")]
-            Self::WaylandGpu { .. } => DecodeMode::HardwareSafe,
+            Self::WaylandGpu { decode_mode, .. } => *decode_mode,
+        }
+    }
+
+    pub(crate) const fn rotation_mechanism(&self) -> RotationMechanism {
+        match self {
+            Self::Software { .. } => RotationMechanism::select(false),
+            #[cfg(target_os = "linux")]
+            Self::WaylandGpu { .. } => RotationMechanism::select(true),
+        }
+    }
+
+    pub(crate) fn source_control(&self) -> SourceControl {
+        match self {
+            Self::Software { mailbox, .. } => SourceControl::Mailbox(Arc::clone(mailbox)),
+            #[cfg(target_os = "linux")]
+            Self::WaylandGpu { fence, .. } => SourceControl::Fence(Arc::clone(fence)),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum SourceControl {
+    Mailbox(Arc<FrameMailbox>),
+    #[cfg(target_os = "linux")]
+    Fence(Arc<SourceFence>),
+}
+
+impl SourceControl {
+    pub(crate) fn invalidate(&self) {
+        match self {
+            Self::Mailbox(mailbox) => {
+                mailbox.invalidate();
+            }
+            #[cfg(target_os = "linux")]
+            Self::Fence(fence) => {
+                fence.bump();
+            }
         }
     }
 }
@@ -89,11 +320,30 @@ impl RenderBackend {
 #[derive(Debug)]
 pub(crate) struct FrameSnapshot {
     pub(crate) seq: u64,
+    pub(crate) generation: u64,
+    pub(crate) layout: FrameLayout,
     pub(crate) pixels: RenderBuffer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PublishOutcome {
+    Accepted,
+    StaleGeneration,
+    LayoutMismatch,
+}
+
+#[derive(Debug)]
+pub(crate) struct FrameLease {
+    pub(crate) generation: u64,
+    pub(crate) layout: FrameLayout,
+    pub(crate) buffer: RenderBuffer,
 }
 
 #[derive(Debug, Default)]
 struct MailboxState {
+    layout: FrameLayout,
+    pending_layout: Option<FrameLayout>,
+    rejected_layout: Option<FrameLayout>,
     latest: Option<FrameSnapshot>,
     spare: Vec<RenderBuffer>,
 }
@@ -101,43 +351,180 @@ struct MailboxState {
 #[derive(Debug)]
 pub(crate) struct FrameMailbox {
     inner: Mutex<MailboxState>,
+    fence: Arc<SourceFence>,
 }
 
 impl FrameMailbox {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
+        Self::with_layout(FrameLayout::fallback())
+    }
+
+    pub(crate) fn with_layout(layout: FrameLayout) -> Self {
         Self {
-            inner: Mutex::new(MailboxState::default()),
+            inner: Mutex::new(MailboxState {
+                layout,
+                ..MailboxState::default()
+            }),
+            fence: Arc::new(SourceFence::new()),
         }
     }
 
-    pub(crate) fn acquire_buffer(&self) -> Result<RenderBuffer, String> {
-        let spare = {
-            let mut state = self.lock_state();
-            state.spare.pop()
-        };
-        spare.map_or_else(|| RenderBuffer::new_zeroed(FRAME_BYTES, SW_ALIGNMENT), Ok)
+    pub(crate) fn fence(&self) -> Arc<SourceFence> {
+        Arc::clone(&self.fence)
     }
 
-    pub(crate) fn publish(&self, seq: u64, frame: RenderBuffer) -> Result<(), String> {
-        if frame.len() != FRAME_BYTES {
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> FrameLayout {
+        self.lock_state().layout
+    }
+
+    pub(crate) fn request_layout(&self, layout: FrameLayout) {
+        let mut state = self.lock_state();
+        if layout == state.layout {
+            if state.rejected_layout != Some(layout) {
+                state.pending_layout = None;
+            }
+            return;
+        }
+        if state.pending_layout == Some(layout) || state.rejected_layout == Some(layout) {
+            return;
+        }
+        state.rejected_layout = None;
+        state.pending_layout = Some(layout);
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.fence.current()
+    }
+
+    pub(crate) fn revert_layout(&self, rejected: FrameLayout, restore: FrameLayout) {
+        let mut state = self.lock_state();
+        state.rejected_layout = Some(rejected);
+        if state.layout == rejected && restore != rejected {
+            state.pending_layout = Some(restore);
+        }
+    }
+
+    pub(crate) fn try_apply_pending_layout(&self) -> Result<bool, String> {
+        let pending = {
+            let mut state = self.lock_state();
+            let Some(pending) = state.pending_layout else {
+                return Ok(false);
+            };
+            if pending == state.layout {
+                state.pending_layout = None;
+                drop(state);
+                return Ok(false);
+            }
+            drop(state);
+            pending
+        };
+        let buffer = match RenderBuffer::new_zeroed(pending.frame_bytes(), SW_ALIGNMENT) {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                let mut state = self.lock_state();
+                if state.pending_layout == Some(pending) {
+                    state.pending_layout = None;
+                    state.rejected_layout = Some(pending);
+                }
+                drop(state);
+                return Err(format!(
+                    "could not allocate native video target {}x{} ({} bytes): {error}",
+                    pending.width(),
+                    pending.height(),
+                    pending.frame_bytes()
+                ));
+            }
+        };
+        let mut state = self.lock_state();
+        if state.pending_layout != Some(pending) {
+            return Ok(false);
+        }
+        state.layout = pending;
+        state.pending_layout = None;
+        state.latest = None;
+        state
+            .spare
+            .retain(|buffer| buffer.len() == pending.frame_bytes());
+        push_spare(&mut state, buffer);
+        drop(state);
+        Ok(true)
+    }
+
+    pub(crate) fn acquire_frame(&self) -> Result<FrameLease, String> {
+        let layout = {
+            let mut state = self.lock_state();
+            let layout = state.layout;
+            while let Some(buffer) = state.spare.pop() {
+                if buffer.len() == layout.frame_bytes() {
+                    return Ok(FrameLease {
+                        generation: self.fence.current(),
+                        layout,
+                        buffer,
+                    });
+                }
+            }
+            layout
+        };
+        let buffer = RenderBuffer::new_zeroed(layout.frame_bytes(), SW_ALIGNMENT)?;
+        Ok(FrameLease {
+            generation: self.fence.current(),
+            layout,
+            buffer,
+        })
+    }
+
+    pub(crate) fn publish(
+        &self,
+        generation: u64,
+        seq: u64,
+        layout: FrameLayout,
+        frame: RenderBuffer,
+    ) -> Result<PublishOutcome, String> {
+        if frame.len() != layout.frame_bytes() {
             return Err(format!(
-                "native video frame is {} bytes, expected {FRAME_BYTES}",
-                frame.len()
+                "native video frame is {} bytes, expected {}",
+                frame.len(),
+                layout.frame_bytes()
             ));
         }
+        let current = self.fence.current();
         let mut state = self.lock_state();
-        if let Some(previous) = state.latest.replace(FrameSnapshot { seq, pixels: frame }) {
-            state.spare.push(previous.pixels);
+        if generation != current {
+            if layout == state.layout {
+                push_spare(&mut state, frame);
+            }
+            drop(state);
+            return Ok(PublishOutcome::StaleGeneration);
+        }
+        if layout != state.layout {
+            drop(state);
+            return Ok(PublishOutcome::LayoutMismatch);
+        }
+        let snapshot = FrameSnapshot {
+            seq,
+            generation,
+            layout,
+            pixels: frame,
+        };
+        if let Some(previous) = state.latest.replace(snapshot) {
+            push_spare(&mut state, previous.pixels);
         }
         drop(state);
-        Ok(())
+        Ok(PublishOutcome::Accepted)
     }
 
     pub(crate) fn take_latest_after(&self, uploaded_seq: u64) -> Option<FrameSnapshot> {
+        let current = self.fence.current();
         let mut state = self.lock_state();
         let snapshot = state.latest.take()?;
-        if snapshot.seq <= uploaded_seq || snapshot.pixels.len() != FRAME_BYTES {
-            recycle_buffer(&mut state, snapshot.pixels);
+        if snapshot.seq <= uploaded_seq
+            || snapshot.generation != current
+            || snapshot.layout != state.layout
+            || snapshot.pixels.len() != state.layout.frame_bytes()
+        {
+            push_spare(&mut state, snapshot.pixels);
             drop(state);
             return None;
         }
@@ -147,7 +534,17 @@ impl FrameMailbox {
 
     pub(crate) fn recycle(&self, buffer: RenderBuffer) {
         let mut state = self.lock_state();
-        recycle_buffer(&mut state, buffer);
+        push_spare(&mut state, buffer);
+    }
+
+    pub(crate) fn invalidate(&self) -> u64 {
+        let generation = self.fence.bump();
+        let mut state = self.lock_state();
+        if let Some(snapshot) = state.latest.take() {
+            push_spare(&mut state, snapshot.pixels);
+        }
+        drop(state);
+        generation
     }
 
     fn lock_state(&self) -> MutexGuard<'_, MailboxState> {
@@ -157,10 +554,14 @@ impl FrameMailbox {
     }
 }
 
-fn recycle_buffer(state: &mut MailboxState, buffer: RenderBuffer) {
-    if buffer.len() == FRAME_BYTES {
-        state.spare.push(buffer);
+fn push_spare(state: &mut MailboxState, buffer: RenderBuffer) {
+    if buffer.len() != state.layout.frame_bytes() {
+        return;
     }
+    if state.spare.len() >= MAX_SPARE_BUFFERS {
+        state.spare.remove(0);
+    }
+    state.spare.push(buffer);
 }
 
 pub(crate) fn force_opaque_alpha(pixels: &mut [u8]) {
@@ -363,19 +764,14 @@ fn run_render_thread(job: RenderJob) -> Result<(), String> {
             decode_mode: _,
         } => run_software_thread(context, mailbox, signal),
         #[cfg(target_os = "linux")]
-        RenderBackend::WaylandGpu { surface, gate } => {
-            run_wayland_gpu_thread(context, surface, gate)
-        }
+        RenderBackend::WaylandGpu {
+            surface,
+            gate,
+            target,
+            fence,
+            decode_mode: _,
+        } => run_wayland_gpu_thread(context, surface, gate, target, fence),
     }
-}
-
-fn setup_software_render(
-    context: &ThreadContext,
-    mailbox: &FrameMailbox,
-) -> Result<(RenderBuffer, SwRenderContext), String> {
-    let frame = mailbox.acquire_buffer()?;
-    let render_context = create_sw_render_context(context.mpv_addr, Arc::clone(&context.wake))?;
-    Ok((frame, render_context))
 }
 
 fn run_software_thread(
@@ -383,28 +779,54 @@ fn run_software_thread(
     mailbox: Arc<FrameMailbox>,
     signal: FrameSignalSender,
 ) -> Result<(), String> {
-    let (mut frame, render_context) = match setup_software_render(&context, &mailbox) {
-        Ok(pair) => {
+    let render_context = match create_sw_render_context(context.mpv_addr, Arc::clone(&context.wake))
+    {
+        Ok(render_context) => {
             report_ready(&context.ready_tx, Ok(()))?;
-            pair
+            render_context
         }
         Err(error) => return report_ready(&context.ready_tx, Err(error)),
     };
     let mut sequence = 0_u64;
+    let mut last_rendered_generation = None;
     while !context.stop.load(Ordering::Acquire) {
         context.wake.wait_timeout(RENDER_WAIT);
         if context.stop.load(Ordering::Acquire) {
             break;
         }
+        let generation = mailbox.generation();
+        let layout_changed = match mailbox.try_apply_pending_layout() {
+            Ok(changed) => changed,
+            Err(error) => {
+                tracing::warn!(%error, "native software render target resize rejected");
+                false
+            }
+        };
         let flags = render_context.update();
-        if flags & render_update_frame_flag() == 0 {
+        let can_redraw_current = layout_changed && last_rendered_generation == Some(generation);
+        if flags & render_update_frame_flag() == 0 && !can_redraw_current {
             continue;
         }
-        render_context.render(VIDEO_WIDTH_PX, VIDEO_HEIGHT_PX, &mut frame, VIDEO_STRIDE)?;
+        let mut lease = mailbox.acquire_frame()?;
+        render_context.render(
+            lease.layout.width_i32(),
+            lease.layout.height_i32(),
+            &mut lease.buffer,
+            lease.layout.stride_usize(),
+        )?;
         sequence = sequence.saturating_add(1);
-        mailbox.publish(sequence, frame)?;
-        frame = mailbox.acquire_buffer()?;
-        signal.notify()?;
+        let generation = lease.generation;
+        let layout = lease.layout;
+        let outcome = mailbox.publish(generation, sequence, layout, lease.buffer)?;
+        match outcome {
+            PublishOutcome::Accepted => {
+                last_rendered_generation = Some(generation);
+                signal.notify()?;
+            }
+            PublishOutcome::StaleGeneration | PublishOutcome::LayoutMismatch => {
+                tracing::debug!(?outcome, "native software frame dropped before publish");
+            }
+        }
     }
     Ok(())
 }
@@ -414,6 +836,8 @@ fn run_wayland_gpu_thread(
     context: ThreadContext,
     surface: Arc<SharedSurface>,
     gate: GpuFrameGate,
+    target: Arc<RenderTarget>,
+    fence: Arc<SourceFence>,
 ) -> Result<(), String> {
     let mut presenter = match EglPresenter::new(&surface) {
         Ok(presenter) => presenter,
@@ -424,7 +848,15 @@ fn run_wayland_gpu_thread(
         Err(error) => return report_ready(&context.ready_tx, Err(error)),
     };
     report_ready(&context.ready_tx, Ok(()))?;
-    let result = run_wayland_gpu_loop(&context, &mut presenter, &render_context, &surface, &gate);
+    let result = run_wayland_gpu_loop(
+        &context,
+        &mut presenter,
+        &render_context,
+        &surface,
+        &gate,
+        &target,
+        &fence,
+    );
     drop(render_context);
     drop(presenter);
     result
@@ -437,24 +869,56 @@ fn run_wayland_gpu_loop(
     render_context: &GlRenderContext,
     surface: &SharedSurface,
     gate: &GpuFrameGate,
+    target: &RenderTarget,
+    fence: &SourceFence,
 ) -> Result<(), String> {
-    let width =
-        u32::try_from(VIDEO_WIDTH_PX).map_err(|_| "native video width is negative".to_string())?;
-    let height = u32::try_from(VIDEO_HEIGHT_PX)
-        .map_err(|_| "native video height is negative".to_string())?;
+    let mut active = None;
+    let mut force_render = false;
+    let mut rendered_epoch = None;
     while !context.stop.load(Ordering::Acquire) {
         context.wake.wait_timeout(RENDER_WAIT);
         if context.stop.load(Ordering::Acquire) {
             break;
         }
+        let desired = target.get();
+        let size = if active == Some(desired) {
+            desired
+        } else {
+            let had_current_frame = rendered_epoch.is_some_and(|epoch| fence.is_current(epoch));
+            match presenter.begin(desired.width(), desired.height()) {
+                Ok(()) => {
+                    active = Some(desired);
+                    force_render = had_current_frame;
+                    desired
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        width = desired.width(),
+                        height = desired.height(),
+                        "native GPU render target resize rejected"
+                    );
+                    let previous = active.unwrap_or(RenderTargetSize::FALLBACK);
+                    if desired == previous || !target.fallback_to(previous) {
+                        return Err(error);
+                    }
+                    continue;
+                }
+            }
+        };
+        let epoch = fence.current();
         let flags = render_context.update();
-        if flags & render_update_frame_flag() == 0 {
+        if flags & render_update_frame_flag() == 0 && !force_render {
             continue;
         }
-        presenter.begin(width, height)?;
-        render_context.render_to_default_framebuffer(VIDEO_WIDTH_PX, VIDEO_HEIGHT_PX)?;
+        render_context.render_to_default_framebuffer(size.width_i32(), size.height_i32())?;
+        force_render = false;
+        if !fence.is_current(epoch) {
+            continue;
+        }
         if presenter.present(surface) {
-            gate.mark_presented();
+            rendered_epoch = Some(epoch);
+            gate.mark_presented(epoch);
         }
     }
     Ok(())
