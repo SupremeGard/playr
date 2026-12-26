@@ -2,6 +2,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+use super::capture::CapturePreferences;
+
 pub(crate) const EQ_BAND_COUNT: usize = 10;
 pub(crate) const EQ_BAND_MIN_DB: f32 = -12.0;
 pub(crate) const EQ_BAND_MAX_DB: f32 = 12.0;
@@ -97,6 +99,7 @@ pub(crate) struct PlayerPreferences {
     pub(crate) audio: AudioPreferences,
     pub(crate) audio_effects: AudioEffects,
     pub(crate) playback: PlaybackExtras,
+    pub(crate) capture: CapturePreferences,
 }
 
 impl PlayerPreferences {
@@ -107,6 +110,7 @@ impl PlayerPreferences {
             audio: self.audio.sanitized(),
             audio_effects: self.audio_effects.sanitized(),
             playback: self.playback.sanitized(),
+            capture: self.capture.sanitized(),
         }
     }
 
@@ -127,6 +131,7 @@ impl PlayerPreferences {
             audio: parse_section(object.get("audio"), AudioPreferences::sanitized),
             audio_effects: parse_section(object.get("audio_effects"), AudioEffects::sanitized),
             playback: parse_section(object.get("playback"), PlaybackExtras::sanitized),
+            capture: parse_section(object.get("capture"), CapturePreferences::sanitized),
         }
     }
 
@@ -1056,6 +1061,48 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn capture_preferences_defaults_sanitize_and_roundtrip() {
+        use crate::services::playback::capture::ScreenshotFormat;
+
+        let defaults = PlayerPreferences::default();
+        assert_eq!(defaults.capture, CapturePreferences::default());
+        let custom = PlayerPreferences {
+            capture: CapturePreferences {
+                format: ScreenshotFormat::Jpeg,
+                screenshots_folder: Some("  /shots\u{0007}\n ".to_string()),
+                recordings_folder: Some("   ".to_string()),
+                include_subtitles: false,
+                show_buttons: false,
+            },
+            ..PlayerPreferences::default()
+        };
+        let value = custom.to_json_value();
+        assert_eq!(value["capture"]["format"], "jpeg");
+        assert_eq!(value["capture"]["screenshots_folder"], "/shots");
+        assert_eq!(
+            value["capture"]["recordings_folder"],
+            serde_json::Value::Null
+        );
+        assert_eq!(value["capture"]["include_subtitles"], false);
+        assert_eq!(value["capture"]["show_buttons"], false);
+        assert_eq!(
+            PlayerPreferences::from_json_value(Some(&value)),
+            custom.sanitized()
+        );
+
+        let legacy = PlayerPreferences::from_json_value(Some(&json!({
+            "capture": { "format": "webp" }
+        })));
+        assert_eq!(legacy.capture, CapturePreferences::default());
+        let partial = PlayerPreferences::from_json_value(Some(&json!({
+            "capture": { "format": "jpeg", "include_subtitles": false }
+        })));
+        assert_eq!(partial.capture.format, ScreenshotFormat::Jpeg);
+        assert!(!partial.capture.include_subtitles);
+        assert!(partial.capture.show_buttons);
+    }
+
+    #[test]
     fn defaults_are_flat_and_neutral() {
         let defaults = PlayerPreferences::default();
         assert_eq!(defaults.video.aspect, AspectRatio::Auto);
@@ -1208,6 +1255,7 @@ mod tests {
                 seek_step_secs: 12,
                 ..PlaybackExtras::default()
             },
+            capture: CapturePreferences::default(),
         }
         .sanitized();
         assert_eq!(raw.video.brightness, 1.0);
@@ -1393,11 +1441,22 @@ mod tests {
                 exact_seek: true,
                 seek_step_secs: 30,
             },
+            capture: CapturePreferences {
+                format: crate::services::playback::capture::ScreenshotFormat::Jpeg,
+                screenshots_folder: Some("/shots".to_string()),
+                recordings_folder: Some("/recordings".to_string()),
+                include_subtitles: false,
+                show_buttons: false,
+            },
         };
         let value = custom.to_json_value();
         assert_eq!(value["video"]["aspect"], "standard16x9");
         assert_eq!(value["playback"]["seek_step_secs"], 30);
-        assert_eq!(PlayerPreferences::from_json_value(Some(&value)), custom);
+        assert_eq!(value["capture"]["format"], "jpeg");
+        assert_eq!(
+            PlayerPreferences::from_json_value(Some(&value)),
+            custom.sanitized()
+        );
 
         let partial = PlayerPreferences::from_json_value(Some(&json!({
             "video": { "brightness": 2.0 },

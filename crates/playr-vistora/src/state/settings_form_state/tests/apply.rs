@@ -131,6 +131,22 @@ fn settings_apply_subtitle_and_audio_prefs_store_sanitized(cx: &mut gpui_kit::Te
 
 #[cfg(feature = "vistora-tests")]
 #[gpui_kit::test]
+fn settings_apply_capture_preferences_store_values(cx: &mut gpui_kit::TestAppContext) {
+    let mut state = settings_form_state_fixture(cx);
+    state.apply_capture_format_pref(crate::state::player_ui_state::ScreenshotFormat::Jpeg);
+    state.apply_capture_include_subtitles_pref(false);
+    state.apply_capture_show_buttons_pref(false);
+    let capture = &state.settings.player_preferences.capture;
+    assert_eq!(
+        capture.format,
+        crate::state::player_ui_state::ScreenshotFormat::Jpeg
+    );
+    assert!(!capture.include_subtitles);
+    assert!(!capture.show_buttons);
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
 fn settings_apply_catalog_filters_normalizes(cx: &mut gpui_kit::TestAppContext) {
     let mut state = settings_form_state_fixture(cx);
     let filters = super::CatalogFilters {

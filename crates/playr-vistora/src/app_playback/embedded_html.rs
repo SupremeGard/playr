@@ -453,6 +453,7 @@ impl VistoraView {
                 .capabilities()
                 .supports(super::super::player_backend::PlayerCapability::VideoAdjustments),
             audio_capabilities: self.player_ctl.backend.capabilities().audio(),
+            capture_capabilities: self.player_ctl.backend.capabilities().capture(),
             ..seeded.ui
         };
         (seeded.audio_track.is_some(), seeded.speed)

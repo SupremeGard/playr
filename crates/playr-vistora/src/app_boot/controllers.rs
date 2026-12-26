@@ -200,6 +200,8 @@ impl VistoraView {
             settings_vpn: inputs.vpn,
             settings_artwork_cap: inputs.artwork_cap,
             settings_backup_path: inputs.backup_path,
+            settings_capture_screenshots: inputs.capture_screenshots_folder,
+            settings_capture_recordings: inputs.capture_recordings_folder,
             storage_confirm: None,
             storage_message: None,
             page_scroll: gpui_kit::ScrollHandle::new(),

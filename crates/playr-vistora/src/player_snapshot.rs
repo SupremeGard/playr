@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use super::services::playback_decision::{self, FallbackReason, MediaErrorKind};
 use super::state::player_ui_state::{
-    AudioObserved, AudioOutputDevice, AudioOutputDeviceSelection, ChapterUi, MediaInfo,
-    PlayerTrack, PlayerUiState, TrackId, TrackKind, clamp_speed,
+    AudioObserved, AudioOutputDevice, AudioOutputDeviceSelection, BackendRecordingState, ChapterUi,
+    MediaInfo, PlayerTrack, PlayerUiState, TrackId, TrackKind, clamp_speed,
 };
 
 const MAX_SNAPSHOT_TRACKS: usize = 64;
@@ -187,6 +187,7 @@ pub(crate) struct PlayerSnapshot {
     pub(crate) tracks: Option<Vec<PlayerTrack>>,
     pub(crate) chapters: Option<Vec<ChapterUi>>,
     pub(crate) media_info: Option<MediaInfo>,
+    pub(crate) recording: Option<BackendRecordingState>,
     pub(crate) menu_events: Vec<MenuActionEvent>,
 }
 
@@ -231,6 +232,7 @@ pub(crate) const fn snapshot_fixture(
         tracks: None,
         chapters: None,
         media_info: None,
+        recording: None,
         menu_events: Vec::new(),
     }
 }
@@ -367,6 +369,9 @@ pub(crate) fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot
         tracks: parse_snapshot_tracks(state),
         chapters: parse_snapshot_chapters(state),
         media_info: parse_snapshot_media_info(state),
+        recording: state
+            .get("recording")
+            .and_then(BackendRecordingState::from_json),
         menu_events: parse_menu_events(state),
     }
 }

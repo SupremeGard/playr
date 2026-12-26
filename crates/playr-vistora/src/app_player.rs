@@ -1,3 +1,4 @@
+mod capture;
 mod commands;
 mod episodes;
 mod ipc;

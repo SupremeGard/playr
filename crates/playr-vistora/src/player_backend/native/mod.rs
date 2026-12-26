@@ -6,6 +6,7 @@ mod gpu_texture;
 mod library;
 mod observed;
 mod preview;
+mod recording;
 mod render;
 mod rotation;
 mod session;
@@ -36,10 +37,10 @@ use crate::state::player_ui_state::{
 
 use super::super::services::diagnostics_service::WebViewBuildOutcome;
 use super::{
-    BackendCapabilities, GpuPresentationPlan, IpcCommands, PlayerBackend, PlayerLoopAction,
-    PlayerPrefsApply, PlayerStatePayload, PlayerStatePoll, PresentationMode, ProgressiveSourceLoad,
-    ProgressiveState, SurfaceKind, SurfaceOpenOutcome, SurfaceOpenRequest, TrackSelection,
-    plan_gpu_presentation,
+    BackendCapabilities, CaptureAction, CapturePending, GpuPresentationPlan, IpcCommands,
+    PlayerBackend, PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload, PlayerStatePoll,
+    PresentationMode, ProgressiveSourceLoad, ProgressiveState, SurfaceKind, SurfaceOpenOutcome,
+    SurfaceOpenRequest, TrackSelection, plan_gpu_presentation,
 };
 use render::{
     FrameMailbox, RenderBackend, frame_signal_channel, gpu_decode_mode, platform_decode_mode,
@@ -513,6 +514,14 @@ impl PlayerBackend for NativeBackend {
         }
         self.controls_inset_px = inset_px;
         self.send_command(NativeCommand::SetControlsInset(inset_px));
+    }
+
+    fn capture(&mut self, action: CaptureAction) -> Option<CapturePending> {
+        let session = self.session.as_ref()?;
+        let (reply, receiver) = gpui_kit::base::async_util::unbounded();
+        session
+            .send(NativeCommand::Capture { action, reply })
+            .then_some(receiver)
     }
 
     fn resume_playback(&mut self, position_secs: f64, _cx: &mut App) {

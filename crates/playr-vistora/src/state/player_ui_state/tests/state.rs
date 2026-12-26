@@ -385,3 +385,51 @@ fn two_titles_cannot_share_drag_state() {
     assert_eq!(b.seek_drag, None);
     assert_eq!(a.seek_drag, a_drag);
 }
+
+#[test]
+fn capture_availability_tracks_capabilities_setting_and_active_recording() {
+    let mut state = PlayerUiState::new("Capture Availability");
+    assert!(!state.screenshot_controls_available());
+    assert!(!state.clipboard_controls_available());
+    assert!(!state.recording_controls_available());
+
+    state.capture_capabilities = CaptureCapabilities::all();
+    assert!(state.screenshot_controls_available());
+    assert!(state.clipboard_controls_available());
+    assert!(state.recording_controls_available());
+
+    state.preferences.capture.show_buttons = false;
+    assert!(!state.screenshot_controls_available());
+    assert!(!state.clipboard_controls_available());
+    assert!(
+        !state.recording_controls_available(),
+        "idle recording controls follow show-buttons visibility"
+    );
+
+    state
+        .recording
+        .begin_start(std::path::PathBuf::from("/tmp/active.mkv"));
+    assert!(
+        state.recording_controls_available(),
+        "active recording keeps its stop control even when show-buttons is off"
+    );
+    assert!(!state.screenshot_controls_available());
+    assert!(!state.clipboard_controls_available());
+    assert!(state.recording.start_succeeded(std::time::Instant::now()));
+    assert!(state.recording_controls_available());
+    state.recording.begin_stop();
+    assert!(state.recording_controls_available());
+    assert!(!state.recording.can_toggle());
+    state.recording.stop_failed();
+    assert!(
+        !state.recording_controls_available(),
+        "after stopping, recording controls hide again"
+    );
+
+    state.preferences.capture.show_buttons = true;
+    assert!(state.screenshot_controls_available());
+    state.can_embed = false;
+    assert!(!state.screenshot_controls_available());
+    assert!(!state.clipboard_controls_available());
+    assert!(!state.recording_controls_available());
+}

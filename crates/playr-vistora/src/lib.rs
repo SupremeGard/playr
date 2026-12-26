@@ -50,8 +50,8 @@ mod theme;
 #[cfg(feature = "vistora-tests")]
 pub mod test_api {
     pub use super::accessors::{
-        TestCatalogKind, TestCatalogRow, TestCatalogSeed, TestExploreRemoteSeed, TestExploreSource,
-        TestHomeCounts,
+        TestCaptureSettings, TestCatalogKind, TestCatalogRow, TestCatalogSeed,
+        TestExploreRemoteSeed, TestExploreSource, TestHomeCounts,
     };
     pub use super::app::VistoraView;
     pub use super::navigation::{Page, bind_keys};

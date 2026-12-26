@@ -62,6 +62,16 @@ impl PlayerShellState {
             &mut self.player_rate,
             sync_prefs,
         );
+        if let Some(recording) = snapshot.recording.as_ref()
+            && let Some(note) = self.ui.recording.apply_backend_state(Some(recording))
+        {
+            if note.is_error() {
+                tracing::warn!(message = note.message(), "recording ended with failure");
+            } else {
+                tracing::info!(message = note.message(), "recording finished");
+            }
+            self.ui.capture_note = Some(note);
+        }
         let latched_unsupported = !self.ui.can_embed;
         if !latched_unsupported {
             if let Some(paused) = snapshot.paused {
@@ -130,6 +140,111 @@ mod tests {
 
     use super::super::player_shell_state_fixture;
     use super::*;
+    #[test]
+    fn player_shell_state_apply_snapshot_reconciles_recording_state_and_note() {
+        use crate::state::player_ui_state::{
+            BackendRecordingOutcome, BackendRecordingOutcomeStatus, BackendRecordingState,
+        };
+
+        let mut state = player_shell_state_fixture();
+        state.ui = PlayerUiState {
+            capture_capabilities: crate::state::player_ui_state::CaptureCapabilities::all(),
+            ..PlayerUiState::default()
+        };
+        let path = std::path::PathBuf::from("/tmp/Vistora Recording.mkv");
+        let active = BackendRecordingState {
+            active: true,
+            path: Some(path.display().to_string()),
+            outcome: None,
+        };
+        state.ui.recording.begin_start(path.clone());
+        assert!(state.ui.recording.start_succeeded(Instant::now()));
+        let mut empty_polls = 0;
+        let mut had_error_note = false;
+        let mut apply = |state: &mut crate::player_shell::PlayerShellState,
+                         recording: BackendRecordingState| {
+            let snapshot = PlayerSnapshot {
+                recording: Some(recording),
+                ..snapshot_fixture(Some(5.0), 0, 1280.0, 1)
+            };
+            state.apply_player_snapshot(
+                &snapshot,
+                SnapshotTracker {
+                    session: 0,
+                    empty_polls: &mut empty_polls,
+                    had_error_note: &mut had_error_note,
+                },
+                true,
+                true,
+            );
+        };
+        apply(&mut state, active);
+        assert!(
+            state.ui.recording.is_recording(),
+            "backend active confirms the recording"
+        );
+        let saved = BackendRecordingOutcome::saved(1, &path);
+        apply(
+            &mut state,
+            BackendRecordingState {
+                active: false,
+                path: None,
+                outcome: Some(saved),
+            },
+        );
+        assert!(
+            !state.ui.recording.is_active(),
+            "terminal backend outcome ends the recording"
+        );
+        assert_eq!(
+            state
+                .ui
+                .capture_note
+                .as_ref()
+                .map(crate::state::player_ui_state::CaptureNote::message),
+            Some("Recording saved to Vistora Recording.mkv")
+        );
+        assert!(
+            !state
+                .ui
+                .capture_note
+                .as_ref()
+                .is_some_and(crate::state::player_ui_state::CaptureNote::is_error)
+        );
+
+        state.ui.recording.begin_start(path.clone());
+        assert!(state.ui.recording.start_succeeded(Instant::now()));
+        apply(
+            &mut state,
+            BackendRecordingState {
+                active: true,
+                path: Some(path.display().to_string()),
+                outcome: None,
+            },
+        );
+        let failed = BackendRecordingOutcome {
+            seq: 2,
+            status: BackendRecordingOutcomeStatus::Failed,
+            path: path.display().to_string(),
+            note: Some("recording contained no playable media".to_string()),
+        };
+        state.ui.capture_note = None;
+        apply(
+            &mut state,
+            BackendRecordingState {
+                active: false,
+                path: None,
+                outcome: Some(failed),
+            },
+        );
+        let note = state.ui.capture_note.as_ref().expect("failure note");
+        assert!(note.is_error());
+        assert_eq!(
+            note.message(),
+            "Couldn’t save recording: recording contained no playable media"
+        );
+    }
+
     #[test]
     fn player_shell_state_apply_snapshot_updates_tracks_chapters_and_media_info() {
         let mut state = player_shell_state_fixture();

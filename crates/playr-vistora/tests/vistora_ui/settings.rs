@@ -55,3 +55,78 @@ pub(super) fn settings_save_flow(cx: &mut TestAppContext) {
     .expect("update_window failed");
     cx.run_until_parked();
 }
+
+pub(super) fn settings_capture_flow(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().expect("capture settings tempdir");
+    let shots = folder.path().join("shots").display().to_string();
+    let recordings = folder.path().join("recordings").display().to_string();
+    let (handle, view) = open_shell_window(cx);
+
+    cx.update_window(handle.into(), |_, window, cx| {
+        open_settings_from_menu(window, &view, cx);
+        window.render_frame(cx);
+        for (id, phase) in [
+            ("settings-capture-format", 0_u8),
+            ("settings-capture-subtitles", 1_u8),
+            ("settings-capture-buttons", 2_u8),
+        ] {
+            let element_id = gpui_kit::ElementId::from(id);
+            scroll_until_visible(window, cx, &element_id);
+            window.click(id, cx);
+            window.render_frame(cx);
+            let capture = view.read(cx).capture_settings();
+            match phase {
+                0 => assert_eq!(capture.format, "JPEG", "format row cycles PNG -> JPEG"),
+                1 => assert!(
+                    !capture.include_subtitles,
+                    "include-subtitles row toggles off"
+                ),
+                _ => assert!(!capture.show_buttons, "capture buttons row toggles off"),
+            }
+        }
+
+        for (id, value) in [
+            ("settings-capture-screenshots-folder", shots.as_str()),
+            ("settings-capture-recordings-folder", recordings.as_str()),
+        ] {
+            let input_id = gpui_kit::ElementId::from(id);
+            scroll_until_visible(window, cx, &input_id);
+            window.click(id, cx);
+            assert_eq!(window.find(input_id.clone()).focused(), Some(true));
+            window.press("ctrl-a", cx);
+            window.input(value, cx);
+            window.render_frame(cx);
+            assert_eq!(input_value(window, &input_id).as_deref(), Some(value));
+        }
+        let save_id = gpui_kit::ElementId::from("settings-save");
+        scroll_until_visible(window, cx, &save_id);
+        window.click("settings-save", cx);
+    })
+    .expect("capture settings update failed");
+    cx.run_until_parked();
+
+    let (handle, view) = open_shell_window(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        open_settings_from_menu(window, &view, cx);
+        window.render_frame(cx);
+        let capture = view.read(cx).capture_settings();
+        assert_eq!(capture.format, "JPEG");
+        assert!(!capture.include_subtitles);
+        assert!(!capture.show_buttons);
+        assert_eq!(capture.screenshots_folder.as_deref(), Some(shots.as_str()));
+        assert_eq!(
+            capture.recordings_folder.as_deref(),
+            Some(recordings.as_str())
+        );
+        for (id, value) in [
+            ("settings-capture-screenshots-folder", shots.as_str()),
+            ("settings-capture-recordings-folder", recordings.as_str()),
+        ] {
+            let input_id = gpui_kit::ElementId::from(id);
+            scroll_until_visible(window, cx, &input_id);
+            assert_eq!(input_value(window, &input_id).as_deref(), Some(value));
+        }
+    })
+    .expect("capture settings reload failed");
+    cx.run_until_parked();
+}

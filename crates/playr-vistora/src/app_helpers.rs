@@ -313,6 +313,8 @@ pub(crate) struct SettingsInputs {
     pub(crate) vpn: Entity<InputState>,
     pub(crate) artwork_cap: Entity<InputState>,
     pub(crate) backup_path: Entity<InputState>,
+    pub(crate) capture_screenshots_folder: Entity<InputState>,
+    pub(crate) capture_recordings_folder: Entity<InputState>,
 }
 
 pub(crate) struct ProfileInputs {

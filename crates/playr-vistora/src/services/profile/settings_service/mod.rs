@@ -3,6 +3,7 @@ mod paths;
 mod sanitize;
 mod store;
 
+pub(crate) use super::super::playback::capture::sanitize_folder_input as sanitize_capture_folder;
 pub(crate) use model::UserSettings;
 pub(crate) use paths::canonical_settings_path;
 pub(crate) use sanitize::{

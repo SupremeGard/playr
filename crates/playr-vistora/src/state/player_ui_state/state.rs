@@ -6,9 +6,9 @@ use super::audio_effects::AudioEffectsCommand;
 use super::subtitle_search::SubtitleSearchUi;
 use super::video_adjust::VideoAdjustControl;
 use super::{
-    AudioCapabilities, AudioObserved, AudioOutputDeviceSelection, MediaInfo, PlayerPreferences,
-    PlayerSessionOverrides, PlayerTrack, SeekDragEvent, SeekDragState, TrackId,
-    ab_marker_after_set,
+    AudioCapabilities, AudioObserved, AudioOutputDeviceSelection, CaptureCapabilities, CaptureNote,
+    MediaInfo, PlayerPreferences, PlayerSessionOverrides, PlayerTrack, RecordingUi, SeekDragEvent,
+    SeekDragState, TrackId, ab_marker_after_set,
 };
 
 /// Transport command emitted by the player controls (shell executes it).
@@ -47,6 +47,9 @@ pub(crate) enum PlayerCommand {
     /// Shift subtitle cues by this delta in seconds (the shell
     /// clamps/snaps to ±10s in 0.1s steps).
     AdjustSubtitleOffset(f64),
+    TakeScreenshot,
+    CopyFrame,
+    ToggleRecording,
     /// Cycle the subtitle text size (100% → 125% → 150%).
     CycleSubtitleSize,
     CycleSubtitleTextColor,
@@ -280,6 +283,9 @@ pub struct PlayerUiState {
     pub audio_track_count: i32,
     /// Active (enabled) audio-track index, when the bridge reports one.
     pub audio_active: Option<usize>,
+    pub(crate) capture_capabilities: CaptureCapabilities,
+    pub(crate) recording: RecordingUi,
+    pub(crate) capture_note: Option<CaptureNote>,
     pub(crate) audio_delay_secs: f64,
     pub(crate) audio_device_picker_open: bool,
     pub(crate) audio_note: Option<String>,
@@ -364,6 +370,9 @@ impl PlayerUiState {
             speed: 1.0,
             audio_track_count: -1,
             audio_active: None,
+            capture_capabilities: CaptureCapabilities::default(),
+            recording: RecordingUi::default(),
+            capture_note: None,
             audio_delay_secs: 0.0,
             audio_device_picker_open: false,
             audio_note: None,
@@ -514,6 +523,39 @@ impl PlayerUiState {
     pub fn clear_error_for_retry(&mut self) {
         self.error_note = None;
         self.buffering = true;
+    }
+
+    #[must_use]
+    pub(crate) const fn screenshot_controls_available(&self) -> bool {
+        self.can_embed
+            && self.preferences.capture.show_buttons
+            && self.capture_capabilities.screenshots
+    }
+
+    #[must_use]
+    pub(crate) const fn clipboard_controls_available(&self) -> bool {
+        self.can_embed
+            && self.preferences.capture.show_buttons
+            && self.capture_capabilities.clipboard
+    }
+
+    #[must_use]
+    pub(crate) const fn recording_controls_available(&self) -> bool {
+        self.can_embed
+            && (self.preferences.capture.show_buttons || self.recording.is_active())
+            && self.capture_capabilities.recording
+    }
+
+    pub(crate) fn set_capture_note_info(&mut self, message: impl Into<String>) {
+        self.capture_note = Some(CaptureNote::Info(message.into()));
+    }
+
+    pub(crate) fn set_capture_note_error(&mut self, message: impl Into<String>) {
+        self.capture_note = Some(CaptureNote::Error(message.into()));
+    }
+
+    pub(crate) fn clear_capture_note(&mut self) {
+        self.capture_note = None;
     }
 }
 

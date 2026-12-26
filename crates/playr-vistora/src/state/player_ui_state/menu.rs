@@ -473,6 +473,15 @@ pub(crate) struct PlayerMenuModel {
     pub(crate) audio_effects: Option<PlayerMenuAudioEffects>,
     pub(crate) media_info_available: bool,
     pub(crate) info: Option<PlayerMenuInfo>,
+    pub(crate) screenshot_available: bool,
+    pub(crate) clipboard_available: bool,
+    pub(crate) recording_available: bool,
+    pub(crate) recording_active: bool,
+    pub(crate) recording_can_toggle: bool,
+    pub(crate) recording_toggle_label: String,
+    pub(crate) recording_label: Option<String>,
+    pub(crate) capture_note: Option<String>,
+    pub(crate) capture_note_error: bool,
 }
 
 impl PlayerMenuModel {
@@ -494,6 +503,13 @@ impl PlayerMenuModel {
         let is_video = matches!(menu, PlayerMenu::Video);
         let is_audio_effects = matches!(menu, PlayerMenu::AudioEffects);
         let is_info = matches!(menu, PlayerMenu::Info);
+        let is_options = matches!(menu, PlayerMenu::Options);
+        let screenshot_available = is_options && state.screenshot_controls_available();
+        let clipboard_available = is_options && state.clipboard_controls_available();
+        let recording_available = is_options && state.recording_controls_available();
+        let recording_note = is_options.then_some(state.capture_note.as_ref()).flatten();
+        let capture_note = recording_note.map(|note| note.message().to_string());
+        let capture_note_error = recording_note.is_some_and(super::CaptureNote::is_error);
         let media_info_available = state.media_info_available;
         let info = (is_info && media_info_available)
             .then(|| PlayerMenuInfo::from_media_info(&state.media_info));
@@ -792,6 +808,17 @@ impl PlayerMenuModel {
             audio_effects,
             media_info_available,
             info,
+            screenshot_available,
+            clipboard_available,
+            recording_available,
+            recording_active: is_options && state.recording.is_recording(),
+            recording_can_toggle: is_options
+                && state.recording_controls_available()
+                && state.recording.can_toggle(),
+            recording_toggle_label: state.recording.toggle_label().to_string(),
+            recording_label: is_options.then(|| state.recording.menu_label()).flatten(),
+            capture_note,
+            capture_note_error,
         }
     }
 }

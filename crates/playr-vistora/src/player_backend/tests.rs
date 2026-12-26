@@ -548,6 +548,9 @@ fn backend_capabilities_default_to_webview_html() {
         PlayerCapability::AudioPassthrough,
         PlayerCapability::ExternalAudioFile,
         PlayerCapability::AudioEffects,
+        PlayerCapability::Screenshots,
+        PlayerCapability::ScreenshotClipboard,
+        PlayerCapability::StreamRecording,
     ] {
         assert!(
             !capabilities.supports(capability),
@@ -557,6 +560,11 @@ fn backend_capabilities_default_to_webview_html() {
     assert_eq!(
         capabilities.audio(),
         crate::state::player_ui_state::AudioCapabilities::default()
+    );
+    assert_eq!(
+        capabilities.capture(),
+        crate::services::playback::capture::CaptureCapabilities::default(),
+        "WebView hides all capture controls"
     );
     assert_eq!(backend.surface_kind(), SurfaceKind::HtmlPage);
     assert!(!backend.uses_native_underlay());
@@ -607,6 +615,9 @@ fn native_capabilities_report_the_native_feature_set() {
         PlayerCapability::ExternalAudioFile,
         PlayerCapability::AudioEffects,
         PlayerCapability::TimelinePreview,
+        PlayerCapability::Screenshots,
+        PlayerCapability::ScreenshotClipboard,
+        PlayerCapability::StreamRecording,
     ] {
         assert!(
             capabilities.supports(capability),
@@ -616,6 +627,10 @@ fn native_capabilities_report_the_native_feature_set() {
     assert_eq!(
         capabilities.audio(),
         crate::state::player_ui_state::AudioCapabilities::all()
+    );
+    assert_eq!(
+        capabilities.capture(),
+        crate::services::playback::capture::CaptureCapabilities::all()
     );
 }
 

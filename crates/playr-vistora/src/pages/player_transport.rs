@@ -6,7 +6,7 @@ use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, rems,
 };
 
@@ -393,6 +393,99 @@ fn options_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> B
         })
 }
 
+fn screenshot_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Option<AnyElement> {
+    if !state.screenshot_controls_available() {
+        return None;
+    }
+    let handler = on_command.clone();
+    Some(
+        Button::new("player-screenshot")
+            .ghost()
+            .small()
+            .icon(IconName::Camera)
+            .accessibility_label("Save screenshot")
+            .on_click(move |_, window, cx| {
+                handler(PlayerCommand::TakeScreenshot, window, cx);
+            })
+            .into_any_element(),
+    )
+}
+
+fn recording_button(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> Option<AnyElement> {
+    if !state.recording_controls_available() {
+        return None;
+    }
+    let active = state.recording.is_recording();
+    let label = state.recording.toggle_label();
+    let handler = on_command.clone();
+    let mut button = Button::new("player-toggle-recording")
+        .ghost()
+        .small()
+        .icon(if active {
+            IconName::Square
+        } else {
+            IconName::Circle
+        })
+        .accessibility_label(label)
+        .selected(active)
+        .toggled(active)
+        .disabled(!state.recording.can_toggle())
+        .on_click(move |_, window, cx| {
+            handler(PlayerCommand::ToggleRecording, window, cx);
+        });
+    if state.recording.is_active() {
+        button = button.text_color(cx.theme().danger);
+    }
+    Some(button.into_any_element())
+}
+
+fn recording_indicator(state: &PlayerUiState, cx: &App) -> Option<AnyElement> {
+    let label = state.recording.indicator_label()?;
+    Some(
+        div()
+            .id("player-recording-indicator")
+            .role(Role::Status)
+            .aria_label(label.clone())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().size(rems(0.5)).rounded_full().bg(cx.theme().danger))
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(cx.theme().danger)
+                    .child(label),
+            )
+            .test_support()
+            .into_any_element(),
+    )
+}
+
+fn recording_indicator_slot(state: &PlayerUiState, cx: &App) -> Option<AnyElement> {
+    if !state.recording_controls_available() {
+        return None;
+    }
+    let slot = div()
+        .id("player-recording-indicator-slot")
+        .w(rems(5.25))
+        .h(rems(1.25))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .test_support();
+    Some(match recording_indicator(state, cx) {
+        Some(indicator) => slot.child(indicator).into_any_element(),
+        None => slot.into_any_element(),
+    })
+}
+
 fn chapters_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.is_menu_open(PlayerMenu::Chapters);
     let handler = on_command.clone();
@@ -453,6 +546,15 @@ pub(crate) fn right_controls(
     }
     if !state.chapters.is_empty() {
         controls.push(chapters_toggle_button(state, on_command).into_any_element());
+    }
+    if let Some(button) = screenshot_button(state, on_command) {
+        controls.push(button);
+    }
+    if let Some(button) = recording_button(state, on_command, cx) {
+        controls.push(button);
+    }
+    if let Some(slot) = recording_indicator_slot(state, cx) {
+        controls.push(slot);
     }
     if let Some(button) = episodes_button(state, on_command) {
         controls.push(button);

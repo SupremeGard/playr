@@ -17,6 +17,22 @@ use super::state::player_ui_state::PlayerUiState;
 #[cfg(feature = "vistora-tests")]
 use super::state::search_state::SearchState;
 
+/// Saved capture preferences exposed to headless UI tests.
+#[cfg(feature = "vistora-tests")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestCaptureSettings {
+    /// Screenshot format label (`PNG` or `JPEG`).
+    pub format: &'static str,
+    /// Whether screenshots/copied frames include subtitles.
+    pub include_subtitles: bool,
+    /// Whether player capture buttons are shown.
+    pub show_buttons: bool,
+    /// Configured screenshots folder, if any.
+    pub screenshots_folder: Option<String>,
+    /// Configured recordings folder, if any.
+    pub recordings_folder: Option<String>,
+}
+
 impl VistoraView {
     pub(crate) fn report_title(&self, title: &str, source: &str) -> Result<()> {
         report_service::report_title(self.profiles_ctl.state_root.as_deref(), title, source)
@@ -105,6 +121,24 @@ impl VistoraView {
     #[must_use]
     pub const fn player_state(&self) -> &PlayerUiState {
         &self.player_ctl.ui
+    }
+
+    /// Saved capture preferences snapshot (test/UI-state access).
+    #[must_use]
+    pub fn capture_settings(&self) -> TestCaptureSettings {
+        let capture = self
+            .settings_ctl
+            .settings
+            .player_preferences
+            .capture
+            .sanitized();
+        TestCaptureSettings {
+            format: capture.format.label(),
+            include_subtitles: capture.include_subtitles,
+            show_buttons: capture.show_buttons,
+            screenshots_folder: capture.screenshots_folder,
+            recordings_folder: capture.recordings_folder,
+        }
     }
 
     /// Title of the media bound to the live player session, if any

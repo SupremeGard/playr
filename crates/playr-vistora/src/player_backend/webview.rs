@@ -6,10 +6,12 @@ use gpui_kit::{AnyElement, App, AppContext as _, Entity, IntoElement as _, Windo
 
 use super::super::services::diagnostics_service::WebViewBuildOutcome;
 use super::super::services::remux_service::progressive::VideoCropInsets;
+#[cfg(all(test, feature = "vistora-tests"))]
+use super::CaptureOutcome;
 use super::{
-    BackendCapabilities, PlayerBackend, PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload,
-    PlayerStatePoll, ProgressiveSourceLoad, ProgressiveState, SeekPreview, SurfaceOpenOutcome,
-    SurfaceOpenRequest, TrackSelection,
+    BackendCapabilities, CaptureAction, CapturePending, PlayerBackend, PlayerLoopAction,
+    PlayerPrefsApply, PlayerStatePayload, PlayerStatePoll, ProgressiveSourceLoad, ProgressiveState,
+    SeekPreview, SurfaceOpenOutcome, SurfaceOpenRequest, TrackSelection,
 };
 
 #[derive(Debug)]
@@ -56,6 +58,10 @@ pub(crate) struct WebViewBackend {
     menu_sync: MenuSync,
     #[cfg(test)]
     capabilities_override: Option<BackendCapabilities>,
+    #[cfg(all(test, feature = "vistora-tests"))]
+    capture_outcomes: std::collections::VecDeque<CaptureOutcome>,
+    #[cfg(all(test, feature = "vistora-tests"))]
+    capture_actions: Vec<CaptureAction>,
     #[cfg(any(test, feature = "vistora-tests"))]
     last_subtitle_source: Option<(Option<String>, bool)>,
 }
@@ -73,9 +79,29 @@ impl WebViewBackend {
             menu_sync: MenuSync::Unsynced,
             #[cfg(test)]
             capabilities_override: None,
+            #[cfg(all(test, feature = "vistora-tests"))]
+            capture_outcomes: std::collections::VecDeque::new(),
+            #[cfg(all(test, feature = "vistora-tests"))]
+            capture_actions: Vec::new(),
             #[cfg(any(test, feature = "vistora-tests"))]
             last_subtitle_source: None,
         }
+    }
+
+    #[cfg(all(test, feature = "vistora-tests"))]
+    fn capture_stub(&mut self, action: CaptureAction) -> Option<CapturePending> {
+        self.capture_actions.push(action);
+        let outcome = self.capture_outcomes.pop_front()?;
+        let (sender, receiver) = gpui_kit::base::async_util::unbounded();
+        sender
+            .try_send(outcome)
+            .expect("fresh unbounded capture receiver accepts one outcome");
+        Some(receiver)
+    }
+
+    #[cfg(not(all(test, feature = "vistora-tests")))]
+    fn capture_stub(_action: CaptureAction) -> Option<CapturePending> {
+        None
     }
 
     fn evaluate(&mut self, script: scripts::BridgeScript, cx: &mut App) {
@@ -416,6 +442,27 @@ impl PlayerBackend for WebViewBackend {
     #[cfg(test)]
     fn test_set_capabilities(&mut self, capabilities: BackendCapabilities) {
         self.capabilities_override = Some(capabilities);
+    }
+
+    #[cfg(all(test, feature = "vistora-tests"))]
+    fn test_push_capture_outcome(&mut self, outcome: CaptureOutcome) {
+        self.capture_outcomes.push_back(outcome);
+    }
+
+    #[cfg(all(test, feature = "vistora-tests"))]
+    fn test_capture_actions(&self) -> Vec<CaptureAction> {
+        self.capture_actions.clone()
+    }
+
+    fn capture(&mut self, action: CaptureAction) -> Option<CapturePending> {
+        #[cfg(all(test, feature = "vistora-tests"))]
+        {
+            self.capture_stub(action)
+        }
+        #[cfg(not(all(test, feature = "vistora-tests")))]
+        {
+            Self::capture_stub(action)
+        }
     }
 
     #[cfg(any(test, feature = "vistora-tests"))]

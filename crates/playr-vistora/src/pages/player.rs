@@ -2,12 +2,13 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::base::v_flex;
+use gpui_kit::base::{StyledExt as _, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
     AnyElement, App, Bounds, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Size, Styled as _, TestSupportExt as _, Window, canvas, div, px,
+    Pixels, Role, Size, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    canvas, div, px, rems,
 };
 
 use crate::player_backend::MenuPresentation;
@@ -199,6 +200,46 @@ fn video_area(
     video.id("player-video").test_support().into_any_element()
 }
 
+const CAPTURE_NOTE_BACKDROP_ALPHA: f32 = 0.14;
+
+fn capture_note_banner(state: &PlayerUiState, cx: &mut App) -> Option<AnyElement> {
+    let note = state.capture_note.as_ref()?;
+    let message = note.message().to_string();
+    let is_error = note.is_error();
+    let (role, background, foreground) = if is_error {
+        (
+            Role::Note,
+            cx.theme().danger.alpha(CAPTURE_NOTE_BACKDROP_ALPHA),
+            cx.theme().danger,
+        )
+    } else {
+        (
+            Role::Status,
+            cx.theme().primary.alpha(CAPTURE_NOTE_BACKDROP_ALPHA),
+            cx.theme().primary,
+        )
+    };
+    Some(
+        div()
+            .id("player-capture-note")
+            .role(role)
+            .aria_label(message.clone())
+            .max_w(rems(60.0))
+            .mx_3()
+            .px_3()
+            .py_1()
+            .rounded_full()
+            .bg(background)
+            .text_xs()
+            .font_semibold()
+            .text_color(foreground)
+            .line_clamp(2)
+            .child(message)
+            .test_support()
+            .into_any_element(),
+    )
+}
+
 fn chrome_layer(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
@@ -206,17 +247,20 @@ fn chrome_layer(
     cx: &mut App,
 ) -> Option<AnyElement> {
     let chrome = state.chrome_progress.clamp(0.0, 1.0);
-    if chrome >= 1.0 {
-        Some(control_bar(state, on_command, presentation, cx).into_any_element())
-    } else if chrome > 0.0 {
-        Some(
-            control_bar(state, on_command, presentation, cx)
-                .opacity(chrome)
-                .into_any_element(),
-        )
-    } else {
-        None
+    if chrome <= 0.0 {
+        return None;
     }
+    let mut layer = v_flex().w_full().items_center().gap_2();
+    if let Some(note) = capture_note_banner(state, cx) {
+        layer = layer.child(note);
+    }
+    let bar = control_bar(state, on_command, presentation, cx);
+    let layer = if chrome >= 1.0 {
+        layer.child(bar)
+    } else {
+        layer.child(bar.opacity(chrome))
+    };
+    Some(layer.into_any_element())
 }
 
 pub(crate) const MINI_VIDEO_WIDTH: f32 = 320.0;
@@ -225,6 +269,7 @@ pub(crate) const MINI_VIDEO_HEIGHT: f32 = 180.0;
 #[cfg(all(test, feature = "vistora-tests"))]
 mod tests {
     use std::cell::RefCell;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::services::playback::player_preferences::StereoMode;
@@ -232,10 +277,10 @@ mod tests {
     use crate::state::player_ui_state::{
         AspectRatio, AssOverride, AudioCapabilities, AudioEffectControl, AudioEffects,
         AudioEffectsCommand, CUSTOM_AUDIO_FILTERS_INVALID_NOTE, CUSTOM_VIDEO_FILTERS_INVALID_NOTE,
-        ChapterUi, CropPreset, DeinterlaceMode, EQ_BAND_MAX_DB, FIND_SUBTITLES_LABEL, FlipMode,
-        INFO_EMPTY_MESSAGE, INFO_PANEL_TITLE, MediaInfo, PITCH_STEP_SEMITONES, PlayerMenu,
-        PlayerPreferences, PlayerSessionOverrides, PlayerTrack, RgbaColor,
-        Rotation as VideoRotation, STEREO_AMOUNT_STEP, SUBTITLE_OFFSET_STEP_SECS,
+        CaptureCapabilities, CaptureNote, ChapterUi, CropPreset, DeinterlaceMode, EQ_BAND_MAX_DB,
+        FIND_SUBTITLES_LABEL, FlipMode, INFO_EMPTY_MESSAGE, INFO_PANEL_TITLE, MediaInfo,
+        PITCH_STEP_SEMITONES, PlayerMenu, PlayerPreferences, PlayerSessionOverrides, PlayerTrack,
+        RgbaColor, Rotation as VideoRotation, STEREO_AMOUNT_STEP, SUBTITLE_OFFSET_STEP_SECS,
         SUBTITLE_SEARCH_EMPTY_MESSAGE, SubtitlePosition, SubtitleSearchPhase, SubtitleStyle,
         TrackId, TrackKind, VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP,
         VIDEO_HUE_STEP, VIDEO_PAN_STEP, VIDEO_SATURATION_STEP, VideoAdjustControl,
@@ -3658,5 +3703,464 @@ mod tests {
             );
         })
         .expect("info toggle button flow");
+    }
+
+    fn capture_enabled_state(title: &str) -> PlayerUiState {
+        PlayerUiState {
+            capture_capabilities: CaptureCapabilities::all(),
+            ..PlayerUiState::new(title)
+        }
+    }
+
+    fn active_recording_state(title: &str, seconds: u64) -> PlayerUiState {
+        let mut state = capture_enabled_state(title);
+        state
+            .recording
+            .begin_start(std::path::PathBuf::from("/tmp/Vistora Recording.mkv"));
+        let started_at = Instant::now()
+            .checked_sub(Duration::from_secs(seconds))
+            .expect("test clock is later than the recording start");
+        assert!(state.recording.start_succeeded(started_at));
+        state
+            .recording
+            .tick(started_at + Duration::from_secs(seconds));
+        state
+    }
+
+    #[test]
+    fn gpui_capture_transport_buttons_indicator_note_and_narrow_layout() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            capture_enabled_state("GPUI Capture"),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-screenshot");
+            assert_menu_label(window, "player-screenshot", "Save screenshot");
+            assert_menu_id_visible(window, "player-toggle-recording");
+            assert_menu_label(window, "player-toggle-recording", "Start recording");
+            assert_eq!(
+                window.find("player-toggle-recording").checked(),
+                Some(false)
+            );
+            assert_menu_id_absent(window, "player-recording-indicator");
+            window.click("player-screenshot", cx);
+            window.click("player-toggle-recording", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::TakeScreenshot,
+                    PlayerCommand::ToggleRecording,
+                ]
+            );
+        })
+        .expect("capture transport controls flow");
+
+        let mut narrow = active_recording_state("Narrow Capture", 5);
+        narrow.capture_note = Some(CaptureNote::Error(
+            "Couldn’t save screenshot: disk full".to_string(),
+        ));
+        let harness = open_menu_window(
+            &mut cx,
+            narrow,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-screenshot");
+            assert_menu_id_visible(window, "player-toggle-recording");
+            assert_menu_label(window, "player-toggle-recording", "Stop recording");
+            assert_eq!(window.find("player-toggle-recording").checked(), Some(true));
+            assert_menu_id_visible(window, "player-recording-indicator");
+            assert_eq!(
+                window.find("player-recording-indicator").role(),
+                Some(Role::Status)
+            );
+            assert_menu_label(window, "player-recording-indicator", "REC 0:05");
+            assert_menu_id_visible(window, "player-capture-note");
+            assert_eq!(window.find("player-capture-note").role(), Some(Role::Note));
+            assert_menu_label(
+                window,
+                "player-capture-note",
+                "Couldn’t save screenshot: disk full",
+            );
+            let viewport = window.viewport_size();
+            for id in [
+                "player-screenshot",
+                "player-toggle-recording",
+                "player-recording-indicator",
+                "player-capture-note",
+            ] {
+                let bounds = window.find(id).bounds();
+                assert!(
+                    bounds.left() >= px(0.0) && bounds.right() <= viewport.width + px(1.0),
+                    "{id} fits the narrow viewport; bounds={bounds:?} viewport={viewport:?}"
+                );
+            }
+            window.click("player-toggle-recording", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::ToggleRecording]
+            );
+        })
+        .expect("narrow capture controls flow");
+    }
+
+    #[test]
+    fn gpui_recording_indicator_slot_keeps_record_button_hit_geometry_stable() {
+        let mut cx = TestAppContext::single();
+        let idle = open_menu_window(
+            &mut cx,
+            capture_enabled_state("Stable Capture"),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        let idle_bounds = cx
+            .update_window(idle.handle.into(), |_, window, cx| {
+                render_menu_frames(window, cx);
+                assert_menu_id_visible(window, "player-toggle-recording");
+                assert_menu_id_visible(window, "player-recording-indicator-slot");
+                assert_menu_id_absent(window, "player-recording-indicator");
+                window.find("player-toggle-recording").bounds()
+            })
+            .expect("idle capture transport render");
+
+        let recording = open_menu_window(
+            &mut cx,
+            active_recording_state("Stable Capture", 5),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(recording.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-toggle-recording");
+            assert_menu_label(window, "player-toggle-recording", "Stop recording");
+            assert_menu_id_visible(window, "player-recording-indicator-slot");
+            assert_menu_id_visible(window, "player-recording-indicator");
+            assert_eq!(
+                window.find("player-recording-indicator").role(),
+                Some(Role::Status)
+            );
+            assert_menu_label(window, "player-recording-indicator", "REC 0:05");
+            let active_bounds = window.find("player-toggle-recording").bounds();
+            assert_eq!(
+                active_bounds, idle_bounds,
+                "record/stop button hit geometry stays fixed when the REC indicator appears"
+            );
+        })
+        .expect("recording capture transport render");
+    }
+
+    #[test]
+    fn gpui_capture_controls_hidden_for_webview_setting_and_options_gating() {
+        let mut cx = TestAppContext::single();
+        let webview = open_menu_window(
+            &mut cx,
+            PlayerUiState::new("WebView Capture"),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(webview.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-screenshot");
+            assert_menu_id_absent(window, "player-toggle-recording");
+            assert_menu_id_absent(window, "player-recording-indicator");
+        })
+        .expect("webview capture controls hidden");
+
+        let mut webview_options = PlayerUiState::new("WebView Options");
+        webview_options.toggle_menu(PlayerMenu::Options);
+        let webview = open_menu_window(
+            &mut cx,
+            webview_options,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(webview.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-options-panel");
+            assert_menu_id_absent(window, "player-save-screenshot");
+            assert_menu_id_absent(window, "player-copy-frame");
+            assert_menu_id_absent(window, "player-menu-toggle-recording");
+        })
+        .expect("webview options capture section hidden");
+
+        let mut hidden = capture_enabled_state("Hidden Capture");
+        hidden.preferences.capture.show_buttons = false;
+        let harness = open_menu_window(
+            &mut cx,
+            hidden,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-screenshot");
+            assert_menu_id_absent(window, "player-toggle-recording");
+        })
+        .expect("capture button visibility setting hides transport controls");
+
+        let mut hidden_options = capture_enabled_state("Hidden Options");
+        hidden_options.preferences.capture.show_buttons = false;
+        hidden_options.toggle_menu(PlayerMenu::Options);
+        let harness = open_menu_window(
+            &mut cx,
+            hidden_options,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-options-panel");
+            assert_menu_id_absent(window, "player-save-screenshot");
+            assert_menu_id_absent(window, "player-copy-frame");
+            assert_menu_id_absent(window, "player-menu-toggle-recording");
+            assert_menu_id_absent(window, "player-capture-menu-note");
+        })
+        .expect("capture button visibility setting hides menu rows");
+    }
+
+    #[test]
+    fn gpui_capture_note_and_active_stop_stay_visible_when_buttons_hidden() {
+        let mut cx = TestAppContext::single();
+        let mut hidden_note = capture_enabled_state("Hidden Note");
+        hidden_note.preferences.capture.show_buttons = false;
+        hidden_note.capture_note = Some(CaptureNote::Info("Recording cancelled".to_string()));
+        hidden_note.toggle_menu(PlayerMenu::Options);
+        let harness = open_menu_window(
+            &mut cx,
+            hidden_note,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            scroll_panel_to(
+                window,
+                cx,
+                "player-options-panel",
+                "player-capture-menu-note",
+            );
+            assert_menu_id_visible(window, "player-capture-menu-note");
+            assert_menu_label(window, "player-capture-menu-note", "Recording cancelled");
+            assert_menu_id_absent(window, "player-save-screenshot");
+            assert_menu_id_absent(window, "player-copy-frame");
+            assert_menu_id_absent(window, "player-menu-toggle-recording");
+        })
+        .expect("capture note remains visible when capture controls are hidden");
+
+        let mut hidden_active = capture_enabled_state("Hidden Active");
+        hidden_active.preferences.capture.show_buttons = false;
+        hidden_active
+            .recording
+            .begin_start(std::path::PathBuf::from("/tmp/Vistora Recording.mkv"));
+        assert!(hidden_active.recording.start_succeeded(Instant::now()));
+        let harness = open_menu_window(
+            &mut cx,
+            hidden_active,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-screenshot");
+            assert_menu_id_visible(window, "player-toggle-recording");
+            assert_menu_label(window, "player-toggle-recording", "Stop recording");
+        })
+        .expect("active recording keeps its stop control despite show buttons off");
+
+        let mut hidden_active_options = capture_enabled_state("Hidden Active Options");
+        hidden_active_options.preferences.capture.show_buttons = false;
+        hidden_active_options
+            .recording
+            .begin_start(std::path::PathBuf::from("/tmp/Vistora Recording.mkv"));
+        assert!(
+            hidden_active_options
+                .recording
+                .start_succeeded(Instant::now())
+        );
+        hidden_active_options.toggle_menu(PlayerMenu::Options);
+        let harness = open_menu_window(
+            &mut cx,
+            hidden_active_options,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            scroll_panel_to(
+                window,
+                cx,
+                "player-options-panel",
+                "player-menu-toggle-recording",
+            );
+            assert_menu_id_visible(window, "player-menu-toggle-recording");
+            assert_menu_label(window, "player-menu-toggle-recording", "Stop recording");
+            assert_menu_id_absent(window, "player-save-screenshot");
+            assert_menu_id_absent(window, "player-copy-frame");
+        })
+        .expect("options menu keeps stop recording visible while active");
+    }
+
+    #[test]
+    fn gpui_capture_controls_accept_keyboard_focus_and_activation() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            capture_enabled_state("GPUI Capture Keys"),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let mut reached_screenshot = false;
+            for _ in 0..48 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-screenshot").focused() == Some(true) {
+                    reached_screenshot = true;
+                    break;
+                }
+            }
+            assert!(
+                reached_screenshot,
+                "Tab focus reaches the screenshot button"
+            );
+            window.press("enter", cx);
+            window.render_frame(cx);
+            let mut reached_recording = false;
+            for _ in 0..16 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-toggle-recording").focused() == Some(true) {
+                    reached_recording = true;
+                    break;
+                }
+            }
+            assert!(reached_recording, "Tab focus reaches the recording toggle");
+            window.press("space", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::TakeScreenshot,
+                    PlayerCommand::ToggleRecording,
+                ]
+            );
+        })
+        .expect("capture keyboard transport activation flow");
+
+        let mut options = capture_enabled_state("GPUI Capture Menu Keys");
+        options.toggle_menu(PlayerMenu::Options);
+        let harness = open_menu_window(
+            &mut cx,
+            options,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let mut reached_capture_row = false;
+            for _ in 0..64 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-save-screenshot").focused() == Some(true) {
+                    reached_capture_row = true;
+                    break;
+                }
+            }
+            assert!(
+                reached_capture_row,
+                "Tab focus reaches the options capture row"
+            );
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![PlayerCommand::TakeScreenshot]
+            );
+        })
+        .expect("capture keyboard options activation flow");
+    }
+
+    #[test]
+    fn gpui_options_panel_renders_capture_rows_and_notes() {
+        let mut cx = TestAppContext::single();
+        let mut state = active_recording_state("GPUI Options Capture", 12);
+        state.capture_note = Some(CaptureNote::Error(
+            "Couldn’t copy frame: clipboard busy".to_string(),
+        ));
+        state.toggle_menu(PlayerMenu::Options);
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-options-panel");
+            scroll_panel_to(window, cx, "player-options-panel", "player-save-screenshot");
+            assert_menu_label(window, "player-save-screenshot", "Save screenshot");
+            scroll_panel_to(window, cx, "player-options-panel", "player-copy-frame");
+            assert_menu_label(window, "player-copy-frame", "Copy frame to clipboard");
+            scroll_panel_to(
+                window,
+                cx,
+                "player-options-panel",
+                "player-menu-toggle-recording",
+            );
+            assert_menu_label(window, "player-menu-toggle-recording", "Stop recording");
+            assert_eq!(
+                window.find("player-menu-toggle-recording").checked(),
+                Some(true)
+            );
+            assert_menu_label(window, "player-recording-status", "REC 0:12");
+            scroll_panel_to(
+                window,
+                cx,
+                "player-options-panel",
+                "player-capture-menu-note",
+            );
+            assert_eq!(
+                window.find("player-capture-menu-note").role(),
+                Some(Role::Note)
+            );
+            assert_menu_label(
+                window,
+                "player-capture-menu-note",
+                "Couldn’t copy frame: clipboard busy",
+            );
+            for id in [
+                "player-save-screenshot",
+                "player-copy-frame",
+                "player-menu-toggle-recording",
+            ] {
+                scroll_panel_to(window, cx, "player-options-panel", id);
+                window.click(id, cx);
+                window.render_frame(cx);
+            }
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::TakeScreenshot,
+                    PlayerCommand::CopyFrame,
+                    PlayerCommand::ToggleRecording,
+                ]
+            );
+            let viewport = window.viewport_size();
+            let panel = window.find("player-options-panel").bounds();
+            assert!(
+                panel.left() >= px(0.0) && panel.right() <= viewport.width,
+                "options panel fits the narrow viewport; panel={panel:?} viewport={viewport:?}"
+            );
+        })
+        .expect("options capture rows flow");
     }
 }

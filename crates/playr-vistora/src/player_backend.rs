@@ -5,18 +5,22 @@ mod progressive_state;
 mod tests;
 mod webview;
 
+use std::path::PathBuf;
+
 use gpui_kit::{AnyElement, App, Window};
 
 use super::player_snapshot::{PlayerSnapshot, parse_player_snapshot};
 use super::services::diagnostics_service::WebViewBuildOutcome;
+use super::services::playback::capture::{CaptureCapabilities, ScreenshotFormat};
 use super::services::remux_service::progressive::{
     ProgressiveSeekPlan, ProgressiveSession, ProgressiveTimeline, VideoCropInsets,
 };
 use super::services::stream_format_service;
 use super::state::player_ui_state::{
     AudioCapabilities, AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection,
-    AudioPassthrough, PlayerCommand, PlayerPreferences, PlayerSessionOverrides, PlayerUiState,
-    ReplayGainMode, SubtitleStyle, TrackId, VideoAdjustments, sanitize_audio_delay,
+    AudioPassthrough, BackendRecordingOutcome, PlayerCommand, PlayerPreferences,
+    PlayerSessionOverrides, PlayerUiState, ReplayGainMode, SubtitleStyle, TrackId,
+    VideoAdjustments, sanitize_audio_delay,
 };
 #[cfg(feature = "native-player")]
 pub(crate) use native::{NativeBackend, PreviewDecodeRequest, PreviewWorker, PreviewWorkerOutput};
@@ -70,6 +74,9 @@ pub(crate) enum PlayerCapability {
     ExternalAudioFile,
     AudioEffects,
     TimelinePreview,
+    Screenshots,
+    ScreenshotClipboard,
+    StreamRecording,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,7 +112,10 @@ impl CapabilitySet {
                 | PlayerCapability::AudioPassthrough.bit()
                 | PlayerCapability::ExternalAudioFile.bit()
                 | PlayerCapability::AudioEffects.bit()
-                | PlayerCapability::TimelinePreview.bit(),
+                | PlayerCapability::TimelinePreview.bit()
+                | PlayerCapability::Screenshots.bit()
+                | PlayerCapability::ScreenshotClipboard.bit()
+                | PlayerCapability::StreamRecording.bit(),
         )
     }
 
@@ -178,6 +188,15 @@ impl BackendCapabilities {
             effects: self.supports(PlayerCapability::AudioEffects),
         }
     }
+
+    #[must_use]
+    pub(crate) const fn capture(self) -> CaptureCapabilities {
+        CaptureCapabilities {
+            screenshots: self.supports(PlayerCapability::Screenshots),
+            clipboard: self.supports(PlayerCapability::ScreenshotClipboard),
+            recording: self.supports(PlayerCapability::StreamRecording),
+        }
+    }
 }
 
 impl Default for BackendCapabilities {
@@ -234,6 +253,88 @@ pub(crate) enum SurfaceOpenOutcome {
     Built,
     Failed { error: String },
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScreenshotRequest {
+    pub(crate) path: PathBuf,
+    pub(crate) format: ScreenshotFormat,
+    pub(crate) include_subtitles: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClipboardRequest {
+    pub(crate) temp_path: PathBuf,
+    pub(crate) include_subtitles: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecordingRequest {
+    pub(crate) path: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureAction {
+    Screenshot(ScreenshotRequest),
+    ClipboardFrame(ClipboardRequest),
+    StartRecording(RecordingRequest),
+    StopRecording,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScreenshotSaved {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ClipboardImage {
+    pub(crate) png: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureOutcome {
+    Screenshot {
+        path: PathBuf,
+        result: Result<ScreenshotSaved, String>,
+    },
+    Clipboard {
+        result: Result<ClipboardImage, String>,
+    },
+    RecordingStart {
+        path: PathBuf,
+        result: Result<(), String>,
+    },
+    RecordingStop {
+        result: Result<BackendRecordingOutcome, String>,
+    },
+}
+
+impl CaptureAction {
+    #[must_use]
+    pub(crate) fn failure_outcome(&self, message: impl Into<String>) -> CaptureOutcome {
+        let message = message.into();
+        match self {
+            Self::Screenshot(request) => CaptureOutcome::Screenshot {
+                path: request.path.clone(),
+                result: Err(message),
+            },
+            Self::ClipboardFrame(_) => CaptureOutcome::Clipboard {
+                result: Err(message),
+            },
+            Self::StartRecording(request) => CaptureOutcome::RecordingStart {
+                path: request.path.clone(),
+                result: Err(message),
+            },
+            Self::StopRecording => CaptureOutcome::RecordingStop {
+                result: Err(message),
+            },
+        }
+    }
+}
+
+pub(crate) type CapturePending = gpui_kit::base::async_util::Receiver<CaptureOutcome>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlayerPrefsApply {
@@ -600,6 +701,9 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn set_seek_preview(&mut self, _preview: Option<SeekPreview>, _cx: &mut App) {}
     fn set_controls_inset(&mut self, _inset_px: f32, _cx: &mut App) {}
     fn set_menu(&mut self, _json: Option<&str>, _cx: &mut App) {}
+    fn capture(&mut self, _action: CaptureAction) -> Option<CapturePending> {
+        None
+    }
 
     fn request_state(&mut self, cx: &mut App) -> Option<PlayerStatePoll>;
     fn decode_state(&mut self, request: PlayerStateDecodeRequest) -> PlayerStateDecode {
@@ -671,6 +775,12 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn test_ipc_commands_present(&self) -> bool;
     #[cfg(test)]
     fn test_set_capabilities(&mut self, _capabilities: BackendCapabilities) {}
+    #[cfg(all(test, feature = "vistora-tests"))]
+    fn test_push_capture_outcome(&mut self, _outcome: CaptureOutcome) {}
+    #[cfg(all(test, feature = "vistora-tests"))]
+    fn test_capture_actions(&self) -> Vec<CaptureAction> {
+        Vec::new()
+    }
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_install_progressive_stream(&mut self, session: ProgressiveSession) {
         self.progressive_mut().install_stream(session);

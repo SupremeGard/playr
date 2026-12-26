@@ -1960,7 +1960,7 @@ fn options_panel(
     placement: MenuPlacement,
     cx: &App,
 ) -> AnyElement {
-    let children = vec![
+    let mut children = vec![
         panel_header(
             HeaderSpec {
                 title: "Playback options",
@@ -1978,6 +1978,24 @@ fn options_panel(
         loop_clear_row(model, on_command, cx),
         loop_status_box(model, cx),
     ];
+    let has_capture_controls =
+        model.screenshot_available || model.clipboard_available || model.recording_available;
+    if has_capture_controls || model.capture_note.is_some() {
+        children.push(separator(cx));
+        children.push(section_label("Capture", cx));
+        if model.screenshot_available {
+            children.push(capture_screenshot_row(model, on_command, cx));
+        }
+        if model.clipboard_available {
+            children.push(capture_clipboard_row(model, on_command, cx));
+        }
+        if model.recording_available {
+            children.push(capture_recording_row(model, on_command, cx));
+        }
+        if let Some(note) = model.capture_note.as_deref() {
+            children.push(capture_menu_note_row(note, model.capture_note_error, cx));
+        }
+    }
     panel_root(
         "player-options-panel",
         "Playback options",
@@ -1985,6 +2003,131 @@ fn options_panel(
         children,
         cx,
     )
+}
+
+fn capture_screenshot_row(
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let children = vec![
+        menu_icon(IconName::Camera, cx.theme().muted_foreground),
+        row_label_text("Save screenshot", false, cx),
+    ];
+    action_row(
+        ActionRowSpec {
+            id: "player-save-screenshot".into(),
+            aria_label: "Save screenshot".to_string(),
+            command: PlayerCommand::TakeScreenshot,
+            selected: false,
+            toggle: false,
+            enabled: model.screenshot_available,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn capture_clipboard_row(
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let children = vec![
+        menu_icon(IconName::Copy, cx.theme().muted_foreground),
+        row_label_text("Copy frame", false, cx),
+    ];
+    action_row(
+        ActionRowSpec {
+            id: "player-copy-frame".into(),
+            aria_label: "Copy frame to clipboard".to_string(),
+            command: PlayerCommand::CopyFrame,
+            selected: false,
+            toggle: false,
+            enabled: model.clipboard_available,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn capture_recording_row(
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let active = model.recording_active;
+    let icon_color = if active {
+        cx.theme().danger
+    } else {
+        cx.theme().muted_foreground
+    };
+    let mut children = vec![
+        menu_icon(
+            if active {
+                IconName::Square
+            } else {
+                IconName::Circle
+            },
+            icon_color,
+        ),
+        row_label_text(model.recording_toggle_label.clone(), active, cx),
+    ];
+    if let Some(label) = model.recording_label.as_deref() {
+        children.push(value_text(
+            "player-recording-status",
+            label.to_string(),
+            active,
+            cx,
+        ));
+    }
+    action_row(
+        ActionRowSpec {
+            id: "player-menu-toggle-recording".into(),
+            aria_label: model.recording_toggle_label.clone(),
+            command: PlayerCommand::ToggleRecording,
+            selected: active,
+            toggle: true,
+            enabled: model.recording_can_toggle,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn capture_menu_note_row(note: &str, is_error: bool, cx: &App) -> AnyElement {
+    let (role, background, text_color) = if is_error {
+        (
+            Role::Note,
+            cx.theme().danger.alpha(style::MENU_DANGER_ALPHA),
+            cx.theme().danger,
+        )
+    } else {
+        (
+            Role::Status,
+            cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA),
+            cx.theme().primary,
+        )
+    };
+    div()
+        .id("player-capture-menu-note")
+        .role(role)
+        .aria_label(note.to_string())
+        .flex_shrink_0()
+        .mt(rems(style::MENU_NOTE_TOP_REMS))
+        .mx(rems(style::MENU_NOTE_SIDE_REMS))
+        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
+        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
+        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+        .bg(background)
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+        .text_color(text_color)
+        .child(note.to_string())
+        .test_support()
+        .into_any_element()
 }
 
 fn loop_marker_row(

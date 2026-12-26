@@ -385,6 +385,8 @@ impl VistoraView {
         let opensubtitles = read(&self.settings_ctl.settings_opensubtitles.clone(), cx);
         let vpn = read(&self.settings_ctl.settings_vpn.clone(), cx);
         let artwork_cap_raw = read(&self.settings_ctl.settings_artwork_cap.clone(), cx);
+        let screenshots_folder = read(&self.settings_ctl.settings_capture_screenshots.clone(), cx);
+        let recordings_folder = read(&self.settings_ctl.settings_capture_recordings.clone(), cx);
         let (settings, cap_invalid) = self.settings_ctl.collect_form(&SettingsFormFields {
             player: &player,
             subtitle: &subtitle,
@@ -394,8 +396,11 @@ impl VistoraView {
             opensubtitles: &opensubtitles,
             vpn: &vpn,
             artwork_cap_raw: &artwork_cap_raw,
+            screenshots_folder: &screenshots_folder,
+            recordings_folder: &recordings_folder,
         });
         self.settings_ctl.settings = settings.clone();
+        self.player_ctl.ui.preferences.capture = settings.player_preferences.capture.clone();
         self.set_status(
             if cap_invalid {
                 "Settings saved (artwork cap kept: not a number)"

@@ -2,6 +2,7 @@ use super::info::TrackId;
 use super::state::PlayerUiState;
 use crate::services::settings_service::sanitize_subtitle_delay_secs;
 
+pub(crate) use crate::services::playback::capture::{CapturePreferences, ScreenshotFormat};
 pub(crate) use crate::services::playback::player_preferences::{
     AspectRatio, AudioEffects, CropPreset, DeinterlaceMode, Equalizer, FlipMode, PlaybackExtras,
     PlayerPreferences, Rotation, SubtitleStyle, VideoAdjustments, ZoomMode,
@@ -38,6 +39,7 @@ impl PlayerSessionOverrides {
             audio: defaults.audio,
             audio_effects: overrides.audio_effects.unwrap_or(defaults.audio_effects),
             playback: overrides.playback.unwrap_or(defaults.playback),
+            capture: defaults.capture,
         }
     }
 }

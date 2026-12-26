@@ -11,11 +11,11 @@ use crate::services::settings_service::{
 };
 use crate::state::player_ui_state::{
     AudioChannelLayout, AudioPassthrough, ReplayGainMode, SUBTITLE_EARLIER_LABEL,
-    SUBTITLE_LATER_LABEL, SUBTITLE_SIZE_LABEL, SubtitleStyle, audio_channel_layout_label,
-    audio_output_device_label_for, audio_passthrough_label, format_subtitle_offset,
-    format_subtitle_px, format_subtitle_size_percent, format_volume_ceiling, replay_gain_label,
-    subtitle_ass_override_label, subtitle_background_color_label, subtitle_position_label,
-    subtitle_text_color_label,
+    SUBTITLE_LATER_LABEL, SUBTITLE_SIZE_LABEL, ScreenshotFormat, SubtitleStyle,
+    audio_channel_layout_label, audio_output_device_label_for, audio_passthrough_label,
+    format_subtitle_offset, format_subtitle_px, format_subtitle_size_percent,
+    format_volume_ceiling, replay_gain_label, subtitle_ass_override_label,
+    subtitle_background_color_label, subtitle_position_label, subtitle_text_color_label,
 };
 
 use super::SettingsHandler;
@@ -24,6 +24,14 @@ use super::section;
 pub(super) const PLAYBACK_HELP: &str = "Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Quality cycles Auto → 720p → 1080p → 2160p. Playback cycles Integrated only → Integrated + VLC fallback → Always external: the integrated player plays first, VLC is only offered when the integrated player can’t play the stream, and Always external is the compatibility mode that always launches the external player. Autoplay next episode applies to integrated playback only and plays the verified next episode when playback ends. On Linux, the WebView needs an X11 window; PLAYR_VISTORA_WAYLAND=1 opts into native Wayland (the WebView integrated player falls back to the external offer), and a Linux build with the native-player feature uses the platform default (Wayland when available) when PLAYR_VISTORA_NATIVE_PLAYER selects the native player.";
 pub(super) const SUBTITLES_HELP: &str = "Subtitle language applies to torrent plays and same-stem sidecar subtitles for local videos, including direct and remuxed playback: a matching language sidecar is used when present, otherwise an untagged sidecar, and no subtitles are attached when neither exists. When set, it overrides any per-title remembered choice. Subtitle size cycles 100% → 125% → 150% and subtitle delay steps within ±10s in 0.1s steps; both are starting defaults for each player session. Style, delay, and secondary-track changes made during playback stay with that video. Subtitle color, background, position, outline, shadow, and ASS override defaults apply to native playback; the WebView fallback keeps the size and delay subset. The OpenSubtitles API key enables “Find subtitles online…” in the native player panel; it is stored in plaintext in vistora-settings.json, the PLAYR_VISTORA_OPENSUBTITLES_KEY environment variable works too without being saved, and backups strip the key.";
 pub(super) const AUDIO_HELP: &str = "Output device, volume ceiling (100% → 150% → 200%), ReplayGain, channel layout, and passthrough are saved defaults applied at native playback start; choose the output device in the player audio menu. Audio delay (±10s in 50ms steps) is per-video and resets on each new load. Equalizer presets, effects, stereo mode, pitch, and custom audio filters are saved defaults changed live from the player Audio effects panel. The WebView fallback keeps the volume, mute, and basic audio-track subset and hides these native-only controls.";
+pub(super) const CAPTURE_HELP: &str = "Screenshots save at the video source resolution and recordings capture the current stream to Matroska (MKV). Leave a folder blank to use Pictures/Vistora and Videos/Vistora (honouring XDG user folders). Include subtitles applies to saved screenshots and copied frames. Show capture buttons controls screenshot, clipboard, and idle recording controls in the player transport and Capture menu; an active or stopping recording keeps its stop control visible so it can always be ended. Capture is native-player only and stays hidden in the WebView fallback.";
+
+#[derive(Clone)]
+pub(crate) struct CaptureSettingsHandlers {
+    pub(crate) format: SettingsHandler,
+    pub(crate) include_subtitles: SettingsHandler,
+    pub(crate) show_buttons: SettingsHandler,
+}
 
 #[derive(Clone)]
 pub(crate) struct AudioSettingsHandlers {
@@ -123,6 +131,8 @@ pub(super) struct RetainedPlaybackInputs<'a> {
     pub(super) player_input: &'a Entity<InputState>,
     pub(super) subtitle_input: &'a Entity<InputState>,
     pub(super) opensubtitles_input: &'a Entity<InputState>,
+    pub(super) screenshots_folder_input: &'a Entity<InputState>,
+    pub(super) recordings_folder_input: &'a Entity<InputState>,
     pub(super) subtitle_anchor: ScrollAnchor,
     pub(super) on_cycle_playback: SettingsHandler,
     pub(super) on_toggle_autoplay: SettingsHandler,
@@ -132,6 +142,7 @@ pub(super) struct RetainedPlaybackInputs<'a> {
     pub(super) on_subtitle_delay_up: SettingsHandler,
     pub(super) on_subtitle_style: SubtitleStyleHandlers,
     pub(super) on_audio_settings: AudioSettingsHandlers,
+    pub(super) on_capture_settings: CaptureSettingsHandlers,
 }
 
 #[expect(
@@ -147,6 +158,8 @@ pub(super) fn retained_playback_panel(
         player_input,
         subtitle_input,
         opensubtitles_input,
+        screenshots_folder_input,
+        recordings_folder_input,
         subtitle_anchor,
         on_cycle_playback,
         on_toggle_autoplay,
@@ -156,9 +169,11 @@ pub(super) fn retained_playback_panel(
         on_subtitle_delay_up,
         on_subtitle_style,
         on_audio_settings,
+        on_capture_settings,
     } = inputs;
     let subtitle_style = settings.player_preferences.subtitle_style.sanitized();
     let audio_prefs = settings.player_preferences.audio.sanitized();
+    let capture_prefs = settings.player_preferences.capture.sanitized();
     let mut panel = section::retained_panel(cx)
         .child(section::section_header(
             section::SECTION_TITLES[1],
@@ -264,7 +279,61 @@ pub(super) fn retained_playback_panel(
         "Equalizer, effects, and pitch in the player",
         cx,
     ));
+    panel = panel.child(section::section_header("Capture", CAPTURE_HELP, cx));
+    panel = panel.child(section::cycle_row(
+        "settings-capture-format",
+        "Screenshot format",
+        capture_format_label(capture_prefs.format).to_string(),
+        on_capture_settings.format.clone(),
+        cx,
+    ));
+    panel = panel.child(section::cycle_row(
+        "settings-capture-subtitles",
+        "Include subtitles",
+        capture_include_subtitles_label(capture_prefs.include_subtitles).to_string(),
+        on_capture_settings.include_subtitles.clone(),
+        cx,
+    ));
+    panel = panel.child(section::cycle_row(
+        "settings-capture-buttons",
+        "Show capture buttons",
+        capture_buttons_label(capture_prefs.show_buttons).to_string(),
+        on_capture_settings.show_buttons.clone(),
+        cx,
+    ));
+    panel = panel.child(section::edit_row_with_id(
+        "Screenshots folder",
+        "settings-capture-screenshots-folder",
+        screenshots_folder_input,
+        cx,
+    ));
+    panel = panel.child(section::edit_row_with_id(
+        "Recordings folder",
+        "settings-capture-recordings-folder",
+        recordings_folder_input,
+        cx,
+    ));
+    panel = panel.child(section::row(
+        "Capture output",
+        "Native player only; WebView hides capture controls",
+        cx,
+    ));
     panel
+}
+
+#[must_use]
+pub(crate) const fn capture_format_label(format: ScreenshotFormat) -> &'static str {
+    format.label()
+}
+
+#[must_use]
+pub(crate) const fn capture_include_subtitles_label(include: bool) -> &'static str {
+    on_off_label(include)
+}
+
+#[must_use]
+pub(crate) const fn capture_buttons_label(show: bool) -> &'static str {
+    on_off_label(show)
 }
 
 #[must_use]
@@ -366,6 +435,12 @@ mod tests {
 
     #[test]
     fn subtitle_style_default_labels_are_surfaced() {
+        assert_eq!(capture_format_label(ScreenshotFormat::Png), "PNG");
+        assert_eq!(capture_format_label(ScreenshotFormat::Jpeg), "JPEG");
+        assert_eq!(capture_include_subtitles_label(true), "On");
+        assert_eq!(capture_include_subtitles_label(false), "Off");
+        assert_eq!(capture_buttons_label(true), "On");
+        assert_eq!(capture_buttons_label(false), "Off");
         let style = crate::state::player_ui_state::SubtitleStyle::default();
         assert_eq!(subtitle_text_color_label(style.text_color), "White");
         assert_eq!(

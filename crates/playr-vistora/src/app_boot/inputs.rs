@@ -65,6 +65,30 @@ impl VistoraView {
                     .to_string(),
             )
         });
+        let capture_screenshots_folder = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Pictures/Vistora (default)")
+                .default_value(
+                    settings
+                        .player_preferences
+                        .capture
+                        .screenshots_folder
+                        .clone()
+                        .unwrap_or_default(),
+                )
+        });
+        let capture_recordings_folder = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Videos/Vistora (default)")
+                .default_value(
+                    settings
+                        .player_preferences
+                        .capture
+                        .recordings_folder
+                        .clone()
+                        .unwrap_or_default(),
+                )
+        });
         SettingsInputs {
             player,
             subtitle,
@@ -75,6 +99,8 @@ impl VistoraView {
             vpn,
             artwork_cap,
             backup_path,
+            capture_screenshots_folder,
+            capture_recordings_folder,
         }
     }
 

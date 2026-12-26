@@ -1,3 +1,4 @@
+pub(crate) mod capture;
 mod loopback_http;
 pub(crate) mod metadata_resolution;
 pub(crate) mod mp4_layout;

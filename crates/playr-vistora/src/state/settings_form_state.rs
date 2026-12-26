@@ -2,6 +2,7 @@ use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
 
 use super::super::services::catalog_service::{CatalogFilters, upsert_filter_preset};
+use super::super::services::playback::capture::ScreenshotFormat;
 use super::super::services::playback::player_preferences::{
     AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection, AudioPassthrough, ReplayGainMode,
     SubtitleStyle, sanitize_volume_ceiling,
@@ -28,6 +29,8 @@ pub(crate) struct SettingsFormState {
     pub(crate) settings_vpn: Entity<InputState>,
     pub(crate) settings_artwork_cap: Entity<InputState>,
     pub(crate) settings_backup_path: Entity<InputState>,
+    pub(crate) settings_capture_screenshots: Entity<InputState>,
+    pub(crate) settings_capture_recordings: Entity<InputState>,
     pub(crate) storage_confirm: Option<StorageConfirm>,
     pub(crate) storage_message: Option<String>,
     pub(crate) page_scroll: gpui_kit::ScrollHandle,
@@ -42,6 +45,8 @@ pub(crate) struct SettingsFormFields<'a> {
     pub(crate) opensubtitles: &'a str,
     pub(crate) vpn: &'a str,
     pub(crate) artwork_cap_raw: &'a str,
+    pub(crate) screenshots_folder: &'a str,
+    pub(crate) recordings_folder: &'a str,
 }
 
 impl SettingsFormState {
@@ -60,6 +65,8 @@ impl SettingsFormState {
         let opensubtitles = fields.opensubtitles;
         let vpn = fields.vpn;
         let artwork_cap_raw = fields.artwork_cap_raw;
+        let screenshots_folder = fields.screenshots_folder;
+        let recordings_folder = fields.recordings_folder;
         let cap_parsed = artwork_cap_raw.parse::<u32>();
         let cap_invalid = cap_parsed.is_err();
         let settings = UserSettings {
@@ -111,6 +118,10 @@ impl SettingsFormState {
                 let mut preferences = self.settings.player_preferences.clone();
                 preferences.subtitle_style.size_percent =
                     settings_service::sanitize_subtitle_size(self.settings.subtitle_size);
+                preferences.capture.screenshots_folder =
+                    settings_service::sanitize_capture_folder(screenshots_folder);
+                preferences.capture.recordings_folder =
+                    settings_service::sanitize_capture_folder(recordings_folder);
                 preferences
             },
             catalog_filters: self.settings.catalog_filters.clone(),
@@ -158,6 +169,24 @@ impl SettingsFormState {
             (
                 self.settings_artwork_cap.clone(),
                 self.settings.artwork_cache_cap_mib.to_string(),
+            ),
+            (
+                self.settings_capture_screenshots.clone(),
+                self.settings
+                    .player_preferences
+                    .capture
+                    .screenshots_folder
+                    .clone()
+                    .unwrap_or_default(),
+            ),
+            (
+                self.settings_capture_recordings.clone(),
+                self.settings
+                    .player_preferences
+                    .capture
+                    .recordings_folder
+                    .clone()
+                    .unwrap_or_default(),
             ),
         ]
     }
@@ -237,6 +266,18 @@ impl SettingsFormState {
 
     pub(crate) fn apply_audio_effects_pref(&mut self, effects: AudioEffects) {
         store_audio_effects_pref(&mut self.settings, effects);
+    }
+
+    pub(crate) const fn apply_capture_format_pref(&mut self, format: ScreenshotFormat) {
+        self.settings.player_preferences.capture.format = format;
+    }
+
+    pub(crate) const fn apply_capture_include_subtitles_pref(&mut self, include: bool) {
+        self.settings.player_preferences.capture.include_subtitles = include;
+    }
+
+    pub(crate) const fn apply_capture_show_buttons_pref(&mut self, show: bool) {
+        self.settings.player_preferences.capture.show_buttons = show;
     }
 
     pub(crate) fn apply_catalog_filters(&mut self, filters: &CatalogFilters) {

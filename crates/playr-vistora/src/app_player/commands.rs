@@ -22,6 +22,7 @@ use super::super::state::player_ui_state::{
     sanitize_custom_audio_filters, sanitize_custom_video_filters, validate_audio_filter_chain,
     validate_filter_chain,
 };
+use super::capture::CaptureUiCommand;
 
 enum TransportCommand {
     TogglePlay,
@@ -119,6 +120,7 @@ enum PlayerCommandGroup {
     AudioEffects(AudioEffectsCommand),
     EpisodeNav(EpisodeNavCommand),
     Video(VideoCommand),
+    Capture(CaptureUiCommand),
     PickSubtitleFile,
     OpenEpisodes,
     Fullscreen,
@@ -233,6 +235,9 @@ impl PlayerCommandGroup {
             }
             PlayerCommand::ApplyVideoCustomFilters => Self::Video(VideoCommand::ApplyCustomFilters),
             PlayerCommand::ResetVideoAdjustments => Self::Video(VideoCommand::Reset),
+            PlayerCommand::TakeScreenshot => Self::Capture(CaptureUiCommand::Screenshot),
+            PlayerCommand::CopyFrame => Self::Capture(CaptureUiCommand::CopyFrame),
+            PlayerCommand::ToggleRecording => Self::Capture(CaptureUiCommand::ToggleRecording),
             PlayerCommand::CancelUpNext => Self::EpisodeNav(EpisodeNavCommand::CancelUpNext),
             PlayerCommand::PlayUpNextNow => Self::EpisodeNav(EpisodeNavCommand::PlayUpNextNow),
             PlayerCommand::NextEpisode => Self::EpisodeNav(EpisodeNavCommand::NextEpisode),
@@ -342,6 +347,9 @@ impl VistoraView {
             }
             PlayerCommandGroup::Video(command) => {
                 self.player_command_video(command, window, cx);
+            }
+            PlayerCommandGroup::Capture(command) => {
+                self.player_command_capture(command, cx);
             }
             PlayerCommandGroup::PickSubtitleFile => Self::pick_player_subtitle_file(cx),
             PlayerCommandGroup::OpenEpisodes => self.open_player_episodes(window, cx),

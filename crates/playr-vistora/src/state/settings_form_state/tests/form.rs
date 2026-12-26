@@ -15,9 +15,24 @@ fn settings_collect_form_maps_field_strings(cx: &mut gpui_kit::TestAppContext) {
         opensubtitles: "subtitles-key",
         vpn: "wg0",
         artwork_cap_raw: "1024",
+        screenshots_folder: "/tmp/shots\u{0007}",
+        recordings_folder: "  ",
     });
 
     assert!(!cap_invalid, "a numeric cap parses cleanly");
+    assert_eq!(
+        settings
+            .player_preferences
+            .capture
+            .screenshots_folder
+            .as_deref(),
+        Some("/tmp/shots"),
+        "capture screenshot folder maps and sanitizes"
+    );
+    assert_eq!(
+        settings.player_preferences.capture.recordings_folder, None,
+        "blank recordings folder maps to None"
+    );
     assert_eq!(settings.player, "mpv --fs", "player comes from the field");
     assert_eq!(
         settings.subtitle_lang.as_deref(),
@@ -125,6 +140,8 @@ fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppCo
         opensubtitles: "",
         vpn: "",
         artwork_cap_raw: "256",
+        screenshots_folder: "",
+        recordings_folder: "",
     });
 
     assert!(!cap_invalid, "a numeric cap parses cleanly");
@@ -241,6 +258,8 @@ fn settings_collect_form_empty_optionals_invalid_cap_and_normalized(
         opensubtitles: "",
         vpn: "",
         artwork_cap_raw: "abc",
+        screenshots_folder: "",
+        recordings_folder: "",
     });
 
     assert!(cap_invalid, "a non-numeric cap is reported invalid");
@@ -278,6 +297,8 @@ fn settings_collect_form_empty_optionals_invalid_cap_and_normalized(
         opensubtitles: "",
         vpn: "",
         artwork_cap_raw: "1",
+        screenshots_folder: "",
+        recordings_folder: "",
     });
     assert!(!cap_invalid, "a numeric cap parses cleanly");
     assert_eq!(
@@ -293,7 +314,7 @@ fn settings_seed_pairs_values_and_entities_in_order(cx: &mut gpui_kit::TestAppCo
 
     let pairs = state.seed_pairs();
 
-    assert_eq!(pairs.len(), 8, "eight form fields are seeded");
+    assert_eq!(pairs.len(), 10, "ten form fields are seeded");
     assert_eq!(pairs[0].1, "mpv", "player seeds first");
     assert_eq!(pairs[1].1, "", "a missing subtitle language seeds empty");
     assert_eq!(pairs[2].1, "/a; /b", "library dirs join with '; '");
@@ -318,5 +339,15 @@ fn settings_seed_pairs_values_and_entities_in_order(cx: &mut gpui_kit::TestAppCo
     assert_eq!(
         pairs[7].0, state.settings_artwork_cap,
         "pair 7 targets the artwork cap"
+    );
+    assert_eq!(pairs[8].1, "", "a missing screenshot folder seeds empty");
+    assert_eq!(pairs[9].1, "", "a missing recordings folder seeds empty");
+    assert_eq!(
+        pairs[8].0, state.settings_capture_screenshots,
+        "pair 8 targets the screenshots folder"
+    );
+    assert_eq!(
+        pairs[9].0, state.settings_capture_recordings,
+        "pair 9 targets the recordings folder"
     );
 }

@@ -18,7 +18,7 @@ mod section;
 mod storage;
 
 pub(crate) use pin::{PinGateInputs, render_pin_gate};
-pub(crate) use playback::{AudioSettingsHandlers, SubtitleStyleHandlers};
+pub(crate) use playback::{AudioSettingsHandlers, CaptureSettingsHandlers, SubtitleStyleHandlers};
 pub(crate) use profiles::{ProfileAction, ProfileActionHandler, ProfilesSection};
 pub(crate) use storage::{StorageAction, StorageActionHandler, StorageSection};
 
@@ -32,6 +32,8 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) ytdlp_input: &'a Entity<InputState>,
     pub(crate) tmdb_input: &'a Entity<InputState>,
     pub(crate) opensubtitles_input: &'a Entity<InputState>,
+    pub(crate) screenshots_folder_input: &'a Entity<InputState>,
+    pub(crate) recordings_folder_input: &'a Entity<InputState>,
     pub(crate) vpn_input: &'a Entity<InputState>,
     pub(crate) diagnostics: Option<&'a Diagnostics>,
     pub(crate) profiles: &'a ProfilesSection<'a>,
@@ -47,6 +49,7 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) on_subtitle_delay_up: SettingsHandler,
     pub(crate) on_subtitle_style: SubtitleStyleHandlers,
     pub(crate) on_audio_settings: AudioSettingsHandlers,
+    pub(crate) on_capture_settings: CaptureSettingsHandlers,
     pub(crate) page_scroll: ScrollHandle,
     pub(crate) on_select_page: SelectHandler,
 }
@@ -59,6 +62,8 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
     let ytdlp_input = inputs.ytdlp_input;
     let tmdb_input = inputs.tmdb_input;
     let opensubtitles_input = inputs.opensubtitles_input;
+    let screenshots_folder_input = inputs.screenshots_folder_input;
+    let recordings_folder_input = inputs.recordings_folder_input;
     let vpn_input = inputs.vpn_input;
     let diagnostics = inputs.diagnostics;
     let profiles = inputs.profiles;
@@ -74,6 +79,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
     let on_subtitle_delay_up = inputs.on_subtitle_delay_up.clone();
     let on_subtitle_style = inputs.on_subtitle_style.clone();
     let on_audio_settings = inputs.on_audio_settings.clone();
+    let on_capture_settings = inputs.on_capture_settings.clone();
     let page_scroll = inputs.page_scroll.clone();
     let on_select_page = inputs.on_select_page.clone();
     let subtitle_anchor = ScrollAnchor::for_handle(page_scroll.clone());
@@ -101,6 +107,8 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
             player_input,
             subtitle_input,
             opensubtitles_input,
+            screenshots_folder_input,
+            recordings_folder_input,
             subtitle_anchor,
             on_cycle_playback,
             on_toggle_autoplay,
@@ -110,6 +118,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
             on_subtitle_delay_up,
             on_subtitle_style,
             on_audio_settings,
+            on_capture_settings,
         },
         cx,
     ));
@@ -141,7 +150,7 @@ mod tests {
     use super::general::{
         DIAGNOSTICS_HELP, DISCOVERY_HELP, LIBRARY_HELP, NETWORK_HELP, SECURITY_HELP,
     };
-    use super::playback::{AUDIO_HELP, PLAYBACK_HELP, SUBTITLES_HELP};
+    use super::playback::{AUDIO_HELP, CAPTURE_HELP, PLAYBACK_HELP, SUBTITLES_HELP};
     use super::profiles::PROFILES_HELP;
     use super::storage::STORAGE_HELP;
 
@@ -152,6 +161,7 @@ mod tests {
             PLAYBACK_HELP,
             SUBTITLES_HELP,
             AUDIO_HELP,
+            CAPTURE_HELP,
             LIBRARY_HELP,
             DISCOVERY_HELP,
             NETWORK_HELP,
@@ -211,6 +221,9 @@ mod tests {
         assert!(AUDIO_HELP.contains("100% → 150% → 200%"));
         assert!(AUDIO_HELP.contains("per-video and resets on each new load"));
         assert!(AUDIO_HELP.contains("WebView fallback keeps the volume"));
+        assert!(CAPTURE_HELP.contains("Pictures/Vistora"));
+        assert!(CAPTURE_HELP.contains("Matroska (MKV)"));
+        assert!(CAPTURE_HELP.contains("WebView fallback"));
         assert!(
             SUBTITLES_HELP
                 .contains("torrent plays and same-stem sidecar subtitles for local videos")

@@ -1,10 +1,15 @@
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::super::{PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload, TrackSelection};
+use super::super::{
+    CaptureAction, CaptureOutcome, ClipboardImage, ClipboardRequest, PlayerLoopAction,
+    PlayerPrefsApply, PlayerStatePayload, RecordingRequest, ScreenshotRequest, ScreenshotSaved,
+    TrackSelection,
+};
 use super::audio_effects::{
     AF_PROPERTY, AudioEffectsPlan, PITCH_CORRECTION_PROPERTY, pitch_correction_mpv_value,
     plan_audio_effects_attempt,
@@ -16,18 +21,20 @@ use super::observed::{
     ObservedProperties, node_string, observe_properties, observed_video_rotation,
     parse_audio_device_list, parse_chapters, parse_tracks,
 };
+use super::recording::{CaptureReply, RecordingCause, RecordingCoordinator, RecordingJob};
 use super::render::{DecodeMode, RenderBackend, RenderThread, SourceControl};
 use super::rotation::RotationMechanism;
 use super::video_adjust::{
     VideoAdjustPlan, VideoPlanAttempt, VideoPlanOutcome, decode_mode_for_video_plan,
     plan_video_attempt, reconcile_video_plan_attempt,
 };
+use crate::services::playback::capture::{self, CaptureError, ScreenshotFormat};
 use crate::services::player_audio::validate_external_audio_path;
 use crate::services::stream_format_service::mpv_source_path;
 use crate::state::player_ui_state::{
     AssOverride, AudioChannelLayout, AudioEffects, AudioOutputDevice, AudioOutputDeviceSelection,
-    AudioPassthrough, AudioPreferences, ChapterUi, MediaInfo, PlayerTrack, ReplayGainMode,
-    RgbaColor, SubtitlePosition, SubtitleStyle, TrackKind, VideoAdjustments,
+    AudioPassthrough, AudioPreferences, BackendRecordingState, ChapterUi, MediaInfo, PlayerTrack,
+    ReplayGainMode, RgbaColor, SubtitlePosition, SubtitleStyle, TrackKind, VideoAdjustments,
     audio_channel_layout_mpv_value, audio_device_mpv_value, audio_passthrough_mpv_value,
     clamp_speed, clamp_volume, next_subtitle_offset, replay_gain_mpv_value, sanitize_audio_delay,
     sanitize_volume_ceiling,
@@ -161,6 +168,7 @@ pub(crate) struct NativeObservations {
     pub(crate) tracks: Option<Vec<PlayerTrack>>,
     pub(crate) chapters: Option<Vec<ChapterUi>>,
     pub(crate) media_info: Option<MediaInfo>,
+    pub(crate) recording: BackendRecordingState,
 }
 
 impl NativeObservations {
@@ -218,6 +226,7 @@ impl NativeObservations {
             "tracks": self.tracks.as_ref(),
             "chapters": self.chapters.as_ref(),
             "media": self.media_info.as_ref(),
+            "recording": self.recording.to_json(),
         })
         .to_string()
     }
@@ -355,6 +364,67 @@ pub(crate) const fn subtitle_add_args(path: &str) -> [&str; 3] {
 
 pub(crate) const SUBTITLE_REMOVE_ARGS: [&str; 1] = ["sub-remove"];
 
+pub(crate) fn capture_frame_command(
+    mpv: &Mpv,
+    path: &Path,
+    include_subtitles: bool,
+) -> Result<(), CaptureError> {
+    let args = capture::screenshot_command_args(path, include_subtitles)?;
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    if let Err(error) = mpv.command(&arg_refs) {
+        capture::cleanup_capture_file(path);
+        return Err(CaptureError::Command(error));
+    }
+    Ok(())
+}
+
+pub(crate) fn finalize_screenshot_file(
+    path: &Path,
+    format: ScreenshotFormat,
+    cancelled: &AtomicBool,
+) -> Result<(u32, u32), CaptureError> {
+    let result = capture::wait_for_stable_file_cancellable(
+        path,
+        capture::SCREENSHOT_WAIT_TIMEOUT,
+        capture::SCREENSHOT_WAIT_POLL,
+        || cancelled.load(Ordering::Acquire),
+    )
+    .and_then(|_| capture::image_file_dimensions(path, format));
+    if result.is_err() {
+        capture::cleanup_capture_file(path);
+    }
+    result
+}
+
+pub(crate) fn finalize_clipboard_file(
+    path: &Path,
+    cancelled: &AtomicBool,
+) -> Result<ClipboardImage, CaptureError> {
+    let result = capture::wait_for_stable_file_cancellable(
+        path,
+        capture::SCREENSHOT_WAIT_TIMEOUT,
+        capture::SCREENSHOT_WAIT_POLL,
+        || cancelled.load(Ordering::Acquire),
+    )
+    .and_then(|_| capture::read_clipboard_png(path));
+    capture::cleanup_clipboard_temp(path);
+    result.map(|(png, width, height)| ClipboardImage { png, width, height })
+}
+
+pub(crate) fn start_stream_recording(mpv: &Mpv, path: &Path) -> Result<(), CaptureError> {
+    let value = capture::path_to_mpv_arg(path)?;
+    mpv.set_property_string(capture::STREAM_RECORD_PROPERTY, &value)
+        .map_err(CaptureError::Command)
+}
+
+pub(crate) fn stop_stream_recording(mpv: &Mpv) -> Result<(), CaptureError> {
+    mpv.set_property_string(
+        capture::STREAM_RECORD_PROPERTY,
+        capture::STREAM_RECORD_STOP_VALUE,
+    )
+    .map_err(CaptureError::Command)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LoopProperties {
     pub(crate) a: Option<f64>,
@@ -401,7 +471,10 @@ pub(crate) enum NativeCommand {
     LoadExternalAudio(String),
     SetAudioEffects(Box<AudioEffects>),
     SetSubtitles(bool),
-    SetSubtitleSource { url: Option<String>, enabled: bool },
+    SetSubtitleSource {
+        url: Option<String>,
+        enabled: bool,
+    },
     SetSubtitleOffset(f64),
     SetSubtitleSize(u32),
     SetSubtitleStyle(Box<SubtitleStyle>),
@@ -412,7 +485,13 @@ pub(crate) enum NativeCommand {
     ApplyPrefs(Box<PlayerPrefsApply>),
     SetControlsInset(f32),
     LoadSource(NativeSource),
-    RequestState { reply: Sender<PlayerStatePayload> },
+    RequestState {
+        reply: Sender<PlayerStatePayload>,
+    },
+    Capture {
+        action: CaptureAction,
+        reply: gpui_kit::base::async_util::Sender<CaptureOutcome>,
+    },
 }
 
 pub(crate) struct SessionConfig {
@@ -425,6 +504,7 @@ pub(crate) struct SessionConfig {
 pub(crate) struct SessionHandle {
     commands: Option<Sender<NativeCommand>>,
     stop: Arc<AtomicBool>,
+    capture_cancel: Arc<AtomicBool>,
     fatal: Arc<FatalSlot>,
     worker: Option<JoinHandle<()>>,
     startup: Option<Receiver<Result<(), String>>>,
@@ -435,15 +515,26 @@ impl SessionHandle {
         let (commands_tx, commands_rx) = mpsc::channel();
         let (startup_tx, startup_rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
+        let capture_cancel = Arc::new(AtomicBool::new(false));
         let fatal = Arc::clone(&config.fatal);
         let thread_stop = Arc::clone(&stop);
+        let thread_capture_cancel = Arc::clone(&capture_cancel);
         let worker = thread::Builder::new()
             .name("vistora-native-session".to_string())
-            .spawn(move || run_worker(config, commands_rx, thread_stop, startup_tx))
+            .spawn(move || {
+                run_worker(
+                    config,
+                    commands_rx,
+                    thread_stop,
+                    thread_capture_cancel,
+                    startup_tx,
+                );
+            })
             .map_err(|error| format!("could not start native player thread: {error}"))?;
         Ok(Self {
             commands: Some(commands_tx),
             stop,
+            capture_cancel,
             fatal,
             worker: Some(worker),
             startup: Some(startup_rx),
@@ -482,6 +573,7 @@ impl SessionHandle {
 
     fn stop_and_join(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.capture_cancel.store(true, Ordering::Release);
         self.commands = None;
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
@@ -532,10 +624,11 @@ fn run_worker(
     config: SessionConfig,
     cmd_rx: Receiver<NativeCommand>,
     stop: Arc<AtomicBool>,
+    capture_cancel: Arc<AtomicBool>,
     startup: Sender<Result<(), String>>,
 ) {
     let fatal = Arc::clone(&config.fatal);
-    let mut session = match NativeSession::start(config) {
+    let mut session = match NativeSession::start(config, Arc::clone(&capture_cancel)) {
         Ok(session) => {
             if startup.send(Ok(())).is_err() {
                 tracing::debug!("native player startup receiver closed");
@@ -554,13 +647,21 @@ fn run_worker(
     if let Err(failure) = session.run_loop(&cmd_rx, &stop) {
         session.fatal.record(failure);
     }
+    let shutdown_job = session.prepare_recording_shutdown();
+    capture_cancel.store(true, Ordering::Release);
+    let recording = session.recording.clone();
     if let Err(error) = session.shutdown_render() {
         session.fatal.record(NativeFailure::decoder_init(format!(
             "native renderer failed: {error}"
         )));
     }
     let source_token = session.source_token;
-    if let Some(failure) = session.fatal.get() {
+    let session_fatal = Arc::clone(&session.fatal);
+    drop(session);
+    if let Some((job, stop_error)) = shutdown_job {
+        recording.spawn_closed_finalize(job, stop_error, RecordingCause::SessionClose);
+    }
+    if let Some(failure) = session_fatal.get() {
         drain_error_replies(&cmd_rx, source_token, &failure);
     }
 }
@@ -619,10 +720,15 @@ struct NativeSession {
     applied_audio_plan: Option<AudioEffectsPlan>,
     high_quality_scaler_active: bool,
     scaler_baseline: ScalerBaseline,
+    recording: RecordingCoordinator,
+    capture_cancel: Arc<AtomicBool>,
 }
 
 impl NativeSession {
-    fn start(config: SessionConfig) -> Result<Self, NativeFailure> {
+    fn start(
+        config: SessionConfig,
+        capture_cancel: Arc<AtomicBool>,
+    ) -> Result<Self, NativeFailure> {
         let SessionConfig {
             initial,
             render: backend,
@@ -676,6 +782,8 @@ impl NativeSession {
             applied_audio_plan: None,
             high_quality_scaler_active: false,
             scaler_baseline,
+            recording: RecordingCoordinator::new(),
+            capture_cancel,
         };
         if let Err(error) = session.wait_render_ready() {
             if let Err(cleanup) = session.shutdown_render() {
@@ -759,6 +867,11 @@ impl NativeSession {
                     } else {
                         tracing::debug!("mpv [{level}] {prefix}: {}", text.trim_end());
                     }
+                    if self.recording.is_active()
+                        && let Some(note) = recording_failure_log(&prefix, &text)
+                    {
+                        self.fail_active_recording(note);
+                    }
                 }
                 Event::Other { id, error } => {
                     if error != 0 {
@@ -807,6 +920,12 @@ impl NativeSession {
             "track-list" | "video-params" | "vid" | "width" | "height"
         );
         self.properties.apply(name, value);
+        if name == "eof-reached"
+            && self.properties.eof_reached == Some(true)
+            && self.recording.is_active()
+        {
+            self.stop_active_recording(RecordingCause::StreamEnd, None);
+        }
         if video_plan_related && self.file_loaded {
             self.apply_video_plan();
         }
@@ -1117,6 +1236,7 @@ impl NativeSession {
     }
 
     fn on_end_file(&mut self, reason: i32, error: i32) {
+        self.stop_active_recording(RecordingCause::StreamEnd, None);
         if error != 0 {
             self.load_error = Some(NativeFailure::from_mpv_error(error));
             self.file_loaded = false;
@@ -1133,6 +1253,7 @@ impl NativeSession {
     }
 
     fn load_source(&mut self, source: NativeSource) {
+        self.stop_active_recording(RecordingCause::SourceChange, None);
         self.source_token = source.source_token;
         self.file_loaded = false;
         self.load_error = None;
@@ -1256,6 +1377,7 @@ impl NativeSession {
                 let payload = self.observe_state().payload_json();
                 send_reply(reply, payload);
             }
+            NativeCommand::Capture { action, reply } => self.handle_capture(action, reply),
         }
     }
 
@@ -1461,6 +1583,286 @@ impl NativeSession {
         )
     }
 
+    fn handle_capture(&mut self, action: CaptureAction, reply: CaptureReply) {
+        match action {
+            CaptureAction::Screenshot(request) => self.start_screenshot_capture(request, reply),
+            CaptureAction::ClipboardFrame(request) => self.start_clipboard_capture(request, reply),
+            CaptureAction::StartRecording(request) => self.start_recording_request(request, reply),
+            CaptureAction::StopRecording => self.stop_recording_request(reply),
+        }
+    }
+
+    fn ensure_video_frame(&self) -> Result<(u32, u32), CaptureError> {
+        if !self.file_loaded {
+            return Err(CaptureError::NoVideoFrame);
+        }
+        self.observed_video_size().ok_or(CaptureError::NoVideoFrame)
+    }
+
+    fn start_screenshot_capture(&mut self, request: ScreenshotRequest, reply: CaptureReply) {
+        let path = request.path.clone();
+        if let Err(error) = self.ensure_video_frame() {
+            send_capture_outcome(
+                reply,
+                CaptureOutcome::Screenshot {
+                    path,
+                    result: Err(error.to_string()),
+                },
+            );
+            return;
+        }
+        let source_size = self.observed_video_size();
+        if let Err(error) = capture_frame_command(&self.mpv, &path, request.include_subtitles) {
+            tracing::warn!(
+                %error,
+                path = %path.display(),
+                "native screenshot command failed"
+            );
+            send_capture_outcome(
+                reply,
+                CaptureOutcome::Screenshot {
+                    path,
+                    result: Err(error.to_string()),
+                },
+            );
+            return;
+        }
+        let cancel = Arc::clone(&self.capture_cancel);
+        let format = request.format;
+        let thread_path = path.clone();
+        let thread_reply = reply.clone();
+        let spawn = thread::Builder::new()
+            .name("vistora-capture-screenshot".to_string())
+            .spawn(move || {
+                let result = finalize_screenshot_file(&thread_path, format, &cancel);
+                let result = match result {
+                    Ok((width, height)) => {
+                        if let Some(expected) = source_size {
+                            if (width, height) == expected {
+                                tracing::info!(
+                                    width,
+                                    height,
+                                    "native screenshot saved at source resolution"
+                                );
+                            } else {
+                                tracing::warn!(
+                                    expected_width = expected.0,
+                                    expected_height = expected.1,
+                                    actual_width = width,
+                                    actual_height = height,
+                                    "screenshot dimensions differ from observed source resolution"
+                                );
+                            }
+                        }
+                        Ok(ScreenshotSaved { width, height })
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            path = %thread_path.display(),
+                            "native screenshot failed"
+                        );
+                        Err(error.to_string())
+                    }
+                };
+                send_capture_outcome(
+                    thread_reply,
+                    CaptureOutcome::Screenshot {
+                        path: thread_path,
+                        result,
+                    },
+                );
+            });
+        if let Err(error) = spawn {
+            tracing::warn!(%error, "screenshot finalizer thread could not start");
+            capture::cleanup_capture_file(&path);
+            send_capture_outcome(
+                reply,
+                CaptureOutcome::Screenshot {
+                    path,
+                    result: Err(format!("screenshot finalizer unavailable: {error}")),
+                },
+            );
+        }
+    }
+
+    fn start_clipboard_capture(&mut self, request: ClipboardRequest, reply: CaptureReply) {
+        let path = request.temp_path;
+        if let Err(error) = self.ensure_video_frame() {
+            capture::cleanup_clipboard_temp(&path);
+            send_capture_outcome(
+                reply,
+                CaptureOutcome::Clipboard {
+                    result: Err(error.to_string()),
+                },
+            );
+            return;
+        }
+        if let Err(error) = capture_frame_command(&self.mpv, &path, request.include_subtitles) {
+            capture::cleanup_clipboard_temp(&path);
+            tracing::warn!(%error, "native clipboard screenshot command failed");
+            send_capture_outcome(
+                reply,
+                CaptureOutcome::Clipboard {
+                    result: Err(error.to_string()),
+                },
+            );
+            return;
+        }
+        let cancel = Arc::clone(&self.capture_cancel);
+        let thread_path = path.clone();
+        let thread_reply = reply.clone();
+        let spawn = thread::Builder::new()
+            .name("vistora-capture-clipboard".to_string())
+            .spawn(move || {
+                let result = finalize_clipboard_file(&thread_path, &cancel);
+                let result = match result {
+                    Ok(image) => {
+                        tracing::info!(
+                            width = image.width,
+                            height = image.height,
+                            "native clipboard frame captured"
+                        );
+                        Ok(image)
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "native clipboard frame failed");
+                        Err(error.to_string())
+                    }
+                };
+                send_capture_outcome(thread_reply, CaptureOutcome::Clipboard { result });
+            });
+        if let Err(error) = spawn {
+            tracing::warn!(%error, "clipboard finalizer thread could not start");
+            capture::cleanup_clipboard_temp(&path);
+            send_capture_outcome(
+                reply,
+                CaptureOutcome::Clipboard {
+                    result: Err(format!("clipboard finalizer unavailable: {error}")),
+                },
+            );
+        }
+    }
+
+    fn start_recording_request(&mut self, request: RecordingRequest, reply: CaptureReply) {
+        let path = request.path;
+        let result = if self.recording.is_active() {
+            Err(CaptureError::AlreadyRecording)
+        } else if !self.file_loaded {
+            Err(CaptureError::NoMediaLoaded)
+        } else {
+            match start_stream_recording(&self.mpv, &path) {
+                Ok(()) => {
+                    self.recording.mark_active(path.clone());
+                    tracing::info!(path = %path.display(), "native stream recording started");
+                    Ok(())
+                }
+                Err(error) => {
+                    capture::cleanup_recording_file(&path);
+                    Err(error)
+                }
+            }
+        };
+        let result = match result {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %path.display(),
+                    "native stream recording start failed"
+                );
+                Err(error.to_string())
+            }
+        };
+        send_capture_outcome(reply, CaptureOutcome::RecordingStart { path, result });
+    }
+
+    fn stop_recording_request(&mut self, reply: CaptureReply) {
+        let Some(job) = self.recording.detach_active() else {
+            send_capture_outcome(
+                reply,
+                CaptureOutcome::RecordingStop {
+                    result: Err(CaptureError::NotRecording.to_string()),
+                },
+            );
+            return;
+        };
+        let stop_error = self.clear_stream_record(&job);
+        self.finalize_eof_recorder();
+        self.recording
+            .spawn_open_finalize(job, stop_error, RecordingCause::UserStop, Some(reply));
+    }
+
+    fn stop_active_recording(&mut self, cause: RecordingCause, reply: Option<CaptureReply>) {
+        let Some(job) = self.recording.detach_active() else {
+            if let Some(reply) = reply {
+                send_capture_outcome(
+                    reply,
+                    CaptureOutcome::RecordingStop {
+                        result: Err(CaptureError::NotRecording.to_string()),
+                    },
+                );
+            }
+            return;
+        };
+        let stop_error = self.clear_stream_record(&job);
+        self.finalize_eof_recorder();
+        self.recording
+            .spawn_open_finalize(job, stop_error, cause, reply);
+    }
+
+    fn fail_active_recording(&mut self, note: String) {
+        let Some(job) = self.recording.detach_active() else {
+            return;
+        };
+        let stop_error = self.clear_stream_record(&job);
+        let note = match stop_error {
+            Some(error) => format!("{note}; {error}"),
+            None => note,
+        };
+        tracing::warn!(
+            path = %job.path.display(),
+            %note,
+            "native recording failed"
+        );
+        self.recording.spawn_failed_cleanup(job, note);
+    }
+
+    fn finalize_eof_recorder(&self) {
+        if self.properties.eof_reached != Some(true) {
+            return;
+        }
+        let target = self
+            .properties
+            .time_pos
+            .filter(|value| value.is_finite())
+            .map_or_else(|| "0".to_string(), |value| format!("{value}"));
+        log_command_error(
+            "finalize recording at eof",
+            self.mpv.command(&["seek", &target, "absolute+exact"]),
+        );
+    }
+
+    fn prepare_recording_shutdown(&mut self) -> Option<(RecordingJob, Option<String>)> {
+        let job = self.recording.detach_active()?;
+        let stop_error = self.clear_stream_record(&job);
+        Some((job, stop_error))
+    }
+
+    fn clear_stream_record(&self, job: &RecordingJob) -> Option<String> {
+        match stop_stream_recording(&self.mpv) {
+            Ok(()) => None,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    path = %job.path.display(),
+                    "native stream recording stop failed"
+                );
+                Some(error.to_string())
+            }
+        }
+    }
+
     fn apply_prefs(&mut self, prefs: &PlayerPrefsApply) {
         self.apply_audio_preferences(
             &prefs.preferences.audio,
@@ -1499,6 +1901,12 @@ impl NativeSession {
         reason = "observed state assembly gathers every cached mpv property into one snapshot"
     )]
     fn observe_state(&mut self) -> NativeObservations {
+        if self.file_loaded
+            && self.properties.eof_reached == Some(true)
+            && self.recording.is_active()
+        {
+            self.stop_active_recording(RecordingCause::StreamEnd, None);
+        }
         let position = self.properties.time_pos.filter(|value| value.is_finite());
         let duration = self.properties.duration.filter(|value| value.is_finite());
         let paused = self.properties.pause;
@@ -1607,6 +2015,7 @@ impl NativeSession {
             tracks: rich_tracks,
             chapters,
             media_info,
+            recording: self.recording.snapshot(),
         }
     }
 }
@@ -1657,9 +2066,19 @@ pub(crate) fn track_selection_change(
 
 impl Drop for NativeSession {
     fn drop(&mut self) {
+        if let Some((job, stop_error)) = self.prepare_recording_shutdown() {
+            self.recording
+                .spawn_open_finalize(job, stop_error, RecordingCause::SessionClose, None);
+        }
         if let Err(error) = self.shutdown_render() {
             tracing::warn!("native renderer shutdown failed: {error}");
         }
+    }
+}
+
+fn send_capture_outcome(reply: CaptureReply, outcome: CaptureOutcome) {
+    if reply.try_send(outcome).is_err() {
+        tracing::debug!("capture reply receiver was dropped");
     }
 }
 
@@ -1672,6 +2091,22 @@ fn render_failure(result: Result<(), String>) -> NativeFailure {
 
 pub(super) fn mpv_log_level_is_warn(level: &str) -> bool {
     matches!(level, "fatal" | "error" | "warn")
+}
+
+pub(super) fn recording_failure_log(prefix: &str, text: &str) -> Option<String> {
+    let prefix = prefix.trim();
+    if !prefix.eq_ignore_ascii_case("recorder") && !prefix.eq_ignore_ascii_case("lavf") {
+        return None;
+    }
+    let text = text.trim();
+    let failed = text.contains("Writing header failed") || text.contains("Disabling recording");
+    failed.then(|| {
+        if text.is_empty() {
+            "recording failed".to_string()
+        } else {
+            text.to_string()
+        }
+    })
 }
 
 fn log_command_error(command: &str, result: Result<(), String>) {

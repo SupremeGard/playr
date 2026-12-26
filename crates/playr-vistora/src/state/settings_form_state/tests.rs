@@ -33,6 +33,8 @@ fn settings_form_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::Sett
                 cx.new(|cx| super::InputState::new(window, cx)),
                 cx.new(|cx| super::InputState::new(window, cx)),
                 cx.new(|cx| super::InputState::new(window, cx)),
+                cx.new(|cx| super::InputState::new(window, cx)),
+                cx.new(|cx| super::InputState::new(window, cx)),
             ));
             gpui_kit::base::Root::new(view, window, cx)
         },
@@ -47,6 +49,8 @@ fn settings_form_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::Sett
         settings_vpn,
         settings_artwork_cap,
         settings_backup_path,
+        settings_capture_screenshots,
+        settings_capture_recordings,
     ) = created.expect("window builder ran");
     super::SettingsFormState {
         settings: super::UserSettings {
@@ -69,6 +73,8 @@ fn settings_form_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::Sett
         settings_vpn,
         settings_artwork_cap,
         settings_backup_path,
+        settings_capture_screenshots,
+        settings_capture_recordings,
         storage_confirm: None,
         storage_message: None,
         page_scroll: gpui_kit::ScrollHandle::new(),

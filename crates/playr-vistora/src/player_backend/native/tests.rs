@@ -2,9 +2,10 @@ use super::super::PlayerLoopAction;
 use std::time::{Duration, Instant};
 
 use super::super::{
-    BackendCapabilities, PlayerBackend, PlayerCapability, PlayerPrefsApply, PlayerStateDecode,
-    PlayerStateDecodeRequest, PlayerStatePayload, PlayerStateResponse, PresentationMode,
-    SurfaceKind, SurfaceSource, TrackSelection,
+    BackendCapabilities, CaptureAction, CaptureOutcome, PlayerBackend, PlayerCapability,
+    PlayerPrefsApply, PlayerStateDecode, PlayerStateDecodeRequest, PlayerStatePayload,
+    PlayerStateResponse, PresentationMode, RecordingRequest, SurfaceKind, SurfaceSource,
+    TrackSelection,
 };
 use super::NativeBackend;
 use super::audio_effects::{
@@ -12,26 +13,30 @@ use super::audio_effects::{
 };
 use super::ffi::{
     Event, MPV_ERROR_AO_INIT_FAILED, MPV_ERROR_VO_INIT_FAILED, Mpv, NodeValue, RenderBuffer,
+    SwRenderContext, UpdateWake, render_update_frame_flag,
 };
 use super::observed::{
     OBSERVED_PROPERTIES, ObservedProperties, observed_video_rotation, parse_audio_device_list,
     parse_tracks, rotation_from_track_list, rotation_from_video_params,
 };
 use super::render::{
-    DecodeMode, FrameFreshness, FrameMailbox, FrameUploadOutcome, HWDEC_ENV,
-    INITIAL_REQUIRED_GENERATION, PublishOutcome, SourceFence, decode_mode_from_override,
-    decode_mode_with_override, force_opaque_alpha, gpu_decode_mode_default,
-    next_required_generation, platform_decode_mode_default,
+    DecodeMode, FrameFreshness, FrameMailbox, FrameSignalReceiver, FrameUploadOutcome, HWDEC_ENV,
+    INITIAL_REQUIRED_GENERATION, PublishOutcome, RenderBackend, SourceFence,
+    create_sw_render_context, decode_mode_from_override, decode_mode_with_override,
+    force_opaque_alpha, frame_signal_channel, gpu_decode_mode_default, next_required_generation,
+    platform_decode_mode_default,
 };
 use super::rotation::{Rotation, RotationMechanism, RotationPlan};
 use super::session::{
-    NativeFailure, NativeObservations, TrackPropertyChange, ass_override_value, buffered_value,
-    create_mpv, error_code_for_mpv, external_audio_add_args, failure_payload_json, loop_properties,
-    mpv_log_level_is_warn, mpv_volume_to_fraction, mpv_volume_to_fraction_with_ceiling,
-    rgba_to_mpv_color, seek_target_secs, speed_to_mpv, subtitle_add_args, subtitle_delay_value,
-    subtitle_margin_for_inset, subtitle_position_value, subtitle_scale_for_percent,
-    subtitle_source_path, subtitle_style_properties, summarize_track_list, track_selection_change,
-    volume_to_mpv, volume_to_mpv_with_ceiling,
+    FatalSlot, NativeCommand, NativeFailure, NativeObservations, NativeSource, SessionConfig,
+    SessionHandle, TrackPropertyChange, ass_override_value, buffered_value, capture_frame_command,
+    create_mpv, error_code_for_mpv, external_audio_add_args, failure_payload_json,
+    finalize_screenshot_file, loop_properties, mpv_log_level_is_warn, mpv_volume_to_fraction,
+    mpv_volume_to_fraction_with_ceiling, recording_failure_log, rgba_to_mpv_color,
+    seek_target_secs, speed_to_mpv, start_stream_recording, stop_stream_recording,
+    subtitle_add_args, subtitle_delay_value, subtitle_margin_for_inset, subtitle_position_value,
+    subtitle_scale_for_percent, subtitle_source_path, subtitle_style_properties,
+    summarize_track_list, track_selection_change, volume_to_mpv, volume_to_mpv_with_ceiling,
 };
 use super::sizing::{FrameLayout, RenderTargetSize, TargetSizeError};
 use super::video_adjust::{
@@ -41,6 +46,7 @@ use super::video_adjust::{
 };
 use crate::player_snapshot::PlayerSnapshot;
 use crate::services::diagnostics_service::WebViewBuildOutcome;
+use crate::services::playback::capture::{self, ScreenshotFormat};
 use crate::services::playback::player_preferences::{Equalizer, StereoMode};
 use crate::services::remux_service::RemuxInput;
 use crate::services::remux_service::StreamMetadata;
@@ -49,8 +55,9 @@ use crate::services::remux_service::progressive::{
     ProgressiveOptions, ProgressivePlan, ProgressiveSeekPlan, ProgressiveTimeline,
 };
 use crate::state::player_ui_state::{
-    AspectRatio, AudioEffects, ChapterUi, CropPreset, DeinterlaceMode, FlipMode, MediaInfo,
-    PlayerTrack, Rotation as VideoRotation, TrackId, TrackKind, VideoAdjustments, ZoomMode,
+    AspectRatio, AudioEffects, BackendRecordingOutcomeStatus, BackendRecordingState, ChapterUi,
+    CropPreset, DeinterlaceMode, FlipMode, MediaInfo, PlayerTrack, Rotation as VideoRotation,
+    TrackId, TrackKind, VideoAdjustments, ZoomMode,
 };
 
 fn decoded_snapshot(decode: PlayerStateDecode) -> PlayerSnapshot {
@@ -181,6 +188,7 @@ fn full_observations() -> NativeObservations {
                 title: "Part Two".to_string(),
             },
         ]),
+        recording: BackendRecordingState::default(),
         media_info: Some(MediaInfo {
             container: Some("matroska,webm".to_string()),
             file_size_bytes: Some(2_147_483_648),
@@ -650,8 +658,15 @@ fn native_backend_defaults_and_source_mismatch_are_safe() {
     assert!(capabilities.supports(PlayerCapability::DirectSubtitleSources));
     assert!(capabilities.supports(PlayerCapability::SubtitleSearch));
     assert!(capabilities.supports(PlayerCapability::AudioEffects));
+    assert!(capabilities.supports(PlayerCapability::Screenshots));
+    assert!(capabilities.supports(PlayerCapability::ScreenshotClipboard));
+    assert!(capabilities.supports(PlayerCapability::StreamRecording));
     assert!(backend.take_ipc_commands().is_none());
     assert!(backend.request_state_poll().is_none());
+    assert!(
+        backend.capture(CaptureAction::StopRecording).is_none(),
+        "capture is unavailable before a native session exists"
+    );
     assert!(matches!(
         SurfaceSource::HtmlPage {
             url: "file:///tmp/page.html"
@@ -674,6 +689,10 @@ fn native_observation_payload_carries_inspector_fields() {
     assert_eq!(payload["media"]["video_hwdec"], "vaapi");
     assert_eq!(payload["media"]["audio_channel_layout"], "5.1");
     assert_eq!(payload["media"]["cache_paused"], false);
+    assert_eq!(
+        payload["recording"]["active"], false,
+        "recording state rides the snapshot"
+    );
     assert!(OBSERVED_PROPERTIES.contains(&"file-size"));
     assert!(OBSERVED_PROPERTIES.contains(&"estimated-vf-fps"));
 }
@@ -3284,4 +3303,499 @@ fn native_mpv_rejects_bad_audio_filter_and_fallback_chain_succeeds() {
         mpv.set_property_string(AF_PROPERTY, "").is_ok(),
         "empty af clears filters"
     );
+}
+
+fn capture_tool_available(tool: &str) -> bool {
+    std::process::Command::new(tool)
+        .arg("-version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+fn make_capture_fixture(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    if !capture_tool_available("ffmpeg") {
+        return None;
+    }
+    let path = dir.join("capture-fixture.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x204060:s=640x360:r=24:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=3",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "24",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+        ])
+        .arg(&path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    (status.success() && path.is_file()).then_some(path)
+}
+
+fn sw_capture_renderer(mpv: &Mpv) -> (SwRenderContext, RenderBuffer) {
+    let wake = std::sync::Arc::new(UpdateWake::new());
+    let render = create_sw_render_context(mpv.handle_addr(), wake)
+        .expect("software render context initializes");
+    let buffer = RenderBuffer::new_zeroed(1280 * 720 * 4, 64).expect("capture render buffer");
+    (render, buffer)
+}
+
+fn capture_frame_for_test(
+    mpv: &Mpv,
+    path: &std::path::Path,
+    format: ScreenshotFormat,
+    include_subtitles: bool,
+) -> Result<(u32, u32), capture::CaptureError> {
+    capture_frame_command(mpv, path, include_subtitles)?;
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
+    finalize_screenshot_file(path, format, &cancelled)
+}
+
+fn pump_capture_frames(
+    mpv: &Mpv,
+    render: &SwRenderContext,
+    buffer: &mut RenderBuffer,
+    duration: Duration,
+    until: impl Fn(&Mpv) -> bool,
+) {
+    let deadline = Instant::now() + duration;
+    loop {
+        while mpv.next_event(0.0).is_some() {}
+        if render.update() & render_update_frame_flag() != 0 {
+            render
+                .render(1280, 720, buffer, 1280 * 4)
+                .expect("scaled render target renders");
+        }
+        if until(mpv) || Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(8));
+    }
+}
+
+fn playback_time_secs(mpv: &Mpv) -> Option<f64> {
+    mpv.get_property_string("time-pos")
+        .and_then(|value| value.parse::<f64>().ok())
+}
+
+#[test]
+fn native_mpv_screenshot_saves_source_resolution_with_and_without_subtitles() {
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("capture tempdir");
+    let Some(fixture) = make_capture_fixture(dir.path()) else {
+        return;
+    };
+    let subtitle = dir.path().join("capture.srt");
+    std::fs::write(
+        &subtitle,
+        "1\n00:00:00,000 --> 00:00:05,000\nVistora capture subtitle\n",
+    )
+    .expect("write capture subtitle");
+    let fixture_path = fixture.to_str().expect("fixture path utf-8");
+    let subtitle_path = subtitle.to_str().expect("subtitle path utf-8");
+
+    let mpv = create_mpv(DecodeMode::Software).expect("native mpv");
+    let (render, mut buffer) = sw_capture_renderer(&mpv);
+    mpv.command(&["loadfile", fixture_path, "replace"])
+        .expect("load fixture");
+    mpv.set_property_flag("pause", false)
+        .expect("resume playback");
+    pump_capture_frames(&mpv, &render, &mut buffer, Duration::from_secs(5), |mpv| {
+        playback_time_secs(mpv).is_some_and(|time| time >= 0.35)
+    });
+    mpv.command(&["sub-add", subtitle_path, "select"])
+        .expect("select subtitle");
+    pump_capture_frames(&mpv, &render, &mut buffer, Duration::from_secs(2), |mpv| {
+        mpv.get_property_string("sub-text")
+            .is_some_and(|text| text.contains("Vistora"))
+    });
+
+    let with_subtitles = dir.path().join("with-subtitles.png");
+    let video_only = dir.path().join("video-only.png");
+    let jpeg = dir.path().join("frame.jpg");
+    assert_eq!(
+        capture_frame_for_test(&mpv, &with_subtitles, ScreenshotFormat::Png, true)
+            .expect("subtitles screenshot"),
+        (640, 360),
+        "screenshot keeps source dimensions even with a 1280x720 render target"
+    );
+    assert_eq!(
+        capture_frame_for_test(&mpv, &video_only, ScreenshotFormat::Png, false)
+            .expect("video screenshot"),
+        (640, 360)
+    );
+    assert_eq!(
+        capture_frame_for_test(&mpv, &jpeg, ScreenshotFormat::Jpeg, false)
+            .expect("jpeg screenshot"),
+        (640, 360)
+    );
+
+    let with_bytes = std::fs::read(&with_subtitles).expect("read subtitles screenshot");
+    let video_bytes = std::fs::read(&video_only).expect("read video screenshot");
+    assert_ne!(
+        with_bytes, video_bytes,
+        "subtitles and video flags must produce different rendered frames"
+    );
+    assert_eq!(
+        capture::image_file_dimensions(&with_subtitles, ScreenshotFormat::Png)
+            .expect("png dimensions"),
+        (640, 360)
+    );
+    let jpeg_bytes = std::fs::read(&jpeg).expect("read jpeg screenshot");
+    assert_eq!(&jpeg_bytes[..2], &[0xFF, 0xD8], "JPEG magic is present");
+    assert_eq!(
+        capture::image_file_dimensions(&jpeg, ScreenshotFormat::Jpeg).expect("jpeg dimensions"),
+        (640, 360)
+    );
+}
+
+#[test]
+fn native_mpv_stream_record_start_stop_produces_playable_mkv() {
+    if super::library::MpvLibrary::availability().is_err() || !capture_tool_available("ffprobe") {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("capture tempdir");
+    let Some(fixture) = make_capture_fixture(dir.path()) else {
+        return;
+    };
+    let fixture_path = fixture.to_str().expect("fixture path utf-8");
+    let mpv = create_mpv(DecodeMode::Software).expect("native mpv");
+    let (render, mut buffer) = sw_capture_renderer(&mpv);
+    mpv.command(&["loadfile", fixture_path, "replace"])
+        .expect("load fixture");
+    mpv.set_property_flag("pause", false)
+        .expect("resume playback");
+    pump_capture_frames(&mpv, &render, &mut buffer, Duration::from_secs(5), |mpv| {
+        playback_time_secs(mpv).is_some_and(|time| time >= 0.3)
+    });
+
+    let output = dir.path().join("recording-test.mkv");
+    start_stream_recording(&mpv, &output).expect("stream-record starts");
+    pump_capture_frames(&mpv, &render, &mut buffer, Duration::from_secs(4), |mpv| {
+        playback_time_secs(mpv).is_some_and(|time| time >= 1.8)
+    });
+    stop_stream_recording(&mpv).expect("stream-record stops");
+    capture::wait_for_stable_file(
+        &output,
+        capture::RECORDING_STOP_TIMEOUT,
+        capture::RECORDING_STOP_POLL,
+    )
+    .expect("recording file stabilizes");
+    let bytes = capture::validate_recording_file(&output).expect("recording is a valid MKV");
+    assert!(bytes > 1_000, "recording captured media packets: {bytes}");
+
+    let output_path = output.to_str().expect("recording path utf-8");
+    let probe = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,width,height",
+            "-of",
+            "csv=p=0",
+            output_path,
+        ])
+        .output()
+        .expect("ffprobe runs");
+    assert!(
+        probe.status.success(),
+        "ffprobe accepts the recording: {}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    let streams = String::from_utf8_lossy(&probe.stdout);
+    assert!(
+        streams
+            .lines()
+            .any(|line| line.starts_with("video") && line.contains("640") && line.contains("360")),
+        "recording has 640x360 video: {streams}"
+    );
+    assert!(
+        streams.lines().any(|line| line.starts_with("audio")),
+        "recording has audio: {streams}"
+    );
+}
+
+#[test]
+fn recording_failure_log_classifies_recorder_disable_errors() {
+    assert_eq!(
+        recording_failure_log("recorder", "Writing header failed.\n"),
+        Some("Writing header failed.".to_string())
+    );
+    assert_eq!(
+        recording_failure_log(" lavf ", "Disabling recording."),
+        Some("Disabling recording.".to_string())
+    );
+    assert_eq!(
+        recording_failure_log("recorder", "Starting recording."),
+        None
+    );
+    assert_eq!(recording_failure_log("lavf", "EOF reached."), None);
+    assert_eq!(
+        recording_failure_log("cplayer", "Disabling recording."),
+        None
+    );
+    assert_eq!(
+        recording_failure_log("ffmpeg", "Writing header failed."),
+        None
+    );
+}
+
+fn make_movtext_capture_fixture(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    if !capture_tool_available("ffmpeg") {
+        return None;
+    }
+    let subtitle = dir.join("movtext.srt");
+    std::fs::write(
+        &subtitle,
+        "1\n00:00:00,000 --> 00:00:05,000\nVistora mov_text subtitle\n",
+    )
+    .ok()?;
+    let path = dir.join("capture-movtext.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x204060:s=640x360:r=24:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=3",
+        ])
+        .arg("-i")
+        .arg(&subtitle)
+        .args([
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:s",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "64k",
+            "-c:s",
+            "mov_text",
+            "-shortest",
+        ])
+        .arg(&path)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    (status.success() && path.is_file()).then_some(path)
+}
+
+fn spawn_capturing_session(
+    fixture: &std::path::Path,
+) -> (
+    SessionHandle,
+    FrameSignalReceiver,
+    std::sync::Arc<FatalSlot>,
+) {
+    let mailbox = std::sync::Arc::new(FrameMailbox::new());
+    let (signal, signal_receiver) = frame_signal_channel();
+    let fatal = std::sync::Arc::new(FatalSlot::new());
+    let mut session = SessionHandle::spawn(SessionConfig {
+        initial: NativeSource {
+            url: fixture.to_str().expect("fixture path utf-8").to_string(),
+            subtitle_url: None,
+            autoplay: true,
+            source_token: 1,
+        },
+        render: RenderBackend::Software {
+            mailbox,
+            signal,
+            decode_mode: DecodeMode::Software,
+        },
+        fatal: std::sync::Arc::clone(&fatal),
+        controls_inset_px: 0.0,
+    })
+    .expect("native session spawns");
+    session
+        .wait_started(Duration::from_secs(10))
+        .expect("native session starts");
+    (session, signal_receiver, fatal)
+}
+
+fn request_session_snapshot(session: &SessionHandle) -> PlayerSnapshot {
+    let (reply, receiver) = std::sync::mpsc::channel();
+    assert!(
+        session.send(NativeCommand::RequestState { reply }),
+        "native session accepts state requests"
+    );
+    let payload = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .expect("native state response");
+    crate::player_backend::parse_state_payload(Some(&payload))
+}
+
+fn wait_for_session_snapshot(
+    session: &SessionHandle,
+    timeout: Duration,
+    mut predicate: impl FnMut(&PlayerSnapshot) -> bool,
+) -> PlayerSnapshot {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let snapshot = request_session_snapshot(session);
+        if predicate(&snapshot) {
+            return snapshot;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for native session snapshot; recording={:?}",
+            snapshot.recording
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn send_capture_action(session: &SessionHandle, action: CaptureAction) -> CaptureOutcome {
+    let (reply, receiver) = gpui_kit::base::async_util::unbounded();
+    assert!(
+        session.send(NativeCommand::Capture { action, reply }),
+        "native session accepts capture commands"
+    );
+    receiver.recv_blocking().expect("capture outcome reply")
+}
+
+#[test]
+fn native_session_recorder_failure_publishes_terminal_failure_and_cleans_output() {
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("capture tempdir");
+    let Some(fixture) = make_movtext_capture_fixture(dir.path()) else {
+        return;
+    };
+    let (session, _signal, fatal) = spawn_capturing_session(&fixture);
+    wait_for_session_snapshot(&session, Duration::from_secs(5), |snapshot| {
+        snapshot.position.is_some_and(|position| position >= 0.1)
+    });
+    let output = dir.path().join("failed-recording.mkv");
+    let start = send_capture_action(
+        &session,
+        CaptureAction::StartRecording(RecordingRequest {
+            path: output.clone(),
+        }),
+    );
+    assert!(
+        matches!(start, CaptureOutcome::RecordingStart { result: Ok(()), .. }),
+        "recording start reply: {start:?}"
+    );
+    let snapshot = wait_for_session_snapshot(&session, Duration::from_secs(5), |snapshot| {
+        snapshot.recording.as_ref().is_some_and(|state| {
+            !state.active
+                && state
+                    .outcome
+                    .as_ref()
+                    .is_some_and(|outcome| outcome.status == BackendRecordingOutcomeStatus::Failed)
+        })
+    });
+    let recording = snapshot.recording.expect("recording snapshot");
+    let outcome = recording.outcome.expect("terminal failure outcome");
+    assert_eq!(outcome.path, output.display().to_string());
+    assert!(
+        outcome.note.as_deref().is_some_and(|note| {
+            note.contains("Writing header failed") || note.contains("Disabling recording")
+        }),
+        "failure note names recorder error: {:?}",
+        outcome.note
+    );
+    assert!(
+        !output.exists(),
+        "recorder failure cleanup removes the partial output file"
+    );
+    assert!(
+        fatal.get().is_none(),
+        "recorder failure is not a fatal session error"
+    );
+    session.shutdown();
+}
+
+#[test]
+fn native_session_recording_finalizes_and_saves_at_eof_with_keep_open() {
+    if super::library::MpvLibrary::availability().is_err() || !capture_tool_available("ffprobe") {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("capture tempdir");
+    let Some(fixture) = make_capture_fixture(dir.path()) else {
+        return;
+    };
+    let (session, _signal, fatal) = spawn_capturing_session(&fixture);
+    wait_for_session_snapshot(&session, Duration::from_secs(5), |snapshot| {
+        snapshot.position.is_some_and(|position| position >= 0.1)
+    });
+    let output = dir.path().join("eof-recording.mkv");
+    let start = send_capture_action(
+        &session,
+        CaptureAction::StartRecording(RecordingRequest {
+            path: output.clone(),
+        }),
+    );
+    assert!(
+        matches!(start, CaptureOutcome::RecordingStart { result: Ok(()), .. }),
+        "recording start reply: {start:?}"
+    );
+    let snapshot = wait_for_session_snapshot(&session, Duration::from_secs(8), |snapshot| {
+        snapshot.recording.as_ref().is_some_and(|state| {
+            !state.active
+                && state
+                    .outcome
+                    .as_ref()
+                    .is_some_and(|outcome| outcome.status == BackendRecordingOutcomeStatus::Saved)
+        })
+    });
+    let recording = snapshot.recording.expect("recording snapshot");
+    let outcome = recording.outcome.expect("terminal saved outcome");
+    assert_eq!(outcome.path, output.display().to_string());
+    assert!(
+        output.exists(),
+        "EOF finalization keeps the validated recording file"
+    );
+    let bytes = capture::validate_recording_file(&output).expect("EOF recording is a valid MKV");
+    assert!(
+        bytes > 1_000,
+        "EOF recording captured media packets: {bytes}"
+    );
+    assert!(
+        fatal.get().is_none(),
+        "EOF finalization leaves session healthy"
+    );
+    session.shutdown();
 }

@@ -1,5 +1,6 @@
 pub(crate) mod audio;
 pub(crate) mod audio_effects;
+mod capture;
 mod chapters;
 mod info;
 mod media;
@@ -12,6 +13,7 @@ mod subtitle_search;
 mod tests;
 mod video_adjust;
 
+pub(crate) use crate::services::playback::capture::CaptureCapabilities;
 pub(crate) use crate::services::playback::player_preferences::{
     AssOverride, RgbaColor, SubtitlePosition,
 };
@@ -42,6 +44,13 @@ pub(crate) use audio_effects::{
     audio_effect_on_off_label, audio_eq_band_display_label, custom_audio_filters_valid,
     equalizer_preset_choices, format_effect_percent, format_eq_db, format_pitch_semitones,
     next_stereo_mode, sanitize_custom_audio_filters, stereo_mode_label,
+};
+#[cfg(test)]
+pub(crate) use capture::BackendRecordingOutcomeStatus;
+#[cfg(all(test, feature = "vistora-tests"))]
+pub(crate) use capture::RecordingPhase;
+pub(crate) use capture::{
+    BackendRecordingOutcome, BackendRecordingState, CaptureNote, RecordingToggleIntent, RecordingUi,
 };
 #[cfg(test)]
 pub(crate) use chapters::ab_loop_target;
@@ -80,8 +89,8 @@ pub(crate) use preferences::{
     AspectRatio, CropPreset, DeinterlaceMode, FlipMode, Rotation, ZoomMode,
 };
 pub(crate) use preferences::{
-    AudioEffects, Equalizer, PlayerPreferences, PlayerSessionOverrides, SubtitleStyle,
-    VideoAdjustments,
+    AudioEffects, CapturePreferences, Equalizer, PlayerPreferences, PlayerSessionOverrides,
+    ScreenshotFormat, SubtitleStyle, VideoAdjustments,
 };
 pub use seek::SeekDragState;
 #[cfg(test)]

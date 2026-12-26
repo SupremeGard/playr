@@ -70,6 +70,23 @@ pub(super) fn row(label: &str, value: &str, cx: &mut App) -> impl IntoElement + 
         )
 }
 pub(super) fn edit_row(label: &str, input: &Entity<InputState>, cx: &mut App) -> impl IntoElement {
+    edit_row_with_input_id(label, input, None, cx)
+}
+pub(super) fn edit_row_with_id(
+    label: &str,
+    id: &'static str,
+    input: &Entity<InputState>,
+    cx: &mut App,
+) -> impl IntoElement {
+    edit_row_with_input_id(label, input, Some(id), cx)
+}
+fn edit_row_with_input_id(
+    label: &str,
+    input: &Entity<InputState>,
+    input_id: Option<&'static str>,
+    cx: &mut App,
+) -> impl IntoElement {
+    let input = input_id.map_or_else(|| Input::new(input), |id| Input::new(input).id(id));
     h_flex()
         .items_center()
         .gap_3()
@@ -87,7 +104,7 @@ pub(super) fn edit_row(label: &str, input: &Entity<InputState>, cx: &mut App) ->
                 .text_color(cx.theme().foreground)
                 .child(label.to_string()),
         )
-        .child(div().flex_1().min_w_0().child(Input::new(input)))
+        .child(div().flex_1().min_w_0().child(input))
 }
 pub(super) fn cycle_row(
     id: &'static str,

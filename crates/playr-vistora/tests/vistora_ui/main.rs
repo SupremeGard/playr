@@ -24,7 +24,7 @@ use palette::{
 use pin::pin_gate_flow;
 use player::player_command_flow;
 use search::search_idle_duplicate_input;
-use settings::settings_save_flow;
+use settings::{settings_capture_flow, settings_save_flow};
 use shell::{
     desktop_shell_navigation_flow, inline_search_flow, narrow_shell_flow,
     sidebar_and_notifications_flow,
@@ -55,6 +55,7 @@ fn vistora_shell_navigation_and_direct_search(cx: &mut TestAppContext) {
 
     watchlist_toggle_flow(cx, state.path());
     settings_save_flow(cx);
+    settings_capture_flow(cx);
 
     player_command_flow(cx);
 

@@ -94,24 +94,10 @@ pub(super) fn input_value(
     window: &gpui_kit::Window,
     frame_id: &gpui_kit::ElementId,
 ) -> Option<String> {
-    let inner_id = gpui_kit::ElementId::from("input-state");
     window
-        .elements()
-        .iter()
-        .find_map(|element| {
-            let path = element.path();
-            if path.last() == Some(&inner_id) && path.iter().rev().nth(2) == Some(frame_id) {
-                element.value().map(str::to_owned)
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
-            window
-                .find_all(frame_id.clone())
-                .into_iter()
-                .find_map(|snapshot| snapshot.value().map(str::to_owned))
-        })
+        .find_all(frame_id.clone())
+        .into_iter()
+        .find_map(|snapshot| snapshot.value().map(str::to_owned))
 }
 
 pub(super) fn text_input_with_value(window: &gpui_kit::Window, want: &str) -> gpui_kit::ElementId {

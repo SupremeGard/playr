@@ -15,7 +15,7 @@ use super::super::state::player_ui_state::{
 };
 use super::super::state::settings_form_state::SettingsFormState;
 
-fn audio_settings_handler(
+fn settings_handler(
     entity: &Entity<VistoraView>,
     apply: impl Fn(&mut SettingsFormState) + 'static,
 ) -> pages::settings::SettingsHandler {
@@ -60,7 +60,7 @@ fn build_audio_settings_handlers(
     entity: &Entity<VistoraView>,
 ) -> pages::settings::AudioSettingsHandlers {
     pages::settings::AudioSettingsHandlers {
-        volume_ceiling: audio_settings_handler(entity, |settings_ctl| {
+        volume_ceiling: settings_handler(entity, |settings_ctl| {
             let ceiling = settings_ctl
                 .settings
                 .player_preferences
@@ -69,11 +69,11 @@ fn build_audio_settings_handlers(
                 .volume_ceiling_percent;
             settings_ctl.apply_volume_ceiling_pref(next_volume_ceiling(ceiling));
         }),
-        replay_gain: audio_settings_handler(entity, |settings_ctl| {
+        replay_gain: settings_handler(entity, |settings_ctl| {
             let mode = settings_ctl.settings.player_preferences.audio.replay_gain;
             settings_ctl.apply_replay_gain_pref(next_replay_gain_mode(mode));
         }),
-        channel_layout: audio_settings_handler(entity, |settings_ctl| {
+        channel_layout: settings_handler(entity, |settings_ctl| {
             let layout = settings_ctl
                 .settings
                 .player_preferences
@@ -81,15 +81,53 @@ fn build_audio_settings_handlers(
                 .channel_layout;
             settings_ctl.apply_audio_channel_layout_pref(next_audio_channel_layout(layout));
         }),
-        passthrough: audio_settings_handler(entity, |settings_ctl| {
+        passthrough: settings_handler(entity, |settings_ctl| {
             let mode = settings_ctl.settings.player_preferences.audio.passthrough;
             settings_ctl.apply_audio_passthrough_pref(next_audio_passthrough(mode));
         }),
-        reset_output_device: audio_settings_handler(entity, |settings_ctl| {
+        reset_output_device: settings_handler(entity, |settings_ctl| {
             settings_ctl.apply_audio_output_device_pref(
                 &crate::services::playback::player_preferences::AudioOutputDeviceSelection::Auto,
             );
         }),
+    }
+}
+
+fn build_capture_settings_handlers(
+    entity: &Entity<VistoraView>,
+) -> pages::settings::CaptureSettingsHandlers {
+    let format = settings_handler(entity, |settings_ctl| {
+        let next = settings_ctl
+            .settings
+            .player_preferences
+            .capture
+            .sanitized()
+            .format
+            .next();
+        settings_ctl.apply_capture_format_pref(next);
+    });
+    let include_subtitles = settings_handler(entity, |settings_ctl| {
+        let current = settings_ctl
+            .settings
+            .player_preferences
+            .capture
+            .sanitized()
+            .include_subtitles;
+        settings_ctl.apply_capture_include_subtitles_pref(!current);
+    });
+    let show_buttons = settings_handler(entity, |settings_ctl| {
+        let current = settings_ctl
+            .settings
+            .player_preferences
+            .capture
+            .sanitized()
+            .show_buttons;
+        settings_ctl.apply_capture_show_buttons_pref(!current);
+    });
+    pages::settings::CaptureSettingsHandlers {
+        format,
+        include_subtitles,
+        show_buttons,
     }
 }
 
@@ -236,6 +274,7 @@ impl VistoraView {
         pages::settings::SettingsHandler,
         pages::settings::SubtitleStyleHandlers,
         pages::settings::AudioSettingsHandlers,
+        pages::settings::CaptureSettingsHandlers,
     ) {
         let on_toggle_autoplay: pages::settings::SettingsHandler = {
             let entity = entity.clone();
@@ -311,6 +350,7 @@ impl VistoraView {
         };
         let on_subtitle_style = build_subtitle_style_handlers(entity);
         let on_audio_settings = build_audio_settings_handlers(entity);
+        let on_capture_settings = build_capture_settings_handlers(entity);
         (
             on_toggle_autoplay,
             on_cycle_autoplay_countdown,
@@ -319,6 +359,7 @@ impl VistoraView {
             on_subtitle_delay_up,
             on_subtitle_style,
             on_audio_settings,
+            on_capture_settings,
         )
     }
 
