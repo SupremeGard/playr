@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::audio_effects::AudioEffectsCommand;
 use super::subtitle_search::SubtitleSearchUi;
 use super::video_adjust::VideoAdjustControl;
 use super::{
@@ -79,6 +80,7 @@ pub(crate) enum PlayerCommand {
     CycleAudioChannels,
     CycleAudioPassthrough,
     PickAudioFile,
+    AudioEffects(AudioEffectsCommand),
     SelectSubtitleTrack(Option<TrackId>),
     SelectSecondarySubtitleTrack(Option<TrackId>),
     /// Play the verified next episode (only for episode items with a
@@ -193,6 +195,8 @@ pub enum PlayerMenu {
     Chapters,
     /// Per-video geometry, color, and custom filter adjustments.
     Video,
+    /// Equalizer, audio effects, stereo mode, pitch, and custom audio filters.
+    AudioEffects,
 }
 
 /// Render state for the embedded player.
@@ -274,6 +278,9 @@ pub struct PlayerUiState {
     pub(crate) audio_delay_secs: f64,
     pub(crate) audio_device_picker_open: bool,
     pub(crate) audio_note: Option<String>,
+    pub(crate) audio_effects_note: Option<String>,
+    pub(crate) audio_filter_draft: String,
+    pub(crate) audio_preset_name_draft: String,
     pub(crate) audio_observed: AudioObserved,
     pub(crate) audio_capabilities: AudioCapabilities,
     /// Whether a verified next episode exists (set by the shell at
@@ -354,6 +361,9 @@ impl PlayerUiState {
             audio_delay_secs: 0.0,
             audio_device_picker_open: false,
             audio_note: None,
+            audio_effects_note: None,
+            audio_filter_draft: String::new(),
+            audio_preset_name_draft: String::new(),
             audio_observed: AudioObserved::default(),
             audio_capabilities: AudioCapabilities::default(),
             has_next_episode: false,
@@ -380,6 +390,11 @@ impl PlayerUiState {
     #[must_use]
     pub(crate) fn effective_audio_preferences(&self) -> super::AudioPreferences {
         self.effective_preferences().audio
+    }
+
+    #[must_use]
+    pub(crate) const fn audio_effects_available(&self) -> bool {
+        self.audio_capabilities.effects
     }
 
     /// Latch the unsupported-media failure page: embedding is dead
@@ -429,17 +444,21 @@ impl PlayerUiState {
                 | (Some(PlayerMenu::Options), PlayerMenu::Options)
                 | (Some(PlayerMenu::Chapters), PlayerMenu::Chapters)
                 | (Some(PlayerMenu::Video), PlayerMenu::Video)
+                | (Some(PlayerMenu::AudioEffects), PlayerMenu::AudioEffects)
         )
     }
 
     /// Toggle `menu`; switches from any other open menu, closes when
     /// already open, and is a no-op for an empty chapter list or when the
-    /// backend does not support video adjustments.
+    /// backend does not support video adjustments or audio effects.
     pub const fn toggle_menu(&mut self, menu: PlayerMenu) {
         if matches!(menu, PlayerMenu::Chapters) && self.chapters.is_empty() {
             return;
         }
         if matches!(menu, PlayerMenu::Video) && !self.video_adjust_available {
+            return;
+        }
+        if matches!(menu, PlayerMenu::AudioEffects) && !self.audio_capabilities.effects {
             return;
         }
         self.audio_device_picker_open = false;

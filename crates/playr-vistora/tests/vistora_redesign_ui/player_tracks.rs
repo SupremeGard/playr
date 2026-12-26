@@ -60,6 +60,7 @@ pub(super) fn assert_menu_open(
         PlayerMenu::Options => "player-toggle-options",
         PlayerMenu::Chapters => "player-toggle-chapters",
         PlayerMenu::Video => "player-toggle-video",
+        PlayerMenu::AudioEffects => "player-toggle-audio-effects",
     };
     assert_eq!(
         view.read(cx).player_state().active_menu,
@@ -77,6 +78,7 @@ pub(super) fn assert_menu_open(
         PlayerMenu::Options => "options",
         PlayerMenu::Chapters => "chapters",
         PlayerMenu::Video => "video",
+        PlayerMenu::AudioEffects => "audio_effects",
     };
     assert_eq!(payload["kind"], kind, "{context}: payload kind");
     assert_eq!(

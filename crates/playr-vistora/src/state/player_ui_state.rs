@@ -1,4 +1,5 @@
 pub(crate) mod audio;
+pub(crate) mod audio_effects;
 mod chapters;
 mod info;
 mod media;
@@ -13,6 +14,10 @@ mod video_adjust;
 
 pub(crate) use crate::services::playback::player_preferences::{
     AssOverride, RgbaColor, SubtitlePosition,
+};
+pub(crate) use crate::services::playback::player_preferences::{
+    EQ_BAND_MAX_DB, EQ_BAND_MIN_DB, PITCH_SEMITONES_MAX, PITCH_SEMITONES_MIN,
+    validate_audio_filter_chain,
 };
 pub(crate) use audio::{
     AUDIO_DELAY_MAX_SECS, AUDIO_DELAY_STEP_SECS, AUDIO_DEVICE_EMPTY_MESSAGE,
@@ -29,6 +34,14 @@ pub(crate) use audio::{
 pub(crate) use audio::{
     audio_channel_layout_mpv_value, audio_device_mpv_value, audio_passthrough_mpv_value,
     replay_gain_mpv_value, sanitize_volume_ceiling,
+};
+pub(crate) use audio_effects::{
+    AUDIO_PRESET_DELETED_NOTE, AUDIO_PRESET_MISSING_NOTE, AudioEffectControl, AudioEffectsCommand,
+    CUSTOM_AUDIO_FILTERS_INVALID_NOTE, EQ_DB_STEP, PITCH_STEP_SEMITONES, PREAMP_DB_STEP,
+    STEREO_AMOUNT_STEP, active_equalizer_preset_name, adjust_audio_effect,
+    audio_effect_on_off_label, audio_eq_band_display_label, custom_audio_filters_valid,
+    equalizer_preset_choices, format_effect_percent, format_eq_db, format_pitch_semitones,
+    next_stereo_mode, sanitize_custom_audio_filters, stereo_mode_label,
 };
 #[cfg(test)]
 pub(crate) use chapters::ab_loop_target;
@@ -54,17 +67,18 @@ pub(crate) use menu::AudioDeviceListState;
 #[cfg(test)]
 pub(crate) use menu::format_loop_status;
 pub(crate) use menu::{
-    PlayerMenuAudioDevice, PlayerMenuAudioTrack, PlayerMenuChapter, PlayerMenuKind,
-    PlayerMenuModel, PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack, PlayerMenuVideo,
-    SubtitleSearchPhaseKind, parse_menu_action, subtitle_search_result_aria_label,
-    subtitle_search_result_detail,
+    PlayerMenuAudioDevice, PlayerMenuAudioEffects, PlayerMenuAudioTrack, PlayerMenuChapter,
+    PlayerMenuEqualizerPreset, PlayerMenuKind, PlayerMenuModel, PlayerMenuSubtitleSearchResult,
+    PlayerMenuSubtitleTrack, PlayerMenuVideo, SubtitleSearchPhaseKind, parse_menu_action,
+    subtitle_search_result_aria_label, subtitle_search_result_detail,
 };
 #[cfg(test)]
 pub(crate) use preferences::{
     AspectRatio, CropPreset, DeinterlaceMode, FlipMode, Rotation, ZoomMode,
 };
 pub(crate) use preferences::{
-    PlayerPreferences, PlayerSessionOverrides, SubtitleStyle, VideoAdjustments,
+    AudioEffects, Equalizer, PlayerPreferences, PlayerSessionOverrides, SubtitleStyle,
+    VideoAdjustments,
 };
 pub use seek::SeekDragState;
 #[cfg(test)]

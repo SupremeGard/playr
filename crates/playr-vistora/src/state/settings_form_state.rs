@@ -3,7 +3,7 @@ use gpui_kit::component::input::InputState;
 
 use super::super::services::catalog_service::{CatalogFilters, upsert_filter_preset};
 use super::super::services::playback::player_preferences::{
-    AudioChannelLayout, AudioOutputDeviceSelection, AudioPassthrough, ReplayGainMode,
+    AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection, AudioPassthrough, ReplayGainMode,
     SubtitleStyle, sanitize_volume_ceiling,
 };
 use super::super::services::settings_service::{self, UserSettings};
@@ -235,6 +235,10 @@ impl SettingsFormState {
         store_audio_output_device_pref(&mut self.settings, selection);
     }
 
+    pub(crate) fn apply_audio_effects_pref(&mut self, effects: AudioEffects) {
+        store_audio_effects_pref(&mut self.settings, effects);
+    }
+
     pub(crate) fn apply_catalog_filters(&mut self, filters: &CatalogFilters) {
         self.settings.catalog_filters = filters.normalized();
     }
@@ -275,6 +279,10 @@ pub(crate) fn store_audio_output_device_pref(
     selection: &AudioOutputDeviceSelection,
 ) {
     settings.player_preferences.audio.output_device = selection.sanitized();
+}
+
+pub(crate) fn store_audio_effects_pref(settings: &mut UserSettings, effects: AudioEffects) {
+    settings.player_preferences.audio_effects = effects.sanitized();
 }
 
 pub(crate) fn store_subtitle_style_pref(settings: &mut UserSettings, style: SubtitleStyle) {

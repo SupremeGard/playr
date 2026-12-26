@@ -1,8 +1,9 @@
 use super::super::state::player_ui_state::{
-    AudioChannelLayout, AudioOutputDeviceSelection, AudioPassthrough, AudioPreferences,
-    ReplayGainMode, SubtitleStyle, TrackId, TrackKind, VideoAdjustments, next_audio_channel_layout,
-    next_audio_delay, next_audio_passthrough, next_audio_track, next_replay_gain_mode, next_speed,
-    next_subtitle_offset, next_subtitle_size, next_volume_ceiling,
+    AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection, AudioPassthrough,
+    AudioPreferences, ReplayGainMode, SubtitleStyle, TrackId, TrackKind, VideoAdjustments,
+    next_audio_channel_layout, next_audio_delay, next_audio_passthrough, next_audio_track,
+    next_replay_gain_mode, next_speed, next_subtitle_offset, next_subtitle_size,
+    next_volume_ceiling,
 };
 use super::PlayerShellState;
 
@@ -114,6 +115,24 @@ impl PlayerShellState {
         self.ui.video_filter_draft.clear();
         self.ui.video_note = None;
         self.ui.reset_session_video_adjustments()
+    }
+
+    pub(crate) fn mutate_audio_effects(
+        &mut self,
+        mutate: impl FnOnce(&mut AudioEffects),
+    ) -> AudioEffects {
+        let mut effects = self.ui.effective_audio_effects();
+        mutate(&mut effects);
+        let effects = self.ui.set_session_audio_effects(effects);
+        self.ui.audio_effects_note = None;
+        effects
+    }
+
+    pub(crate) fn reset_audio_effects(&mut self) -> AudioEffects {
+        self.ui.audio_effects_note = None;
+        self.ui.audio_filter_draft.clear();
+        self.ui.audio_preset_name_draft.clear();
+        self.ui.reset_session_audio_effects()
     }
 
     pub(crate) const fn select_secondary_subtitle_track(

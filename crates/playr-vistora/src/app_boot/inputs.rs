@@ -5,7 +5,7 @@ use super::super::app::VistoraView;
 use super::super::app_helpers::{ProfileInputs, SettingsInputs};
 use super::super::services::settings_service::UserSettings;
 use super::super::services::storage_service;
-use super::super::state::player_ui_state::{PlayerCommand, PlayerMenu};
+use super::super::state::player_ui_state::{AudioEffectsCommand, PlayerCommand, PlayerMenu};
 
 impl VistoraView {
     pub(super) fn new_explore_query(
@@ -161,6 +161,67 @@ impl VistoraView {
                 },
             );
         (input, subscription)
+    }
+
+    pub(super) fn new_player_audio_effects_inputs(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Entity<InputState>, Vec<Subscription>) {
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("FFmpeg audio filters, e.g. volume=-3dB,equalizer=f=100:g=3")
+        });
+        let preset_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Custom preset name"));
+        let filter_subscription = cx.subscribe_in(
+            &filter,
+            window,
+            |this, state, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.player_ctl.ui.audio_filter_draft = state.read(cx).value().to_string();
+                    if this.player_ctl.ui.is_menu_open(PlayerMenu::AudioEffects) {
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    if this.player_ctl.ui.is_menu_open(PlayerMenu::AudioEffects) {
+                        this.handle_player_command(
+                            PlayerCommand::AudioEffects(AudioEffectsCommand::ApplyCustomFilters),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
+        let preset_subscription = cx.subscribe_in(
+            &preset_name,
+            window,
+            |this, state, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.player_ctl.ui.audio_preset_name_draft = state.read(cx).value().to_string();
+                    if this.player_ctl.ui.is_menu_open(PlayerMenu::AudioEffects) {
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => {
+                    if this.player_ctl.ui.is_menu_open(PlayerMenu::AudioEffects) {
+                        this.handle_player_command(
+                            PlayerCommand::AudioEffects(AudioEffectsCommand::SavePreset),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        );
+        (
+            filter,
+            preset_name,
+            vec![filter_subscription, preset_subscription],
+        )
     }
 
     pub(super) fn new_profile_inputs(window: &mut Window, cx: &mut Context<Self>) -> ProfileInputs {

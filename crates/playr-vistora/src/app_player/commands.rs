@@ -12,13 +12,15 @@ use super::super::player_backend::{PlayerLoopAction, TrackSelection};
 use super::super::player_shell::{ChromePhase, HoldClick, HoldInput};
 use super::super::services::player_audio;
 use super::super::state::player_ui_state::{
-    AUDIO_DEVICE_GONE_MESSAGE, AudioOutputDeviceSelection, PlayerCommand, PlayerMenu,
-    SeekDragEvent, TrackId, VideoAdjustControl, adjust_video_control,
-    audio_device_selection_available, display_fraction, next_subtitle_ass_override,
-    next_subtitle_background_color, next_subtitle_outline_px, next_subtitle_position,
-    next_subtitle_shadow_px, next_subtitle_text_color, next_video_aspect, next_video_crop,
-    next_video_deinterlace, next_video_flip, next_video_rotation, next_video_zoom,
-    sanitize_custom_video_filters, validate_filter_chain,
+    AUDIO_DEVICE_GONE_MESSAGE, AUDIO_PRESET_DELETED_NOTE, AUDIO_PRESET_MISSING_NOTE, AudioEffects,
+    AudioEffectsCommand, AudioOutputDeviceSelection, PlayerCommand, PlayerMenu, SeekDragEvent,
+    TrackId, VideoAdjustControl, adjust_audio_effect, adjust_video_control,
+    audio_device_selection_available, display_fraction, next_stereo_mode,
+    next_subtitle_ass_override, next_subtitle_background_color, next_subtitle_outline_px,
+    next_subtitle_position, next_subtitle_shadow_px, next_subtitle_text_color, next_video_aspect,
+    next_video_crop, next_video_deinterlace, next_video_flip, next_video_rotation, next_video_zoom,
+    sanitize_custom_audio_filters, sanitize_custom_video_filters, validate_audio_filter_chain,
+    validate_filter_chain,
 };
 
 enum TransportCommand {
@@ -113,6 +115,7 @@ enum PlayerCommandGroup {
     SpeedHoldCancel,
     Prefs(PrefsCommand),
     Audio(AudioCommand),
+    AudioEffects(AudioEffectsCommand),
     EpisodeNav(EpisodeNavCommand),
     Video(VideoCommand),
     PickSubtitleFile,
@@ -206,6 +209,7 @@ impl PlayerCommandGroup {
                 Self::Audio(AudioCommand::CycleAudioPassthrough)
             }
             PlayerCommand::PickAudioFile => Self::Audio(AudioCommand::PickFile),
+            PlayerCommand::AudioEffects(command) => Self::AudioEffects(command),
             PlayerCommand::ToggleChapterList => Self::Prefs(PrefsCommand::ToggleChapterList),
             PlayerCommand::ToggleOptions => Self::Prefs(PrefsCommand::ToggleOptions),
             PlayerCommand::ToggleTracks => Self::Prefs(PrefsCommand::ToggleTracks),
@@ -326,6 +330,9 @@ impl VistoraView {
             PlayerCommandGroup::SpeedHoldCancel => self.interrupt_player_speed_hold(cx),
             PlayerCommandGroup::Prefs(command) => self.player_command_prefs(command, cx),
             PlayerCommandGroup::Audio(command) => self.player_command_audio(command, cx),
+            PlayerCommandGroup::AudioEffects(command) => {
+                self.player_command_audio_effects(command, window, cx);
+            }
             PlayerCommandGroup::EpisodeNav(command) => {
                 self.player_command_episode_nav(command, window, cx);
             }
@@ -711,6 +718,175 @@ impl VistoraView {
             }
             AudioCommand::PickFile => Self::pick_player_audio_file(cx),
         }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "audio effects command dispatch keeps every persisted effect mutation and input sync in one owner"
+    )]
+    fn player_command_audio_effects(
+        &mut self,
+        command: AudioEffectsCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            AudioEffectsCommand::ToggleMenu => {
+                self.reset_player_subtitle_search();
+                self.player_ctl.ui.toggle_menu(PlayerMenu::AudioEffects);
+                if self.player_ctl.ui.is_menu_open(PlayerMenu::AudioEffects) {
+                    let filters = self.player_ctl.ui.effective_audio_effects().custom_filters;
+                    self.player_ctl.ui.audio_filter_draft.clone_from(&filters);
+                    self.player_ctl.ui.audio_preset_name_draft.clear();
+                    self.player_ctl.ui.audio_effects_note = None;
+                    self.sync_player_audio_filter_input(window, cx, filters);
+                    self.sync_player_audio_preset_name_input(window, cx, String::new());
+                }
+            }
+            AudioEffectsCommand::ToggleEqualizer => {
+                let effects = self.player_ctl.mutate_audio_effects(|effects| {
+                    effects.equalizer.enabled = !effects.equalizer.enabled;
+                });
+                self.commit_player_audio_effects(effects, cx);
+            }
+            AudioEffectsCommand::ToggleHeadroom => {
+                let effects = self.player_ctl.mutate_audio_effects(|effects| {
+                    effects.equalizer.headroom = !effects.equalizer.headroom;
+                });
+                self.commit_player_audio_effects(effects, cx);
+            }
+            AudioEffectsCommand::SelectPreset(name) => {
+                let mut effects = self.player_ctl.ui.effective_audio_effects();
+                if let Some(preset) = effects.equalizer.lookup_preset(&name) {
+                    effects.equalizer.apply_preset(&preset);
+                    let effects = self.player_ctl.ui.set_session_audio_effects(effects);
+                    self.player_ctl.ui.audio_effects_note = None;
+                    self.commit_player_audio_effects(effects, cx);
+                } else {
+                    self.player_ctl.ui.audio_effects_note =
+                        Some(AUDIO_PRESET_MISSING_NOTE.to_string());
+                }
+            }
+            AudioEffectsCommand::SavePreset => {
+                let name = self.player_ctl.ui.audio_preset_name_draft.clone();
+                let mut effects = self.player_ctl.ui.effective_audio_effects();
+                match effects.equalizer.save_preset(&name) {
+                    Ok(saved) => {
+                        let effects = self.player_ctl.ui.set_session_audio_effects(effects);
+                        self.player_ctl.ui.audio_effects_note = None;
+                        self.player_ctl.ui.audio_preset_name_draft.clear();
+                        self.sync_player_audio_preset_name_input(window, cx, String::new());
+                        tracing::debug!(preset = %saved, "saved equalizer preset");
+                        self.commit_player_audio_effects(effects, cx);
+                    }
+                    Err(error) => {
+                        self.player_ctl.ui.audio_effects_note = Some(error.message().to_string());
+                    }
+                }
+            }
+            AudioEffectsCommand::DeletePreset(name) => {
+                let mut effects = self.player_ctl.ui.effective_audio_effects();
+                if effects.equalizer.delete_preset(&name) {
+                    let effects = self.player_ctl.ui.set_session_audio_effects(effects);
+                    self.player_ctl.ui.audio_effects_note =
+                        Some(AUDIO_PRESET_DELETED_NOTE.to_string());
+                    self.commit_player_audio_effects(effects, cx);
+                } else {
+                    self.player_ctl.ui.audio_effects_note =
+                        Some(AUDIO_PRESET_MISSING_NOTE.to_string());
+                }
+            }
+            AudioEffectsCommand::ToggleCompressor => {
+                let effects = self
+                    .player_ctl
+                    .mutate_audio_effects(|effects| effects.compressor = !effects.compressor);
+                self.commit_player_audio_effects(effects, cx);
+            }
+            AudioEffectsCommand::ToggleNormalizer => {
+                let effects = self
+                    .player_ctl
+                    .mutate_audio_effects(|effects| effects.normalizer = !effects.normalizer);
+                self.commit_player_audio_effects(effects, cx);
+            }
+            AudioEffectsCommand::ToggleSpatializer => {
+                let effects = self
+                    .player_ctl
+                    .mutate_audio_effects(|effects| effects.spatializer = !effects.spatializer);
+                self.commit_player_audio_effects(effects, cx);
+            }
+            AudioEffectsCommand::CycleStereoMode => {
+                let effects = self.player_ctl.mutate_audio_effects(|effects| {
+                    effects.stereo_mode = next_stereo_mode(effects.stereo_mode);
+                });
+                self.commit_player_audio_effects(effects, cx);
+            }
+            AudioEffectsCommand::TogglePitchCorrection => {
+                let effects = self.player_ctl.mutate_audio_effects(|effects| {
+                    effects.pitch_correction = !effects.pitch_correction;
+                });
+                self.commit_player_audio_effects(effects, cx);
+            }
+            AudioEffectsCommand::Adjust(control, delta) => {
+                let effects = self
+                    .player_ctl
+                    .mutate_audio_effects(|effects| adjust_audio_effect(effects, control, delta));
+                self.commit_player_audio_effects(effects, cx);
+            }
+            AudioEffectsCommand::ApplyCustomFilters => {
+                let sanitized =
+                    sanitize_custom_audio_filters(&self.player_ctl.ui.audio_filter_draft);
+                match validate_audio_filter_chain(&sanitized) {
+                    Ok(()) => {
+                        let effects = self.player_ctl.mutate_audio_effects(|effects| {
+                            effects.custom_filters.clone_from(&sanitized);
+                        });
+                        self.sync_player_audio_filter_input(window, cx, sanitized);
+                        self.commit_player_audio_effects(effects, cx);
+                    }
+                    Err(error) => {
+                        self.player_ctl.ui.audio_effects_note =
+                            Some(format!("Custom audio filters were not applied: {error}."));
+                    }
+                }
+            }
+            AudioEffectsCommand::Reset => {
+                let effects = self.player_ctl.reset_audio_effects();
+                self.sync_player_audio_filter_input(window, cx, String::new());
+                self.sync_player_audio_preset_name_input(window, cx, String::new());
+                self.commit_player_audio_effects(effects, cx);
+            }
+        }
+    }
+
+    fn commit_player_audio_effects(&mut self, effects: AudioEffects, cx: &mut Context<Self>) {
+        let effects = self.player_ctl.ui.set_session_audio_effects(effects);
+        self.player_ctl.ui.preferences.audio_effects = effects.clone();
+        self.player_ctl.backend.set_audio_effects(&effects, cx);
+        self.persist_player_audio_effects(cx);
+    }
+
+    fn sync_player_audio_filter_input(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        value: String,
+    ) {
+        let Some(input) = self.player_ctl.audio_filter_input.clone() else {
+            return;
+        };
+        input.update(cx, |state, cx| state.set_value(value, window, cx));
+    }
+
+    fn sync_player_audio_preset_name_input(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        value: String,
+    ) {
+        let Some(input) = self.player_ctl.audio_preset_name_input.clone() else {
+            return;
+        };
+        input.update(cx, |state, cx| state.set_value(value, window, cx));
     }
 
     fn pick_player_audio_file(cx: &mut Context<Self>) {

@@ -1,3 +1,4 @@
+mod audio_effects;
 #[cfg(target_os = "linux")]
 mod egl_video;
 mod ffi;
@@ -26,7 +27,7 @@ use std::time::Duration;
 use gpui_kit::{AnyElement, App, AppContext as _, Entity, IntoElement as _, Window};
 
 use crate::state::player_ui_state::{
-    AudioChannelLayout, AudioOutputDeviceSelection, AudioPassthrough, ReplayGainMode,
+    AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection, AudioPassthrough, ReplayGainMode,
     SubtitleStyle, VideoAdjustments,
 };
 
@@ -449,6 +450,12 @@ impl PlayerBackend for NativeBackend {
 
     fn load_external_audio(&mut self, path: &str, _cx: &mut App) {
         self.send_command(NativeCommand::LoadExternalAudio(path.to_string()));
+    }
+
+    fn set_audio_effects(&mut self, effects: &AudioEffects, _cx: &mut App) {
+        self.send_command(NativeCommand::SetAudioEffects(Box::new(
+            effects.sanitized(),
+        )));
     }
 
     fn set_subtitles(&mut self, enabled: bool, _cx: &mut App) {

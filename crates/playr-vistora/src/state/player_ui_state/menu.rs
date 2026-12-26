@@ -4,15 +4,19 @@ use serde::Serialize;
 
 use super::{
     AUDIO_DELAY_MAX_SECS, AUDIO_DEVICE_EMPTY_MESSAGE, AUDIO_DEVICE_UNAVAILABLE_MESSAGE,
-    AudioOutputDeviceSelection, ChapterUi, PlayerCommand, PlayerMenu, PlayerTrack, PlayerUiState,
-    SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS, SubtitleSearchPhase, TrackId, TrackKind,
-    VideoAdjustments, audio_channel_layout_label, audio_output_device_label,
+    AudioOutputDeviceSelection, ChapterUi, EQ_BAND_MAX_DB, EQ_BAND_MIN_DB, Equalizer,
+    PITCH_SEMITONES_MAX, PITCH_SEMITONES_MIN, PlayerCommand, PlayerMenu, PlayerTrack,
+    PlayerUiState, SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS, SubtitleSearchPhase,
+    TrackId, TrackKind, VideoAdjustments, active_equalizer_preset_name, audio_channel_layout_label,
+    audio_effect_on_off_label, audio_eq_band_display_label, audio_output_device_label,
     audio_output_device_label_for, audio_passthrough_label, audio_track_aria_label,
-    audio_track_descriptor, current_chapter_index, format_audio_delay,
-    format_audio_track_label_with_tracks, format_clock, format_subtitle_offset, format_subtitle_px,
-    format_subtitle_size_percent, format_video_brightness, format_video_contrast,
-    format_video_gamma, format_video_hue, format_video_pan, format_video_saturation,
-    format_volume_ceiling, replay_gain_label, sanitize_audio_delay, subtitle_ass_override_label,
+    audio_track_descriptor, current_chapter_index, custom_audio_filters_valid,
+    equalizer_preset_choices, format_audio_delay, format_audio_track_label_with_tracks,
+    format_clock, format_effect_percent, format_eq_db, format_pitch_semitones,
+    format_subtitle_offset, format_subtitle_px, format_subtitle_size_percent,
+    format_video_brightness, format_video_contrast, format_video_gamma, format_video_hue,
+    format_video_pan, format_video_saturation, format_volume_ceiling, replay_gain_label,
+    sanitize_audio_delay, stereo_mode_label, subtitle_ass_override_label,
     subtitle_background_color_label, subtitle_position_label, subtitle_text_color_label,
     video_aspect_is_default, video_aspect_label, video_crop_is_default, video_crop_label,
     video_deinterlace_is_default, video_deinterlace_label, video_flip_is_default, video_flip_label,
@@ -54,6 +58,7 @@ pub(crate) enum PlayerMenuKind {
     Options,
     Chapters,
     Video,
+    AudioEffects,
 }
 
 impl From<PlayerMenu> for PlayerMenuKind {
@@ -63,6 +68,7 @@ impl From<PlayerMenu> for PlayerMenuKind {
             PlayerMenu::Options => Self::Options,
             PlayerMenu::Chapters => Self::Chapters,
             PlayerMenu::Video => Self::Video,
+            PlayerMenu::AudioEffects => Self::AudioEffects,
         }
     }
 }
@@ -265,6 +271,130 @@ impl PlayerMenuVideo {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct PlayerMenuEqualizerBand {
+    pub(crate) index: usize,
+    pub(crate) label: String,
+    pub(crate) value_label: String,
+    pub(crate) decrement_disabled: bool,
+    pub(crate) increment_disabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct PlayerMenuEqualizerPreset {
+    pub(crate) name: String,
+    pub(crate) slug: String,
+    pub(crate) built_in: bool,
+    pub(crate) selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "flat serializable audio effects menu model carries independent toggle flags and bounds"
+)]
+pub(crate) struct PlayerMenuAudioEffects {
+    pub(crate) equalizer_enabled: bool,
+    pub(crate) equalizer_label: String,
+    pub(crate) headroom: bool,
+    pub(crate) headroom_label: String,
+    pub(crate) preamp_label: String,
+    pub(crate) preamp_decrement_disabled: bool,
+    pub(crate) preamp_increment_disabled: bool,
+    pub(crate) bands: Vec<PlayerMenuEqualizerBand>,
+    pub(crate) preset_label: String,
+    pub(crate) presets: Vec<PlayerMenuEqualizerPreset>,
+    pub(crate) compressor: bool,
+    pub(crate) compressor_label: String,
+    pub(crate) normalizer: bool,
+    pub(crate) normalizer_label: String,
+    pub(crate) stereo_widen_label: String,
+    pub(crate) stereo_widen_decrement_disabled: bool,
+    pub(crate) stereo_widen_increment_disabled: bool,
+    pub(crate) crossfeed_label: String,
+    pub(crate) crossfeed_decrement_disabled: bool,
+    pub(crate) crossfeed_increment_disabled: bool,
+    pub(crate) spatializer: bool,
+    pub(crate) spatializer_label: String,
+    pub(crate) stereo_mode_label: String,
+    pub(crate) pitch_label: String,
+    pub(crate) pitch_decrement_disabled: bool,
+    pub(crate) pitch_increment_disabled: bool,
+    pub(crate) pitch_correction: bool,
+    pub(crate) pitch_correction_label: String,
+    pub(crate) custom_filters: String,
+    pub(crate) custom_filters_valid: bool,
+    pub(crate) reset_enabled: bool,
+    pub(crate) note: Option<String>,
+}
+
+impl PlayerMenuAudioEffects {
+    pub(crate) fn from_effects(effects: &super::AudioEffects, note: Option<String>) -> Self {
+        let effects = effects.sanitized();
+        let reset_enabled = !effects.is_neutral();
+        let custom_filters_valid = custom_audio_filters_valid(&effects.custom_filters);
+        let equalizer: Equalizer = effects.equalizer;
+        let bands = equalizer
+            .bands_db
+            .into_iter()
+            .enumerate()
+            .map(|(index, db)| PlayerMenuEqualizerBand {
+                index,
+                label: audio_eq_band_display_label(index),
+                value_label: format_eq_db(db),
+                decrement_disabled: db <= EQ_BAND_MIN_DB + 0.001,
+                increment_disabled: db >= EQ_BAND_MAX_DB - 0.001,
+            })
+            .collect();
+        let presets = equalizer_preset_choices(&equalizer)
+            .into_iter()
+            .map(|preset| PlayerMenuEqualizerPreset {
+                name: preset.name,
+                slug: preset.slug,
+                built_in: preset.built_in,
+                selected: preset.selected,
+            })
+            .collect();
+        let preset_label =
+            active_equalizer_preset_name(&equalizer).unwrap_or_else(|| "Custom".to_string());
+        let custom_filters = effects.custom_filters;
+        Self {
+            equalizer_enabled: equalizer.enabled,
+            equalizer_label: audio_effect_on_off_label(equalizer.enabled).to_string(),
+            headroom: equalizer.headroom,
+            headroom_label: audio_effect_on_off_label(equalizer.headroom).to_string(),
+            preamp_label: format_eq_db(equalizer.preamp_db),
+            preamp_decrement_disabled: equalizer.preamp_db <= EQ_BAND_MIN_DB + 0.001,
+            preamp_increment_disabled: equalizer.preamp_db >= EQ_BAND_MAX_DB - 0.001,
+            bands,
+            preset_label,
+            presets,
+            compressor: effects.compressor,
+            compressor_label: audio_effect_on_off_label(effects.compressor).to_string(),
+            normalizer: effects.normalizer,
+            normalizer_label: audio_effect_on_off_label(effects.normalizer).to_string(),
+            stereo_widen_label: format_effect_percent(effects.stereo_widen),
+            stereo_widen_decrement_disabled: effects.stereo_widen <= 0.001,
+            stereo_widen_increment_disabled: effects.stereo_widen >= 0.999,
+            crossfeed_label: format_effect_percent(effects.crossfeed),
+            crossfeed_decrement_disabled: effects.crossfeed <= 0.001,
+            crossfeed_increment_disabled: effects.crossfeed >= 0.999,
+            spatializer: effects.spatializer,
+            spatializer_label: audio_effect_on_off_label(effects.spatializer).to_string(),
+            stereo_mode_label: stereo_mode_label(effects.stereo_mode).to_string(),
+            pitch_label: format_pitch_semitones(effects.pitch_semitones),
+            pitch_decrement_disabled: effects.pitch_semitones <= PITCH_SEMITONES_MIN + 0.001,
+            pitch_increment_disabled: effects.pitch_semitones >= PITCH_SEMITONES_MAX - 0.001,
+            pitch_correction: effects.pitch_correction,
+            pitch_correction_label: audio_effect_on_off_label(effects.pitch_correction).to_string(),
+            custom_filters_valid,
+            custom_filters,
+            reset_enabled,
+            note,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent menu state flags (embed, subtitle availability/enabled, two offset limits) sent as a flat view model"
@@ -336,6 +466,8 @@ pub(crate) struct PlayerMenuModel {
     pub(crate) current_chapter: Option<usize>,
     pub(crate) video_adjust_available: bool,
     pub(crate) video: Option<PlayerMenuVideo>,
+    pub(crate) audio_effects_available: bool,
+    pub(crate) audio_effects: Option<PlayerMenuAudioEffects>,
 }
 
 impl PlayerMenuModel {
@@ -355,11 +487,19 @@ impl PlayerMenuModel {
         let is_chapters = matches!(menu, PlayerMenu::Chapters);
         let is_tracks = matches!(menu, PlayerMenu::Tracks);
         let is_video = matches!(menu, PlayerMenu::Video);
+        let is_audio_effects = matches!(menu, PlayerMenu::AudioEffects);
         let video_adjust_available = state.video_adjust_available;
         let video = (is_video && video_adjust_available).then(|| {
             PlayerMenuVideo::from_adjustments(
                 &state.effective_video_adjustments(),
                 state.video_note.clone(),
+            )
+        });
+        let audio_effects_available = state.audio_effects_available();
+        let audio_effects = (is_audio_effects && audio_effects_available).then(|| {
+            PlayerMenuAudioEffects::from_effects(
+                &state.effective_audio_effects(),
+                state.audio_effects_note.clone(),
             )
         });
         let audio_caps = state.audio_capabilities;
@@ -639,6 +779,8 @@ impl PlayerMenuModel {
             current_chapter,
             video_adjust_available,
             video,
+            audio_effects_available,
+            audio_effects,
         }
     }
 }
@@ -709,6 +851,9 @@ impl PlayerUiState {
     pub(crate) fn active_menu_model(&self) -> Option<PlayerMenuModel> {
         let menu = self.active_menu?;
         if matches!(menu, PlayerMenu::Video) && !self.video_adjust_available {
+            return None;
+        }
+        if matches!(menu, PlayerMenu::AudioEffects) && !self.audio_effects_available() {
             return None;
         }
         self.can_embed

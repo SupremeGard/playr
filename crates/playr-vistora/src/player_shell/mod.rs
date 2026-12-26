@@ -110,6 +110,8 @@ pub(crate) struct PlayerShellState {
     pub(crate) subtitle_search_title_input: Option<Entity<InputState>>,
     pub(crate) subtitle_search_language_input: Option<Entity<InputState>>,
     pub(crate) video_filter_input: Option<Entity<InputState>>,
+    pub(crate) audio_filter_input: Option<Entity<InputState>>,
+    pub(crate) audio_preset_name_input: Option<Entity<InputState>>,
     pub(crate) subtitle_search_cancel: Option<Arc<AtomicBool>>,
     pub(crate) subtitle_search_task: Option<gpui_kit::Task<()>>,
     pub(crate) subtitle_search_generation: u64,

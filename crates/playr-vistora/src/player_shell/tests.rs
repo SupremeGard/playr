@@ -64,6 +64,8 @@ pub(crate) fn player_shell_state_fixture() -> PlayerShellState {
         subtitle_search_title_input: None,
         subtitle_search_language_input: None,
         video_filter_input: None,
+        audio_filter_input: None,
+        audio_preset_name_input: None,
         subtitle_search_cancel: None,
         subtitle_search_task: None,
         subtitle_search_generation: 0,

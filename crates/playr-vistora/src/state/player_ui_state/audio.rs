@@ -34,6 +34,7 @@ pub(crate) struct AudioCapabilities {
     pub(crate) channel_layout: bool,
     pub(crate) passthrough: bool,
     pub(crate) external_file: bool,
+    pub(crate) effects: bool,
 }
 
 impl AudioCapabilities {
@@ -49,6 +50,7 @@ impl AudioCapabilities {
             channel_layout: true,
             passthrough: true,
             external_file: true,
+            effects: true,
         }
     }
 }

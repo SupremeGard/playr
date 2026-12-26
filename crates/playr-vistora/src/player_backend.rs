@@ -14,9 +14,9 @@ use super::services::remux_service::progressive::{
 };
 use super::services::stream_format_service;
 use super::state::player_ui_state::{
-    AudioCapabilities, AudioChannelLayout, AudioOutputDeviceSelection, AudioPassthrough,
-    PlayerCommand, PlayerPreferences, PlayerSessionOverrides, PlayerUiState, ReplayGainMode,
-    SubtitleStyle, TrackId, VideoAdjustments, sanitize_audio_delay,
+    AudioCapabilities, AudioChannelLayout, AudioEffects, AudioOutputDeviceSelection,
+    AudioPassthrough, PlayerCommand, PlayerPreferences, PlayerSessionOverrides, PlayerUiState,
+    ReplayGainMode, SubtitleStyle, TrackId, VideoAdjustments, sanitize_audio_delay,
 };
 #[cfg(feature = "native-player")]
 pub(crate) use native::NativeBackend;
@@ -68,6 +68,7 @@ pub(crate) enum PlayerCapability {
     AudioChannelLayout,
     AudioPassthrough,
     ExternalAudioFile,
+    AudioEffects,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -101,7 +102,8 @@ impl CapabilitySet {
                 | PlayerCapability::ReplayGain.bit()
                 | PlayerCapability::AudioChannelLayout.bit()
                 | PlayerCapability::AudioPassthrough.bit()
-                | PlayerCapability::ExternalAudioFile.bit(),
+                | PlayerCapability::ExternalAudioFile.bit()
+                | PlayerCapability::AudioEffects.bit(),
         )
     }
 
@@ -171,6 +173,7 @@ impl BackendCapabilities {
             channel_layout: self.supports(PlayerCapability::AudioChannelLayout),
             passthrough: self.supports(PlayerCapability::AudioPassthrough),
             external_file: self.supports(PlayerCapability::ExternalAudioFile),
+            effects: self.supports(PlayerCapability::AudioEffects),
         }
     }
 }
@@ -579,6 +582,7 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn set_audio_passthrough(&mut self, _mode: AudioPassthrough, _cx: &mut App) {}
     fn set_audio_delay(&mut self, _secs: f64, _cx: &mut App) {}
     fn load_external_audio(&mut self, _path: &str, _cx: &mut App) {}
+    fn set_audio_effects(&mut self, _effects: &AudioEffects, _cx: &mut App) {}
     fn set_subtitles(&mut self, enabled: bool, cx: &mut App);
     fn set_subtitle_offset(&mut self, secs: f64, cx: &mut App);
     fn set_subtitle_size(&mut self, percent: u32, cx: &mut App);

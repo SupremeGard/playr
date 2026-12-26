@@ -104,6 +104,29 @@ fn settings_apply_subtitle_and_audio_prefs_store_sanitized(cx: &mut gpui_kit::Te
         Some(2),
         "the chosen audio track index is stored"
     );
+
+    state.apply_audio_effects_pref(crate::state::player_ui_state::AudioEffects {
+        compressor: true,
+        stereo_widen: 9.0,
+        pitch_semitones: -99.0,
+        custom_filters: "  volume=-3dB ".to_string(),
+        equalizer: crate::state::player_ui_state::Equalizer {
+            enabled: true,
+            headroom: true,
+            preamp_db: 99.0,
+            bands_db: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ..crate::state::player_ui_state::Equalizer::default()
+        },
+        ..crate::state::player_ui_state::AudioEffects::default()
+    });
+    let effects = &state.settings.player_preferences.audio_effects;
+    assert!(effects.compressor);
+    assert!(effects.equalizer.enabled);
+    assert!(effects.equalizer.headroom);
+    assert_eq!(effects.equalizer.preamp_db, 12.0);
+    assert_eq!(effects.stereo_widen, 1.0);
+    assert_eq!(effects.pitch_semitones, -12.0);
+    assert_eq!(effects.custom_filters, "volume=-3dB");
 }
 
 #[cfg(feature = "vistora-tests")]

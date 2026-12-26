@@ -46,6 +46,12 @@ pub(crate) struct SubtitleSearchInputs {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct AudioEffectsInputs {
+    pub(crate) filter: Entity<InputState>,
+    pub(crate) preset_name: Entity<InputState>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct PlayerPresentation {
     pub(crate) backdrop: VideoBackdrop,
     pub(crate) control_density: PlayerControlDensity,
@@ -54,6 +60,7 @@ pub(crate) struct PlayerPresentation {
     pub(crate) menu: MenuPresentation,
     pub(crate) subtitle_search_inputs: Option<SubtitleSearchInputs>,
     pub(crate) video_filter_input: Option<Entity<InputState>>,
+    pub(crate) audio_effects_inputs: Option<AudioEffectsInputs>,
 }
 
 pub(crate) fn render(
@@ -203,14 +210,18 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+    use crate::services::playback::player_preferences::StereoMode;
+    use crate::state::player_ui_state::audio_effects::preset_slug;
     use crate::state::player_ui_state::{
-        AspectRatio, AssOverride, CUSTOM_VIDEO_FILTERS_INVALID_NOTE, ChapterUi, CropPreset,
-        DeinterlaceMode, FIND_SUBTITLES_LABEL, FlipMode, PlayerMenu, PlayerPreferences,
-        PlayerSessionOverrides, PlayerTrack, RgbaColor, Rotation as VideoRotation,
-        SUBTITLE_OFFSET_STEP_SECS, SUBTITLE_SEARCH_EMPTY_MESSAGE, SubtitlePosition,
-        SubtitleSearchPhase, SubtitleStyle, TrackId, TrackKind, VIDEO_BRIGHTNESS_STEP,
-        VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP, VIDEO_HUE_STEP, VIDEO_PAN_STEP,
-        VIDEO_SATURATION_STEP, VideoAdjustControl, VideoAdjustments, ZoomMode,
+        AspectRatio, AssOverride, AudioCapabilities, AudioEffectControl, AudioEffects,
+        AudioEffectsCommand, CUSTOM_AUDIO_FILTERS_INVALID_NOTE, CUSTOM_VIDEO_FILTERS_INVALID_NOTE,
+        ChapterUi, CropPreset, DeinterlaceMode, EQ_BAND_MAX_DB, FIND_SUBTITLES_LABEL, FlipMode,
+        PITCH_STEP_SEMITONES, PlayerMenu, PlayerPreferences, PlayerSessionOverrides, PlayerTrack,
+        RgbaColor, Rotation as VideoRotation, STEREO_AMOUNT_STEP, SUBTITLE_OFFSET_STEP_SECS,
+        SUBTITLE_SEARCH_EMPTY_MESSAGE, SubtitlePosition, SubtitleSearchPhase, SubtitleStyle,
+        TrackId, TrackKind, VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP,
+        VIDEO_HUE_STEP, VIDEO_PAN_STEP, VIDEO_SATURATION_STEP, VideoAdjustControl,
+        VideoAdjustments, ZoomMode,
     };
     use gpui_kit::base::Root;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -306,6 +317,7 @@ mod tests {
                     menu: MenuPresentation::WebViewHtml,
                     subtitle_search_inputs: None,
                     video_filter_input: None,
+                    audio_effects_inputs: None,
                 },
                 cx,
             ))
@@ -379,6 +391,8 @@ mod tests {
         title_input: Entity<InputState>,
         language_input: Entity<InputState>,
         video_filter_input: Entity<InputState>,
+        audio_filter_input: Entity<InputState>,
+        audio_preset_name_input: Entity<InputState>,
     }
 
     impl Render for MenuHarness {
@@ -405,6 +419,10 @@ mod tests {
                         language: self.language_input.clone(),
                     }),
                     video_filter_input: Some(self.video_filter_input.clone()),
+                    audio_effects_inputs: Some(AudioEffectsInputs {
+                        filter: self.audio_filter_input.clone(),
+                        preset_name: self.audio_preset_name_input.clone(),
+                    }),
                 },
                 cx,
             ))
@@ -436,12 +454,18 @@ mod tests {
         let initial_query = state.subtitle_search.query.clone();
         let initial_language = state.subtitle_search.language.clone();
         let initial_video_filters = state.effective_video_adjustments().custom_filters;
+        let initial_audio_filters = state.effective_audio_effects().custom_filters;
+        let initial_audio_preset_name = state.audio_preset_name_draft.clone();
         let handle = cx.open_window(size, |window, cx| {
             let title_input = cx.new(|cx| InputState::new(window, cx).default_value(initial_query));
             let language_input =
                 cx.new(|cx| InputState::new(window, cx).default_value(initial_language));
             let video_filter_input =
                 cx.new(|cx| InputState::new(window, cx).default_value(initial_video_filters));
+            let audio_filter_input =
+                cx.new(|cx| InputState::new(window, cx).default_value(initial_audio_filters));
+            let audio_preset_name_input =
+                cx.new(|cx| InputState::new(window, cx).default_value(initial_audio_preset_name));
             let view = cx.new(|_| MenuHarness {
                 state,
                 menu,
@@ -450,6 +474,8 @@ mod tests {
                 title_input,
                 language_input,
                 video_filter_input,
+                audio_filter_input,
+                audio_preset_name_input,
             });
             view_slot = Some(view.clone());
             Root::new(view, window, cx)
@@ -468,16 +494,11 @@ mod tests {
         window.render_frame(cx);
     }
 
-    fn scroll_panel_to(
-        window: &mut Window,
-        cx: &mut App,
-        panel_id: &'static str,
-        id: &'static str,
-    ) {
+    fn scroll_panel_to(window: &mut Window, cx: &mut App, panel_id: &'static str, id: &str) {
         window.render_frame(cx);
         for _ in 0..24 {
             let target = window
-                .try_find(id)
+                .try_find(id.to_string())
                 .unwrap_or_else(|| panic!("missing element {id}"));
             if target.visible() {
                 return;
@@ -504,6 +525,39 @@ mod tests {
 
     fn scroll_video_to(window: &mut Window, cx: &mut App, id: &'static str) {
         scroll_panel_to(window, cx, "player-video-panel", id);
+    }
+
+    fn scroll_audio_effects_to(window: &mut Window, cx: &mut App, id: &str) {
+        window.render_frame(cx);
+        let panel = window.find("player-audio-effects-panel").bounds();
+        let margin = px(2.0);
+        for _ in 0..32 {
+            let target = window
+                .try_find(id.to_string())
+                .unwrap_or_else(|| panic!("missing audio effects element {id}"));
+            let bounds = target.bounds();
+            if bounds.top() >= panel.top() + margin && bounds.bottom() <= panel.bottom() - margin {
+                return;
+            }
+            let delta_y = if bounds.top() < panel.top() + margin {
+                px(120.0)
+            } else {
+                px(-120.0)
+            };
+            window.scroll(
+                "player-audio-effects-panel",
+                ScrollDelta::Pixels(point(px(0.0), delta_y)),
+                cx,
+            );
+            window.render_frame(cx);
+        }
+        panic!("{id} did not fit inside player-audio-effects-panel after scrolling");
+    }
+
+    fn click_audio_effects_item(window: &mut Window, cx: &mut App, id: &str) {
+        scroll_audio_effects_to(window, cx, id);
+        window.click(id.to_string(), cx);
+        window.render_frame(cx);
     }
 
     fn click_video_item(window: &mut Window, cx: &mut App, id: &'static str) {
@@ -2641,5 +2695,350 @@ mod tests {
             assert_menu_id_visible(window, "player-toggle-tracks");
         })
         .expect("WebView audio controls hidden test");
+    }
+
+    fn audio_effects_fixture() -> AudioEffects {
+        let mut effects = AudioEffects {
+            compressor: true,
+            normalizer: true,
+            stereo_widen: 0.5,
+            crossfeed: 0.4,
+            spatializer: true,
+            stereo_mode: StereoMode::Karaoke,
+            pitch_semitones: -4.0,
+            pitch_correction: false,
+            custom_filters: "volume=-2dB,equalizer=f=100:g=2".to_string(),
+            ..AudioEffects::default()
+        };
+        effects.equalizer.enabled = true;
+        effects.equalizer.headroom = true;
+        effects.equalizer.preamp_db = -3.0;
+        effects.equalizer.bands_db = [4.0, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0];
+        effects.equalizer.saved_presets.push(
+            crate::services::playback::player_preferences::EqualizerPreset {
+                name: "Warm".to_string(),
+                preamp_db: -2.0,
+                bands_db: [1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            },
+        );
+        effects
+    }
+
+    fn audio_effects_menu_state() -> PlayerUiState {
+        let effects = audio_effects_fixture();
+        let mut state = PlayerUiState {
+            audio_capabilities: AudioCapabilities::all(),
+            audio_filter_draft: effects.custom_filters.clone(),
+            preferences: PlayerPreferences {
+                audio_effects: effects,
+                ..PlayerPreferences::default()
+            },
+            ..PlayerUiState::new("GPUI Audio Effects")
+        };
+        state.toggle_menu(PlayerMenu::AudioEffects);
+        state
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one audio effects panel flow covers labels, presets, bands, effects, inputs, and reset commands"
+    )]
+    fn gpui_audio_effects_panel_renders_controls_and_emits_commands() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            audio_effects_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            for id in [
+                "player-menu-backdrop",
+                "player-audio-effects-panel",
+                "player-audio-effects-close",
+                "player-audio-eq-enabled",
+                "player-audio-eq-preset",
+            ] {
+                assert_menu_id_visible(window, id);
+            }
+            assert_menu_id_absent(window, "player-tracks-panel");
+            assert_menu_id_absent(window, "player-video-panel");
+            assert_menu_label(window, "player-audio-effects-panel", "Audio effects");
+            assert_menu_label(window, "player-audio-effects-close", "Close audio effects");
+            assert_menu_label(window, "player-audio-eq-enabled", "Equalizer");
+            assert_menu_label(window, "player-audio-eq-enabled-value", "On");
+            assert_menu_label(window, "player-audio-eq-preset-value", "Custom");
+            scroll_audio_effects_to(window, cx, "player-audio-eq-headroom");
+            assert_eq!(
+                window.find("player-audio-eq-headroom").checked(),
+                Some(true)
+            );
+            scroll_audio_effects_to(window, cx, "player-audio-eq-band-0-value");
+            assert_menu_label(window, "player-audio-eq-band-0-value", "+4 dB");
+            assert_menu_label(window, "player-audio-eq-band-0", "Equalizer band 31 Hz");
+            assert_menu_label(window, "player-audio-eq-band-2-value", "-2 dB");
+            assert_menu_label(window, "player-audio-eq-preamp-value", "-3 dB");
+            assert_menu_label(window, "player-audio-compressor-value", "On");
+            assert_menu_label(window, "player-audio-normalizer-value", "On");
+            assert_menu_label(window, "player-audio-stereo-widen-value", "50%");
+            assert_menu_label(window, "player-audio-crossfeed-value", "40%");
+            assert_menu_label(window, "player-audio-spatializer-value", "On");
+            assert_menu_label(window, "player-audio-stereo-mode-value", "Karaoke");
+            assert_menu_label(window, "player-audio-pitch-value", "-4 st");
+            assert_menu_label(window, "player-audio-pitch-correction-value", "Off");
+
+            click_audio_effects_item(window, cx, "player-audio-eq-enabled");
+            let flat_id = format!("player-audio-eq-preset-{}", preset_slug("Flat"));
+            click_audio_effects_item(window, cx, &flat_id);
+            click_audio_effects_item(window, cx, "player-audio-eq-band-0-increment");
+            click_audio_effects_item(window, cx, "player-audio-eq-band-0-decrement");
+            click_audio_effects_item(window, cx, "player-audio-eq-preamp-decrement");
+            click_audio_effects_item(window, cx, "player-audio-eq-headroom");
+            click_audio_effects_item(window, cx, "player-audio-compressor");
+            click_audio_effects_item(window, cx, "player-audio-normalizer");
+            click_audio_effects_item(window, cx, "player-audio-stereo-widen-increment");
+            click_audio_effects_item(window, cx, "player-audio-crossfeed-increment");
+            click_audio_effects_item(window, cx, "player-audio-spatializer");
+            click_audio_effects_item(window, cx, "player-audio-stereo-mode");
+            click_audio_effects_item(window, cx, "player-audio-pitch-increment");
+            click_audio_effects_item(window, cx, "player-audio-pitch-correction");
+            click_audio_effects_item(window, cx, "player-audio-filters-apply");
+            click_audio_effects_item(window, cx, "player-audio-eq-preset-save");
+            let warm_id = format!("player-audio-eq-preset-{}", preset_slug("Warm"));
+            let warm_delete_id = format!("player-audio-eq-preset-delete-{}", preset_slug("Warm"));
+            click_audio_effects_item(window, cx, &warm_id);
+            click_audio_effects_item(window, cx, &warm_delete_id);
+            click_audio_effects_item(window, cx, "player-audio-effects-reset");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleEqualizer),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::SelectPreset(
+                        "Flat".to_string()
+                    )),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::Adjust(
+                        AudioEffectControl::Band(0),
+                        1.0
+                    )),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::Adjust(
+                        AudioEffectControl::Band(0),
+                        -1.0
+                    )),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::Adjust(
+                        AudioEffectControl::Preamp,
+                        -1.0
+                    )),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleHeadroom),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleCompressor),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleNormalizer),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::Adjust(
+                        AudioEffectControl::StereoWiden,
+                        STEREO_AMOUNT_STEP
+                    )),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::Adjust(
+                        AudioEffectControl::Crossfeed,
+                        STEREO_AMOUNT_STEP
+                    )),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleSpatializer),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::CycleStereoMode),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::Adjust(
+                        AudioEffectControl::Pitch,
+                        PITCH_STEP_SEMITONES
+                    )),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::TogglePitchCorrection),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::ApplyCustomFilters),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::SavePreset),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::SelectPreset(
+                        "Warm".to_string()
+                    )),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::DeletePreset(
+                        "Warm".to_string()
+                    )),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::Reset),
+                ]
+            );
+        })
+        .expect("audio effects panel commands test");
+    }
+
+    #[test]
+    fn gpui_audio_effects_rows_accept_keyboard_focus_and_activation() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            audio_effects_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let mut reached_toggle = false;
+            for _ in 0..96 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-audio-eq-enabled").focused() == Some(true) {
+                    reached_toggle = true;
+                    break;
+                }
+            }
+            assert!(
+                reached_toggle,
+                "Tab navigation reaches the equalizer toggle"
+            );
+            window.press("enter", cx);
+            window.render_frame(cx);
+            window.press("space", cx);
+            window.render_frame(cx);
+
+            let mut reached_band_step = false;
+            for _ in 0..160 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-audio-eq-band-0-increment").focused() == Some(true) {
+                    reached_band_step = true;
+                    break;
+                }
+            }
+            assert!(
+                reached_band_step,
+                "Tab navigation reaches an equalizer band stepper"
+            );
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleEqualizer),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleEqualizer),
+                    PlayerCommand::AudioEffects(AudioEffectsCommand::Adjust(
+                        AudioEffectControl::Band(0),
+                        1.0
+                    )),
+                ],
+                "Enter and Space activate focused audio effects rows"
+            );
+        })
+        .expect("audio effects focus and keyboard test");
+    }
+
+    #[test]
+    fn gpui_audio_effects_panel_notes_bounds_and_narrow_scroll() {
+        let mut cx = TestAppContext::single();
+        let mut state = audio_effects_menu_state();
+        state.preferences.audio_effects.equalizer.bands_db[9] = EQ_BAND_MAX_DB;
+        state.preferences.audio_effects.pitch_semitones = -12.0;
+        state.preferences.audio_effects.stereo_widen = 0.0;
+        state.preferences.audio_effects.crossfeed = 1.0;
+        state.preferences.audio_effects.custom_filters = "volume=\"0.5\"".to_string();
+        state.audio_filter_draft = "volume=\"0.5\"".to_string();
+        state.audio_effects_note = Some("Custom audio filters were not applied: bad.".to_string());
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let viewport = window.viewport_size();
+            let chrome = harness
+                .chrome_bounds
+                .get()
+                .expect("chrome bounds recorded for narrow audio effects panel");
+            let panel = window.find("player-audio-effects-panel").bounds();
+            assert!(
+                panel.left() >= px(0.0) && panel.right() <= viewport.width - px(8.0),
+                "audio effects panel fits the 390px viewport; panel={panel:?} viewport={viewport:?}"
+            );
+            assert!(panel.size.height <= px(420.0));
+            assert!(panel.bottom() <= chrome.top() - px(7.0));
+            scroll_audio_effects_to(window, cx, "player-audio-eq-band-9-decrement");
+            assert_eq!(
+                window.find("player-audio-eq-band-9-increment").disabled(),
+                Some(true),
+                "band increment disables at +12 dB"
+            );
+            assert_menu_label(window, "player-audio-eq-band-9-value", "+12 dB");
+            scroll_audio_effects_to(window, cx, "player-audio-pitch-decrement");
+            assert_eq!(
+                window.find("player-audio-pitch-decrement").disabled(),
+                Some(true),
+                "pitch down disables at -12 semitones"
+            );
+            assert_eq!(
+                window.find("player-audio-stereo-widen-decrement").disabled(),
+                Some(true),
+                "stereo widen decrement disables at 0%"
+            );
+            assert_eq!(
+                window.find("player-audio-crossfeed-increment").disabled(),
+                Some(true),
+                "crossfeed increment disables at 100%"
+            );
+            scroll_audio_effects_to(window, cx, "player-audio-filters-invalid");
+            assert_menu_label(
+                window,
+                "player-audio-filters-invalid",
+                CUSTOM_AUDIO_FILTERS_INVALID_NOTE,
+            );
+            scroll_audio_effects_to(window, cx, "player-audio-effects-note");
+            assert_menu_label(
+                window,
+                "player-audio-effects-note",
+                "Custom audio filters were not applied: bad.",
+            );
+            scroll_audio_effects_to(window, cx, "player-audio-effects-reset");
+            assert_ne!(
+                window.find("player-audio-effects-reset").disabled(),
+                Some(true)
+            );
+            let panel_after = window.find("player-audio-effects-panel").bounds();
+            assert!(
+                panel_after.size.height <= px(420.0)
+                    && panel_after.bottom() <= chrome.top() - px(7.0),
+                "scrolled narrow audio effects panel still fits; panel={panel_after:?} chrome={chrome:?}"
+            );
+        })
+        .expect("narrow audio effects panel test");
+    }
+
+    #[test]
+    fn gpui_audio_effects_controls_are_hidden_without_capability_or_webview() {
+        let mut cx = TestAppContext::single();
+        let mut state = audio_effects_menu_state();
+        state.audio_capabilities = AudioCapabilities::default();
+        state.active_menu = Some(PlayerMenu::AudioEffects);
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-audio-effects-panel");
+            assert_menu_id_absent(window, "player-toggle-audio-effects");
+            assert_menu_id_visible(window, "player-toggle-tracks");
+        })
+        .expect("unsupported audio effects capability hides GPUI controls");
+
+        let mut webview_state = audio_effects_menu_state();
+        webview_state.audio_capabilities = AudioCapabilities::default();
+        webview_state.active_menu = None;
+        let webview_harness = open_menu_window(
+            &mut cx,
+            webview_state,
+            MenuPresentation::WebViewHtml,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(webview_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-audio-effects-panel");
+            assert_menu_id_absent(window, "player-toggle-audio-effects");
+            assert_menu_id_visible(window, "player-toggle-tracks");
+        })
+        .expect("WebView hides audio effects controls");
     }
 }

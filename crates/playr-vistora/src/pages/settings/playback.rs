@@ -23,7 +23,7 @@ use super::section;
 
 pub(super) const PLAYBACK_HELP: &str = "Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Quality cycles Auto → 720p → 1080p → 2160p. Playback cycles Integrated only → Integrated + VLC fallback → Always external: the integrated player plays first, VLC is only offered when the integrated player can’t play the stream, and Always external is the compatibility mode that always launches the external player. Autoplay next episode applies to integrated playback only and plays the verified next episode when playback ends. On Linux, the WebView needs an X11 window; PLAYR_VISTORA_WAYLAND=1 opts into native Wayland (the WebView integrated player falls back to the external offer), and a Linux build with the native-player feature uses the platform default (Wayland when available) when PLAYR_VISTORA_NATIVE_PLAYER selects the native player.";
 pub(super) const SUBTITLES_HELP: &str = "Subtitle language applies to torrent plays and same-stem sidecar subtitles for local videos, including direct and remuxed playback: a matching language sidecar is used when present, otherwise an untagged sidecar, and no subtitles are attached when neither exists. When set, it overrides any per-title remembered choice. Subtitle size cycles 100% → 125% → 150% and subtitle delay steps within ±10s in 0.1s steps; both are starting defaults for each player session. Style, delay, and secondary-track changes made during playback stay with that video. Subtitle color, background, position, outline, shadow, and ASS override defaults apply to native playback; the WebView fallback keeps the size and delay subset. The OpenSubtitles API key enables “Find subtitles online…” in the native player panel; it is stored in plaintext in vistora-settings.json, the PLAYR_VISTORA_OPENSUBTITLES_KEY environment variable works too without being saved, and backups strip the key.";
-pub(super) const AUDIO_HELP: &str = "Output device, volume ceiling (100% → 150% → 200%), ReplayGain, channel layout, and passthrough are saved defaults applied at native playback start; choose the output device in the player audio menu. Audio delay (±10s in 50ms steps) is per-video and resets on each new load. The WebView fallback keeps the volume, mute, and basic audio-track subset and hides these native-only controls.";
+pub(super) const AUDIO_HELP: &str = "Output device, volume ceiling (100% → 150% → 200%), ReplayGain, channel layout, and passthrough are saved defaults applied at native playback start; choose the output device in the player audio menu. Audio delay (±10s in 50ms steps) is per-video and resets on each new load. Equalizer presets, effects, stereo mode, pitch, and custom audio filters are saved defaults changed live from the player Audio effects panel. The WebView fallback keeps the volume, mute, and basic audio-track subset and hides these native-only controls.";
 
 #[derive(Clone)]
 pub(crate) struct AudioSettingsHandlers {
@@ -257,6 +257,11 @@ pub(super) fn retained_playback_panel(
     panel = panel.child(section::row(
         "Audio delay",
         "Per-video in the audio menu",
+        cx,
+    ));
+    panel = panel.child(section::row(
+        "Audio effects",
+        "Equalizer, effects, and pitch in the player",
         cx,
     ));
     panel

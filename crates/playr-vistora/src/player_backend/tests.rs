@@ -547,6 +547,7 @@ fn backend_capabilities_default_to_webview_html() {
         PlayerCapability::AudioChannelLayout,
         PlayerCapability::AudioPassthrough,
         PlayerCapability::ExternalAudioFile,
+        PlayerCapability::AudioEffects,
     ] {
         assert!(
             !capabilities.supports(capability),
@@ -604,6 +605,7 @@ fn native_capabilities_report_the_native_feature_set() {
         PlayerCapability::AudioChannelLayout,
         PlayerCapability::AudioPassthrough,
         PlayerCapability::ExternalAudioFile,
+        PlayerCapability::AudioEffects,
     ] {
         assert!(
             capabilities.supports(capability),
@@ -712,6 +714,7 @@ fn webview_audio_io_commands_are_harmless_noops() {
         backend.set_audio_passthrough(crate::state::player_ui_state::AudioPassthrough::All, cx);
         backend.set_audio_delay(0.05, cx);
         backend.load_external_audio("/tmp/track.ac3", cx);
+        backend.set_audio_effects(&crate::state::player_ui_state::AudioEffects::default(), cx);
         assert_eq!(backend.test_last_menu_script(), None);
     });
 }

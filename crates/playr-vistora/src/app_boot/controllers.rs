@@ -212,6 +212,8 @@ impl VistoraView {
         subtitle_search_title_input: Entity<InputState>,
         subtitle_search_language_input: Entity<InputState>,
         video_filter_input: Entity<InputState>,
+        audio_filter_input: Entity<InputState>,
+        audio_preset_name_input: Entity<InputState>,
     ) -> PlayerShellState {
         PlayerShellState {
             ui: PlayerUiState::default(),
@@ -269,6 +271,8 @@ impl VistoraView {
             subtitle_search_title_input: Some(subtitle_search_title_input),
             subtitle_search_language_input: Some(subtitle_search_language_input),
             video_filter_input: Some(video_filter_input),
+            audio_filter_input: Some(audio_filter_input),
+            audio_preset_name_input: Some(audio_preset_name_input),
             subtitle_search_cancel: None,
             subtitle_search_task: None,
             subtitle_search_generation: 0,

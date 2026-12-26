@@ -123,6 +123,15 @@ impl VistoraView {
                         language,
                     }),
                 video_filter_input: self.player_ctl.video_filter_input.clone(),
+                audio_effects_inputs: self
+                    .player_ctl
+                    .audio_filter_input
+                    .clone()
+                    .zip(self.player_ctl.audio_preset_name_input.clone())
+                    .map(|(filter, preset_name)| pages::player::AudioEffectsInputs {
+                        filter,
+                        preset_name,
+                    }),
             },
             cx,
         )

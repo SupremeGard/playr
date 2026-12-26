@@ -5,6 +5,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::super::{PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload, TrackSelection};
+use super::audio_effects::{
+    AF_PROPERTY, AudioEffectsPlan, PITCH_CORRECTION_PROPERTY, pitch_correction_mpv_value,
+    plan_audio_effects_attempt,
+};
 use super::ffi::{
     Event, MPV_ERROR_AO_INIT_FAILED, MPV_ERROR_VO_INIT_FAILED, Mpv, NodeValue, error_string,
 };
@@ -21,7 +25,7 @@ use super::video_adjust::{
 use crate::services::player_audio::validate_external_audio_path;
 use crate::services::stream_format_service::mpv_source_path;
 use crate::state::player_ui_state::{
-    AssOverride, AudioChannelLayout, AudioOutputDevice, AudioOutputDeviceSelection,
+    AssOverride, AudioChannelLayout, AudioEffects, AudioOutputDevice, AudioOutputDeviceSelection,
     AudioPassthrough, AudioPreferences, ChapterUi, MediaInfo, PlayerTrack, ReplayGainMode,
     RgbaColor, SubtitlePosition, SubtitleStyle, TrackKind, VideoAdjustments,
     audio_channel_layout_mpv_value, audio_device_mpv_value, audio_passthrough_mpv_value,
@@ -395,6 +399,7 @@ pub(crate) enum NativeCommand {
     SetAudioPassthrough(AudioPassthrough),
     SetAudioDelay(f64),
     LoadExternalAudio(String),
+    SetAudioEffects(Box<AudioEffects>),
     SetSubtitles(bool),
     SetSubtitleSource { url: Option<String>, enabled: bool },
     SetSubtitleOffset(f64),
@@ -610,6 +615,8 @@ struct NativeSession {
     active_decode_mode: DecodeMode,
     video_adjustments: VideoAdjustments,
     applied_video_plan: Option<VideoAdjustPlan>,
+    audio_effects: AudioEffects,
+    applied_audio_plan: Option<AudioEffectsPlan>,
     high_quality_scaler_active: bool,
     scaler_baseline: ScalerBaseline,
 }
@@ -665,6 +672,8 @@ impl NativeSession {
             active_decode_mode: decode_mode,
             video_adjustments: VideoAdjustments::default(),
             applied_video_plan: None,
+            audio_effects: AudioEffects::default(),
+            applied_audio_plan: None,
             high_quality_scaler_active: false,
             scaler_baseline,
         };
@@ -770,6 +779,7 @@ impl NativeSession {
         self.apply_pending_subtitle();
         self.applied_video_plan = None;
         self.apply_video_plan();
+        self.apply_audio_effects_plan();
     }
 
     fn handle_property_change(&mut self, name: &str, value: NodeValue) {
@@ -956,6 +966,92 @@ impl NativeSession {
         self.high_quality_scaler_active = false;
     }
 
+    fn apply_audio_effects(&mut self, effects: &AudioEffects) {
+        self.audio_effects = effects.sanitized();
+        self.apply_audio_effects_plan();
+    }
+
+    fn apply_audio_effects_plan(&mut self) {
+        let attempt = plan_audio_effects_attempt(&self.audio_effects);
+        if self.applied_audio_plan.as_ref() == Some(&attempt.primary) {
+            return;
+        }
+        let mut fallback_index = None;
+        let mut accepted = None;
+        if self.try_apply_audio_plan(&attempt.primary) {
+            accepted = Some(attempt.primary.clone());
+        } else {
+            for (index, fallback) in attempt.fallbacks.iter().enumerate() {
+                if self.try_apply_audio_plan(fallback) {
+                    fallback_index = Some(index);
+                    accepted = Some(fallback.clone());
+                    break;
+                }
+            }
+        }
+        let Some(plan) = accepted else {
+            tracing::warn!(
+                filters = ?attempt.primary.af,
+                "native audio effects could not be applied; clearing audio filter chain"
+            );
+            log_command_error(
+                "clear audio effects",
+                self.mpv.set_property_string(AF_PROPERTY, ""),
+            );
+            log_command_error(
+                "restore pitch correction after audio effects rejection",
+                self.mpv.set_property_string(
+                    PITCH_CORRECTION_PROPERTY,
+                    pitch_correction_mpv_value(attempt.primary.pitch_correction),
+                ),
+            );
+            self.applied_audio_plan = None;
+            return;
+        };
+        if attempt.primary.custom_filters_rejected {
+            tracing::warn!(
+                "native custom audio filters were rejected before applying and were omitted"
+            );
+        }
+        if let Some(index) = fallback_index {
+            tracing::warn!(
+                fallback_index = index,
+                filters = ?plan.af,
+                "native audio effects fallback applied after mpv rejected the filter chain"
+            );
+        }
+        tracing::info!(
+            filters = ?plan.af,
+            pitch_correction = plan.pitch_correction,
+            custom_filters_rejected = plan.custom_filters_rejected,
+            fallback = fallback_index.is_some(),
+            "native audio effects applied"
+        );
+        self.applied_audio_plan = Some(plan);
+    }
+
+    fn try_apply_audio_plan(&self, plan: &AudioEffectsPlan) -> bool {
+        for (property, value) in plan.properties() {
+            if let Err(error) = self.mpv.set_property_string(property, &value) {
+                if property == AF_PROPERTY {
+                    tracing::warn!(
+                        %error,
+                        filters = %value,
+                        "native audio filter chain rejected"
+                    );
+                    return false;
+                }
+                tracing::warn!(
+                    %error,
+                    property,
+                    value = %value,
+                    "native audio property rejected"
+                );
+            }
+        }
+        true
+    }
+
     fn apply_subtitle_margin(&self) {
         log_command_error(
             "set subtitle margin",
@@ -1053,6 +1149,8 @@ impl NativeSession {
         self.properties.height = None;
         self.applied_video_plan = None;
         self.apply_video_plan();
+        self.applied_audio_plan = None;
+        self.apply_audio_effects_plan();
         log_command_error(
             "clear secondary subtitle",
             self.mpv.set_property_string("secondary-sid", "no"),
@@ -1112,6 +1210,7 @@ impl NativeSession {
             }
             NativeCommand::SetAudioDelay(secs) => self.handle_set_audio_delay(secs),
             NativeCommand::LoadExternalAudio(path) => self.handle_load_external_audio(&path),
+            NativeCommand::SetAudioEffects(effects) => self.apply_audio_effects(&effects),
             NativeCommand::SetSubtitles(enabled) => {
                 log_command_error(
                     "set subtitles",
@@ -1391,6 +1490,7 @@ impl NativeSession {
         style.size_percent = prefs.subtitle_size_percent;
         self.apply_subtitle_style(&style);
         self.apply_video_adjustments(&prefs.preferences.video);
+        self.apply_audio_effects(&prefs.preferences.audio_effects);
     }
 
     fn apply_video_adjustments(&mut self, adjustments: &VideoAdjustments) {

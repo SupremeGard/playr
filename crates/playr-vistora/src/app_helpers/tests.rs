@@ -23,6 +23,8 @@ fn seeded_player_ui_copies_typed_player_preferences() {
     let mut settings = UserSettings::default();
     settings.player_preferences.video.brightness = 0.5;
     settings.player_preferences.playback.exact_seek = true;
+    settings.player_preferences.audio_effects.compressor = true;
+    settings.player_preferences.audio_effects.pitch_semitones = 3.0;
     settings.player_preferences.subtitle_style.position =
         crate::state::player_ui_state::SubtitlePosition::Top;
     settings.subtitle_size = 150;
@@ -34,6 +36,9 @@ fn seeded_player_ui_copies_typed_player_preferences() {
     let seeded = seeded_player_ui(&media, &settings, (false, false));
     assert_eq!(seeded.ui.preferences.video.brightness, 0.5);
     assert!(seeded.ui.preferences.playback.exact_seek);
+    assert!(seeded.ui.preferences.audio_effects.compressor);
+    assert_eq!(seeded.ui.preferences.audio_effects.pitch_semitones, 3.0);
+    assert!(seeded.ui.preferences.audio_effects.pitch_correction);
     assert_eq!(
         seeded.ui.preferences.subtitle_style.position,
         crate::state::player_ui_state::SubtitlePosition::Top

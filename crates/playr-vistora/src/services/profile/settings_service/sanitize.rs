@@ -358,6 +358,95 @@ mod tests {
     }
 
     #[test]
+    fn audio_effects_presets_headroom_and_pitch_roundtrip_and_sanitize() {
+        let defaults = UserSettings::default();
+        assert!(defaults.player_preferences.audio_effects.pitch_correction);
+        assert_eq!(
+            defaults
+                .player_preferences
+                .audio_effects
+                .equalizer
+                .saved_presets,
+            Vec::new()
+        );
+
+        let loaded = from_json_value(&json!({
+            "player": "mpv",
+            "player_preferences": {
+                "audio_effects": {
+                    "equalizer": {
+                        "enabled": true,
+                        "headroom": true,
+                        "preamp_db": 99.0,
+                        "bands_db": [99.0, -99.0, 2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        "saved_presets": [
+                            { "name": "  Warm  ", "preamp_db": -3.0, "bands_db": [1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+                            { "name": "warm", "preamp_db": -4.0, "bands_db": [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+                            { "name": "   ", "preamp_db": 0.0, "bands_db": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+                        ]
+                    },
+                    "compressor": true,
+                    "normalizer": true,
+                    "stereo_widen": 9.0,
+                    "crossfeed": 0.4,
+                    "spatializer": true,
+                    "stereo_mode": "reverse",
+                    "pitch_semitones": 99.0,
+                    "pitch_correction": false,
+                    "custom_filters": "  volume=-3dB\n , equalizer=f=100:g=2 "
+                }
+            }
+        }));
+        let effects = &loaded.player_preferences.audio_effects;
+        assert!(effects.equalizer.enabled);
+        assert!(effects.equalizer.headroom);
+        assert_eq!(effects.equalizer.preamp_db, 12.0);
+        assert_eq!(effects.equalizer.bands_db[0], 12.0);
+        assert_eq!(effects.equalizer.bands_db[1], -12.0);
+        assert_eq!(effects.equalizer.bands_db[2], 2.5);
+        assert_eq!(effects.equalizer.saved_presets.len(), 1);
+        assert_eq!(effects.equalizer.saved_presets[0].name, "warm");
+        assert_eq!(effects.equalizer.saved_presets[0].preamp_db, -4.0);
+        assert_eq!(effects.equalizer.saved_presets[0].bands_db[0], 3.0);
+        assert!(effects.compressor);
+        assert!(effects.normalizer);
+        assert_eq!(effects.stereo_widen, 1.0);
+        assert_eq!(effects.crossfeed, 0.4);
+        assert!(effects.spatializer);
+        assert_eq!(
+            effects.stereo_mode,
+            super::super::super::super::player_preferences::StereoMode::Reverse
+        );
+        assert_eq!(effects.pitch_semitones, 12.0);
+        assert!(!effects.pitch_correction);
+
+        let stored = to_json_value(&loaded);
+        assert_eq!(
+            stored["player_preferences"]["audio_effects"]["equalizer"]["headroom"],
+            true
+        );
+        assert_eq!(
+            stored["player_preferences"]["audio_effects"]["equalizer"]["saved_presets"][0]["name"],
+            "warm"
+        );
+        assert_eq!(
+            stored["player_preferences"]["audio_effects"]["pitch_correction"],
+            false
+        );
+        assert_eq!(from_json_value(&stored), loaded);
+
+        let malformed = from_json_value(&json!({
+            "player_preferences": {
+                "audio_effects": { "equalizer": { "saved_presets": "bad" } }
+            }
+        }));
+        assert_eq!(
+            malformed.player_preferences.audio_effects,
+            super::super::super::super::player_preferences::AudioEffects::default()
+        );
+    }
+
+    #[test]
     fn player_preferences_default_sanitize_and_legacy_roundtrip() {
         let defaults = UserSettings::default();
         assert_eq!(defaults.player_preferences, PlayerPreferences::default());

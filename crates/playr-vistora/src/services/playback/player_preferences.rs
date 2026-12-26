@@ -5,6 +5,10 @@ use serde_json::Value;
 pub(crate) const EQ_BAND_COUNT: usize = 10;
 pub(crate) const EQ_BAND_MIN_DB: f32 = -12.0;
 pub(crate) const EQ_BAND_MAX_DB: f32 = 12.0;
+pub(crate) const EQ_PRESET_NAME_MAX_CHARS: usize = 32;
+pub(crate) const MAX_SAVED_EQ_PRESETS: usize = 16;
+pub(crate) const PITCH_SEMITONES_MIN: f32 = -12.0;
+pub(crate) const PITCH_SEMITONES_MAX: f32 = 12.0;
 pub(crate) const DEFAULT_SEEK_STEP_SECS: u32 = 10;
 pub(crate) const SEEK_STEP_CHOICES: [u32; 4] = [5, 10, 15, 30];
 pub(crate) const SUBTITLE_SIZE_MIN_PERCENT: u32 = 50;
@@ -214,7 +218,7 @@ impl VideoAdjustments {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum VideoFilterError {
+pub(crate) enum FilterChainError {
     ControlCharacter,
     ForbiddenCharacter(char),
     UnbalancedParentheses,
@@ -227,7 +231,7 @@ pub(crate) enum VideoFilterError {
     TooLong,
 }
 
-impl VideoFilterError {
+impl FilterChainError {
     #[must_use]
     pub(crate) const fn message(self) -> &'static str {
         match self {
@@ -236,16 +240,16 @@ impl VideoFilterError {
             Self::UnbalancedParentheses => "filter text has unbalanced parentheses",
             Self::EmptyFilter => "filter chain contains an empty filter",
             Self::InvalidFilterName => "filter names must use letters, digits, `_`, or `-`",
-            Self::ForbiddenFilter => "this filter is not allowed in custom video filters",
+            Self::ForbiddenFilter => "this filter is not allowed in custom filters",
             Self::EmptyFilterArgument => "filter arguments cannot be empty",
             Self::ForbiddenFilterArgument => "filter arguments contain disallowed characters",
-            Self::UrlNotAllowed => "URLs are not allowed in custom video filters",
+            Self::UrlNotAllowed => "URLs are not allowed in custom filters",
             Self::TooLong => "filter text is too long",
         }
     }
 }
 
-impl std::fmt::Display for VideoFilterError {
+impl std::fmt::Display for FilterChainError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ForbiddenCharacter(ch) => write!(
@@ -257,7 +261,7 @@ impl std::fmt::Display for VideoFilterError {
     }
 }
 
-impl std::error::Error for VideoFilterError {}
+impl std::error::Error for FilterChainError {}
 
 const FORBIDDEN_FILTER_NAME_PARTS: [&str; 18] = [
     "movie",
@@ -279,25 +283,37 @@ const FORBIDDEN_FILTER_NAME_PARTS: [&str; 18] = [
     "concat",
     "streamselect",
 ];
+const FORBIDDEN_AUDIO_FILTER_NAMES: [&str; 10] = [
+    "aevalsrc",
+    "anoisesrc",
+    "anullsrc",
+    "sine",
+    "azmq",
+    "afir",
+    "amovie",
+    "asrc",
+    "asendcmd",
+    "movie",
+];
 const FORBIDDEN_FILTER_ARG_CHARS: [char; 12] =
     [';', '|', '&', '$', '`', '\\', '<', '>', '[', ']', '{', '}'];
 const FORBIDDEN_FILTER_SCHEMES: [&str; 9] = [
     "://", "http:", "https:", "ftp:", "file:", "smb:", "data:", "concat:", "av:",
 ];
 
-pub(crate) fn validate_filter_chain(value: &str) -> Result<(), VideoFilterError> {
+pub(crate) fn validate_filter_chain(value: &str) -> Result<(), FilterChainError> {
     if value.chars().count() > MAX_FILTER_CHARS {
-        return Err(VideoFilterError::TooLong);
+        return Err(FilterChainError::TooLong);
     }
     if value.chars().any(char::is_control) {
-        return Err(VideoFilterError::ControlCharacter);
+        return Err(FilterChainError::ControlCharacter);
     }
     if value.trim().is_empty() {
         return Ok(());
     }
     for ch in value.chars() {
         if FORBIDDEN_FILTER_ARG_CHARS.contains(&ch) || ch == '"' || ch == '\'' {
-            return Err(VideoFilterError::ForbiddenCharacter(ch));
+            return Err(FilterChainError::ForbiddenCharacter(ch));
         }
     }
     let mut depth: i32 = 0;
@@ -307,57 +323,83 @@ pub(crate) fn validate_filter_chain(value: &str) -> Result<(), VideoFilterError>
             ')' => {
                 depth -= 1;
                 if depth < 0 {
-                    return Err(VideoFilterError::UnbalancedParentheses);
+                    return Err(FilterChainError::UnbalancedParentheses);
                 }
             }
             _ => {}
         }
     }
     if depth != 0 {
-        return Err(VideoFilterError::UnbalancedParentheses);
+        return Err(FilterChainError::UnbalancedParentheses);
     }
     let lower = value.to_ascii_lowercase();
     if FORBIDDEN_FILTER_SCHEMES
         .iter()
         .any(|scheme| lower.contains(scheme))
     {
-        return Err(VideoFilterError::UrlNotAllowed);
+        return Err(FilterChainError::UrlNotAllowed);
     }
     for segment in value.split(',') {
         let filter = segment.trim();
         if filter.is_empty() {
-            return Err(VideoFilterError::EmptyFilter);
+            return Err(FilterChainError::EmptyFilter);
         }
         if filter.chars().any(char::is_whitespace) {
-            return Err(VideoFilterError::InvalidFilterName);
+            return Err(FilterChainError::InvalidFilterName);
         }
         let (name, args) = match filter.split_once('=') {
             Some((name, args)) => (name, Some(args)),
             None => (filter, None),
         };
         if !valid_filter_name(name) {
-            return Err(VideoFilterError::InvalidFilterName);
+            return Err(FilterChainError::InvalidFilterName);
         }
         if FORBIDDEN_FILTER_NAME_PARTS
             .iter()
             .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
         {
-            return Err(VideoFilterError::ForbiddenFilter);
+            return Err(FilterChainError::ForbiddenFilter);
         }
         if let Some(args) = args {
             if args.is_empty() {
-                return Err(VideoFilterError::EmptyFilterArgument);
+                return Err(FilterChainError::EmptyFilterArgument);
             }
             if args.chars().any(|ch| !safe_filter_argument_char(ch)) {
-                return Err(VideoFilterError::ForbiddenFilterArgument);
+                return Err(FilterChainError::ForbiddenFilterArgument);
             }
             let args_lower = args.to_ascii_lowercase();
             if FORBIDDEN_FILTER_SCHEMES
                 .iter()
                 .any(|scheme| args_lower.contains(scheme))
             {
-                return Err(VideoFilterError::UrlNotAllowed);
+                return Err(FilterChainError::UrlNotAllowed);
             }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn normalize_filter_chain(value: &str) -> String {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+pub(crate) fn validate_audio_filter_chain(value: &str) -> Result<(), FilterChainError> {
+    validate_filter_chain(value)?;
+    for segment in value.split(',') {
+        let filter = segment.trim();
+        let name = filter
+            .split_once('=')
+            .map_or(filter, |(name, _arguments)| name);
+        if FORBIDDEN_AUDIO_FILTER_NAMES
+            .iter()
+            .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
+        {
+            return Err(FilterChainError::ForbiddenFilter);
         }
     }
     Ok(())
@@ -604,6 +646,176 @@ pub(crate) enum AudioPassthrough {
     All,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BuiltInEqualizerPreset {
+    pub(crate) name: &'static str,
+    pub(crate) bands_db: [f32; EQ_BAND_COUNT],
+}
+
+pub(crate) const BUILTIN_EQUALIZER_PRESETS: [BuiltInEqualizerPreset; 7] = [
+    BuiltInEqualizerPreset {
+        name: "Flat",
+        bands_db: [0.0; EQ_BAND_COUNT],
+    },
+    BuiltInEqualizerPreset {
+        name: "Rock",
+        bands_db: [4.0, 3.0, 1.0, -1.0, -2.0, 0.0, 2.0, 3.0, 4.0, 4.0],
+    },
+    BuiltInEqualizerPreset {
+        name: "Pop",
+        bands_db: [-1.0, 0.0, 2.0, 4.0, 4.0, 2.0, 0.0, -1.0, -2.0, -2.0],
+    },
+    BuiltInEqualizerPreset {
+        name: "Jazz",
+        bands_db: [3.0, 2.0, 1.0, 2.0, -1.0, -1.0, 0.0, 1.0, 2.0, 3.0],
+    },
+    BuiltInEqualizerPreset {
+        name: "Classical",
+        bands_db: [3.0, 2.0, 0.0, -1.0, -2.0, -1.0, 0.0, 2.0, 3.0, 3.0],
+    },
+    BuiltInEqualizerPreset {
+        name: "Bass Boost",
+        bands_db: [6.0, 5.0, 4.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    },
+    BuiltInEqualizerPreset {
+        name: "Vocal",
+        bands_db: [-2.0, -1.0, 0.0, 2.0, 4.0, 4.0, 3.0, 1.0, 0.0, -1.0],
+    },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EqualizerPresetError {
+    EmptyName,
+    NameTooLong,
+    BuiltInName,
+    LimitReached,
+}
+
+impl EqualizerPresetError {
+    #[must_use]
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
+            Self::EmptyName => "Enter a preset name.",
+            Self::NameTooLong => "Preset names can use at most 32 characters.",
+            Self::BuiltInName => "Built-in preset names cannot be replaced.",
+            Self::LimitReached => "Saved preset limit reached. Delete a preset first.",
+        }
+    }
+}
+
+impl std::fmt::Display for EqualizerPresetError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl std::error::Error for EqualizerPresetError {}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct EqualizerPreset {
+    pub(crate) name: String,
+    pub(crate) preamp_db: f32,
+    pub(crate) bands_db: [f32; EQ_BAND_COUNT],
+}
+
+impl Default for EqualizerPreset {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            preamp_db: 0.0,
+            bands_db: [0.0; EQ_BAND_COUNT],
+        }
+    }
+}
+
+impl EqualizerPreset {
+    #[must_use]
+    pub(crate) fn sanitized(&self) -> Self {
+        Self {
+            name: sanitize_text(&self.name, EQ_PRESET_NAME_MAX_CHARS),
+            preamp_db: sanitize_equalizer_db(self.preamp_db),
+            bands_db: sanitize_equalizer_bands(self.bands_db),
+        }
+    }
+}
+
+#[must_use]
+pub(crate) fn sanitize_equalizer_db(value: f32) -> f32 {
+    let clamped = clamp_finite(value, 0.0, EQ_BAND_MIN_DB, EQ_BAND_MAX_DB);
+    let rounded = (clamped * 10.0).round() / 10.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+#[must_use]
+fn sanitize_equalizer_bands(bands: [f32; EQ_BAND_COUNT]) -> [f32; EQ_BAND_COUNT] {
+    let mut sanitized = [0.0; EQ_BAND_COUNT];
+    for (target, source) in sanitized.iter_mut().zip(bands) {
+        *target = sanitize_equalizer_db(source);
+    }
+    sanitized
+}
+
+#[must_use]
+pub(crate) fn sanitize_pitch_semitones(value: f32) -> f32 {
+    let clamped = clamp_finite(value, 0.0, PITCH_SEMITONES_MIN, PITCH_SEMITONES_MAX);
+    let rounded = (clamped * 10.0).round() / 10.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+#[must_use]
+pub(crate) fn sanitize_effect_amount(value: f32) -> f32 {
+    let clamped = clamp_finite(value, 0.0, 0.0, 1.0);
+    (clamped * 100.0).round() / 100.0
+}
+
+fn same_preset_name(left: &str, right: &str) -> bool {
+    left.trim().to_lowercase() == right.trim().to_lowercase()
+}
+
+#[must_use]
+pub(crate) fn builtin_equalizer_preset_by_name(name: &str) -> Option<EqualizerPreset> {
+    let name = sanitize_text(name, EQ_PRESET_NAME_MAX_CHARS);
+    BUILTIN_EQUALIZER_PRESETS
+        .iter()
+        .find(|preset| same_preset_name(preset.name, &name))
+        .map(|preset| EqualizerPreset {
+            name: preset.name.to_string(),
+            preamp_db: 0.0,
+            bands_db: preset.bands_db,
+        })
+}
+
+fn sanitize_saved_equalizer_presets(presets: &[EqualizerPreset]) -> Vec<EqualizerPreset> {
+    let mut sanitized: Vec<EqualizerPreset> = Vec::new();
+    for preset in presets {
+        let preset = preset.sanitized();
+        if preset.name.is_empty() {
+            continue;
+        }
+        if let Some(existing) = sanitized
+            .iter_mut()
+            .find(|existing| same_preset_name(&existing.name, &preset.name))
+        {
+            *existing = preset;
+        } else if sanitized.len() < MAX_SAVED_EQ_PRESETS {
+            sanitized.push(preset);
+        }
+    }
+    sanitized
+}
+
+fn sanitize_preset_name_input(name: &str) -> Result<String, EqualizerPresetError> {
+    let cleaned = sanitize_text(name, usize::MAX);
+    if cleaned.is_empty() {
+        return Err(EqualizerPresetError::EmptyName);
+    }
+    if cleaned.chars().count() > EQ_PRESET_NAME_MAX_CHARS {
+        return Err(EqualizerPresetError::NameTooLong);
+    }
+    Ok(cleaned)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[expect(
@@ -634,26 +846,40 @@ impl Default for AudioEffects {
             spatializer: false,
             stereo_mode: StereoMode::Stereo,
             pitch_semitones: 0.0,
-            pitch_correction: false,
+            pitch_correction: true,
             custom_filters: String::new(),
         }
     }
 }
 
 impl AudioEffects {
+    #[must_use]
     pub(crate) fn sanitized(&self) -> Self {
         Self {
             equalizer: self.equalizer.sanitized(),
             compressor: self.compressor,
             normalizer: self.normalizer,
-            stereo_widen: clamp_finite(self.stereo_widen, 0.0, 0.0, 1.0),
-            crossfeed: clamp_finite(self.crossfeed, 0.0, 0.0, 1.0),
+            stereo_widen: sanitize_effect_amount(self.stereo_widen),
+            crossfeed: sanitize_effect_amount(self.crossfeed),
             spatializer: self.spatializer,
             stereo_mode: self.stereo_mode,
-            pitch_semitones: clamp_finite(self.pitch_semitones, 0.0, -12.0, 12.0),
+            pitch_semitones: sanitize_pitch_semitones(self.pitch_semitones),
             pitch_correction: self.pitch_correction,
             custom_filters: sanitize_filter_text(&self.custom_filters),
         }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        let saved_presets = sanitize_saved_equalizer_presets(&self.equalizer.saved_presets);
+        *self = Self::default();
+        self.equalizer.saved_presets = saved_presets;
+    }
+
+    #[must_use]
+    pub(crate) fn is_neutral(&self) -> bool {
+        let mut active = self.sanitized();
+        active.equalizer.saved_presets.clear();
+        active == Self::default()
     }
 }
 
@@ -661,31 +887,87 @@ impl AudioEffects {
 #[serde(default)]
 pub(crate) struct Equalizer {
     pub(crate) enabled: bool,
+    pub(crate) headroom: bool,
     pub(crate) preamp_db: f32,
     pub(crate) bands_db: [f32; EQ_BAND_COUNT],
+    pub(crate) saved_presets: Vec<EqualizerPreset>,
 }
 
 impl Default for Equalizer {
     fn default() -> Self {
         Self {
             enabled: false,
+            headroom: false,
             preamp_db: 0.0,
             bands_db: [0.0; EQ_BAND_COUNT],
+            saved_presets: Vec::new(),
         }
     }
 }
 
 impl Equalizer {
+    #[must_use]
     pub(crate) fn sanitized(&self) -> Self {
-        let mut bands_db = [0.0; EQ_BAND_COUNT];
-        for (target, source) in bands_db.iter_mut().zip(self.bands_db) {
-            *target = clamp_finite(source, 0.0, EQ_BAND_MIN_DB, EQ_BAND_MAX_DB);
-        }
         Self {
             enabled: self.enabled,
-            preamp_db: clamp_finite(self.preamp_db, 0.0, EQ_BAND_MIN_DB, EQ_BAND_MAX_DB),
-            bands_db,
+            headroom: self.headroom,
+            preamp_db: sanitize_equalizer_db(self.preamp_db),
+            bands_db: sanitize_equalizer_bands(self.bands_db),
+            saved_presets: sanitize_saved_equalizer_presets(&self.saved_presets),
         }
+    }
+
+    pub(crate) fn apply_preset(&mut self, preset: &EqualizerPreset) {
+        let preset = preset.sanitized();
+        self.enabled = true;
+        self.preamp_db = preset.preamp_db;
+        self.bands_db = preset.bands_db;
+        self.saved_presets = sanitize_saved_equalizer_presets(&self.saved_presets);
+    }
+
+    pub(crate) fn lookup_preset(&self, name: &str) -> Option<EqualizerPreset> {
+        builtin_equalizer_preset_by_name(name).or_else(|| {
+            self.saved_presets
+                .iter()
+                .map(EqualizerPreset::sanitized)
+                .find(|preset| same_preset_name(&preset.name, name))
+        })
+    }
+
+    pub(crate) fn save_preset(&mut self, name: &str) -> Result<String, EqualizerPresetError> {
+        let name = sanitize_preset_name_input(name)?;
+        if builtin_equalizer_preset_by_name(&name).is_some() {
+            return Err(EqualizerPresetError::BuiltInName);
+        }
+        let mut presets = sanitize_saved_equalizer_presets(&self.saved_presets);
+        let preset = EqualizerPreset {
+            name: name.clone(),
+            preamp_db: sanitize_equalizer_db(self.preamp_db),
+            bands_db: sanitize_equalizer_bands(self.bands_db),
+        };
+        if let Some(existing) = presets
+            .iter_mut()
+            .find(|existing| same_preset_name(&existing.name, &preset.name))
+        {
+            *existing = preset;
+            self.saved_presets = presets;
+            return Ok(name);
+        }
+        if presets.len() >= MAX_SAVED_EQ_PRESETS {
+            return Err(EqualizerPresetError::LimitReached);
+        }
+        presets.push(preset);
+        self.saved_presets = presets;
+        Ok(name)
+    }
+
+    pub(crate) fn delete_preset(&mut self, name: &str) -> bool {
+        let mut presets = sanitize_saved_equalizer_presets(&self.saved_presets);
+        let before = presets.len();
+        presets.retain(|preset| !same_preset_name(&preset.name, name));
+        let removed = presets.len() != before;
+        self.saved_presets = presets;
+        removed
     }
 }
 
@@ -791,6 +1073,9 @@ mod tests {
         assert_eq!(defaults.subtitle_style.ass_override, AssOverride::Scale);
         assert!(defaults.subtitle_style.embedded_fonts);
         assert_eq!(defaults.audio_effects.equalizer.bands_db, [0.0; 10]);
+        assert!(!defaults.audio_effects.equalizer.headroom);
+        assert_eq!(defaults.audio_effects.equalizer.saved_presets, Vec::new());
+        assert!(defaults.audio_effects.pitch_correction);
         assert_eq!(defaults.audio_effects.stereo_mode, StereoMode::Stereo);
         assert_eq!(defaults.playback.repeat, RepeatMode::Off);
         assert!(!defaults.playback.exact_seek);
@@ -911,6 +1196,7 @@ mod tests {
                     enabled: true,
                     preamp_db: -99.0,
                     bands_db: [99.0, -99.0, f32::NAN, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    ..Equalizer::default()
                 },
                 stereo_widen: 3.0,
                 crossfeed: f32::NAN,
@@ -970,31 +1256,31 @@ mod tests {
         }
 
         for (invalid, expected) in [
-            ("hflip\r\nvflip", VideoFilterError::ControlCharacter),
-            ("hflip;quit", VideoFilterError::ForbiddenCharacter(';')),
-            ("hflip|quit", VideoFilterError::ForbiddenCharacter('|')),
-            ("hflip && quit", VideoFilterError::ForbiddenCharacter('&')),
-            ("hflip,$(cmd)", VideoFilterError::ForbiddenCharacter('$')),
-            ("hflip,`cmd`", VideoFilterError::ForbiddenCharacter('`')),
-            ("movie=/tmp/a.mp4", VideoFilterError::ForbiddenFilter),
-            ("amovie=/tmp/a.wav", VideoFilterError::ForbiddenFilter),
-            ("subtitles=/tmp/a.srt", VideoFilterError::ForbiddenFilter),
-            ("drawtext=text=hi", VideoFilterError::ForbiddenFilter),
-            ("lavfi=[hflip]", VideoFilterError::ForbiddenCharacter('[')),
-            ("sendcmd=c=/tmp/a", VideoFilterError::ForbiddenFilter),
-            ("scale=2,http://evil", VideoFilterError::UrlNotAllowed),
-            ("scale=2,file:///tmp/x", VideoFilterError::UrlNotAllowed),
-            ("scale=(2", VideoFilterError::UnbalancedParentheses),
-            ("scale=2)", VideoFilterError::UnbalancedParentheses),
-            ("hflip,,vflip", VideoFilterError::EmptyFilter),
-            (",hflip", VideoFilterError::EmptyFilter),
-            ("hflip,", VideoFilterError::EmptyFilter),
-            ("scale=2 crop=1:1", VideoFilterError::InvalidFilterName),
-            ("9bad=1", VideoFilterError::InvalidFilterName),
-            ("bad name=1", VideoFilterError::InvalidFilterName),
-            ("scale=", VideoFilterError::EmptyFilterArgument),
-            ("scale=2\"x\"", VideoFilterError::ForbiddenCharacter('"')),
-            ("scale=2;crop=1", VideoFilterError::ForbiddenCharacter(';')),
+            ("hflip\r\nvflip", FilterChainError::ControlCharacter),
+            ("hflip;quit", FilterChainError::ForbiddenCharacter(';')),
+            ("hflip|quit", FilterChainError::ForbiddenCharacter('|')),
+            ("hflip && quit", FilterChainError::ForbiddenCharacter('&')),
+            ("hflip,$(cmd)", FilterChainError::ForbiddenCharacter('$')),
+            ("hflip,`cmd`", FilterChainError::ForbiddenCharacter('`')),
+            ("movie=/tmp/a.mp4", FilterChainError::ForbiddenFilter),
+            ("amovie=/tmp/a.wav", FilterChainError::ForbiddenFilter),
+            ("subtitles=/tmp/a.srt", FilterChainError::ForbiddenFilter),
+            ("drawtext=text=hi", FilterChainError::ForbiddenFilter),
+            ("lavfi=[hflip]", FilterChainError::ForbiddenCharacter('[')),
+            ("sendcmd=c=/tmp/a", FilterChainError::ForbiddenFilter),
+            ("scale=2,http://evil", FilterChainError::UrlNotAllowed),
+            ("scale=2,file:///tmp/x", FilterChainError::UrlNotAllowed),
+            ("scale=(2", FilterChainError::UnbalancedParentheses),
+            ("scale=2)", FilterChainError::UnbalancedParentheses),
+            ("hflip,,vflip", FilterChainError::EmptyFilter),
+            (",hflip", FilterChainError::EmptyFilter),
+            ("hflip,", FilterChainError::EmptyFilter),
+            ("scale=2 crop=1:1", FilterChainError::InvalidFilterName),
+            ("9bad=1", FilterChainError::InvalidFilterName),
+            ("bad name=1", FilterChainError::InvalidFilterName),
+            ("scale=", FilterChainError::EmptyFilterArgument),
+            ("scale=2\"x\"", FilterChainError::ForbiddenCharacter('"')),
+            ("scale=2;crop=1", FilterChainError::ForbiddenCharacter(';')),
         ] {
             assert_eq!(
                 validate_filter_chain(invalid),
@@ -1005,9 +1291,17 @@ mod tests {
         let too_long = "h".repeat(MAX_FILTER_CHARS + 1);
         assert_eq!(
             validate_filter_chain(&too_long),
-            Err(VideoFilterError::TooLong)
+            Err(FilterChainError::TooLong)
         );
-        assert_ne!(VideoFilterError::InvalidFilterName.to_string(), "");
+        assert_ne!(FilterChainError::InvalidFilterName.to_string(), "");
+        assert_eq!(
+            FilterChainError::ForbiddenFilter.to_string(),
+            "this filter is not allowed in custom filters"
+        );
+        assert_eq!(
+            FilterChainError::UrlNotAllowed.to_string(),
+            "URLs are not allowed in custom filters"
+        );
     }
 
     #[test]
@@ -1088,6 +1382,7 @@ mod tests {
                     enabled: true,
                     preamp_db: -3.0,
                     bands_db: [1.0, 2.0, 3.0, 4.0, 5.0, -1.0, -2.0, -3.0, -4.0, -5.0],
+                    ..Equalizer::default()
                 },
                 stereo_mode: StereoMode::Karaoke,
                 pitch_semitones: -4.0,
@@ -1132,5 +1427,208 @@ mod tests {
                 .size_percent,
             300
         );
+    }
+
+    #[test]
+    fn built_in_equalizer_presets_are_unique_bounded_and_lookup_case_insensitively() {
+        assert_eq!(BUILTIN_EQUALIZER_PRESETS.len(), 7);
+        let mut names = Vec::new();
+        for preset in BUILTIN_EQUALIZER_PRESETS {
+            let lower = preset.name.to_lowercase();
+            assert!(
+                !names.contains(&lower),
+                "duplicate preset name {}",
+                preset.name
+            );
+            names.push(lower);
+            for band in preset.bands_db {
+                assert!(
+                    (EQ_BAND_MIN_DB..=EQ_BAND_MAX_DB).contains(&band),
+                    "{} band {band} out of range",
+                    preset.name
+                );
+            }
+        }
+        let flat = builtin_equalizer_preset_by_name("  flat ").expect("flat preset");
+        assert_eq!(flat.name, "Flat");
+        assert_eq!(flat.bands_db, [0.0; EQ_BAND_COUNT]);
+        let rock = builtin_equalizer_preset_by_name("ROCK").expect("rock preset");
+        assert_eq!(rock.bands_db[0], 4.0);
+        assert!(builtin_equalizer_preset_by_name("Missing").is_none());
+    }
+
+    #[test]
+    fn saved_equalizer_presets_sanitize_dedupe_update_delete_and_roundtrip() {
+        let mut equalizer = Equalizer {
+            enabled: true,
+            headroom: true,
+            preamp_db: -3.51,
+            bands_db: [1.26, 2.0, 3.0, 4.0, 5.0, -1.0, -2.0, -3.0, -4.0, 99.0],
+            saved_presets: Vec::new(),
+        };
+        let saved = equalizer.save_preset("  Warm  ").expect("save preset");
+        assert_eq!(saved, "Warm");
+        assert_eq!(equalizer.saved_presets[0].name, "Warm");
+        assert_eq!(equalizer.saved_presets[0].preamp_db, -3.5);
+        assert_eq!(equalizer.saved_presets[0].bands_db[0], 1.3);
+        assert_eq!(equalizer.saved_presets[0].bands_db[9], 12.0);
+
+        equalizer.bands_db[0] = 6.0;
+        assert_eq!(
+            equalizer.save_preset("warm").expect("update preset"),
+            "warm"
+        );
+        assert_eq!(
+            equalizer.saved_presets.len(),
+            1,
+            "case-insensitive duplicate names update in place"
+        );
+        assert_eq!(equalizer.saved_presets[0].name, "warm");
+        assert_eq!(equalizer.saved_presets[0].bands_db[0], 6.0);
+
+        assert_eq!(
+            equalizer.save_preset("   "),
+            Err(EqualizerPresetError::EmptyName)
+        );
+        assert_eq!(
+            equalizer.save_preset("Rock"),
+            Err(EqualizerPresetError::BuiltInName)
+        );
+        assert_eq!(
+            equalizer.save_preset(&"a".repeat(EQ_PRESET_NAME_MAX_CHARS + 1)),
+            Err(EqualizerPresetError::NameTooLong)
+        );
+        assert_eq!(
+            equalizer.lookup_preset("WARM"),
+            Some(equalizer.saved_presets[0].clone())
+        );
+        assert!(equalizer.delete_preset("WARM"));
+        assert_eq!(equalizer.saved_presets, Vec::new());
+        assert!(!equalizer.delete_preset("WARM"));
+
+        for index in 0..MAX_SAVED_EQ_PRESETS {
+            equalizer
+                .save_preset(&format!("Preset {index}"))
+                .expect("save within limit");
+        }
+        assert_eq!(
+            equalizer.save_preset("One more"),
+            Err(EqualizerPresetError::LimitReached)
+        );
+
+        let dirty = Equalizer {
+            enabled: true,
+            headroom: true,
+            preamp_db: 99.0,
+            bands_db: [-99.0; EQ_BAND_COUNT],
+            saved_presets: vec![
+                EqualizerPreset {
+                    name: "  ".to_string(),
+                    preamp_db: 0.0,
+                    bands_db: [0.0; EQ_BAND_COUNT],
+                },
+                EqualizerPreset {
+                    name: "Late".to_string(),
+                    preamp_db: 50.0,
+                    bands_db: [50.0; EQ_BAND_COUNT],
+                },
+                EqualizerPreset {
+                    name: " late ".to_string(),
+                    preamp_db: -3.0,
+                    bands_db: [1.0; EQ_BAND_COUNT],
+                },
+            ],
+        }
+        .sanitized();
+        assert_eq!(dirty.saved_presets.len(), 1);
+        assert_eq!(dirty.saved_presets[0].name, "late");
+        assert_eq!(dirty.saved_presets[0].preamp_db, -3.0);
+        assert_eq!(dirty.saved_presets[0].bands_db, [1.0; EQ_BAND_COUNT]);
+        assert_eq!(dirty.preamp_db, 12.0);
+        assert_eq!(dirty.bands_db, [-12.0; EQ_BAND_COUNT]);
+
+        let preferences = PlayerPreferences {
+            audio_effects: AudioEffects {
+                equalizer: dirty,
+                ..AudioEffects::default()
+            },
+            ..PlayerPreferences::default()
+        };
+        let value = preferences.to_json_value();
+        assert_eq!(value["audio_effects"]["equalizer"]["headroom"], true);
+        assert_eq!(
+            value["audio_effects"]["equalizer"]["saved_presets"][0]["name"],
+            "late"
+        );
+        assert_eq!(
+            PlayerPreferences::from_json_value(Some(&value)),
+            preferences
+        );
+    }
+
+    #[test]
+    fn applying_presets_reset_and_neutral_checks_preserve_saved_presets() {
+        let mut effects = AudioEffects::default();
+        effects.equalizer.saved_presets.push(EqualizerPreset {
+            name: "My Mix".to_string(),
+            preamp_db: 2.0,
+            bands_db: [1.0, 2.0, 3.0, 4.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0],
+        });
+        let preset = effects
+            .equalizer
+            .lookup_preset("my mix")
+            .expect("saved lookup");
+        effects.equalizer.headroom = true;
+        effects.equalizer.apply_preset(&preset);
+        assert!(effects.equalizer.enabled);
+        assert_eq!(effects.equalizer.preamp_db, 2.0);
+        assert_eq!(effects.equalizer.bands_db[5], 4.0);
+        assert_eq!(effects.equalizer.saved_presets.len(), 1);
+        assert!(!effects.is_neutral());
+
+        effects.compressor = true;
+        effects.custom_filters = "volume=0.9".to_string();
+        effects.reset();
+        assert_eq!(effects.equalizer.saved_presets.len(), 1);
+        assert_eq!(effects.equalizer.saved_presets[0].name, "My Mix");
+        assert!(effects.is_neutral());
+        assert!(!effects.equalizer.enabled);
+        assert!(effects.pitch_correction);
+        assert_eq!(effects.custom_filters, "");
+    }
+
+    #[test]
+    fn audio_filter_validation_rejects_quotes_injection_and_sources() {
+        for valid in [
+            "",
+            "volume=-3dB",
+            "equalizer=f=100:t=q:w=1:g=3",
+            "equalizer=f=100:t=q:w=1:g=3,acompressor=threshold=0.125:ratio=4",
+            "rubberband=pitch-scale=1.5",
+            "crossfeed=strength=0.5:range=0.5:slope=0.5",
+        ] {
+            assert_eq!(validate_audio_filter_chain(valid), Ok(()), "{valid:?}");
+        }
+        for invalid in [
+            "volume=\"-3dB\"",
+            "volume='-3dB'",
+            "equalizer=f=100:g=3;quit",
+            "equalizer=f=100:g=3|quit",
+            "sine=frequency=440",
+            "aevalsrc=sin(440*t)",
+            "anoisesrc",
+            "anullsrc",
+            "afir=/tmp/x.wav",
+            "amovie=/tmp/x.wav",
+            "azmq",
+            "http://evil.example/audio",
+            "equalizer=(f=100",
+            "equalizer=,",
+        ] {
+            assert!(
+                validate_audio_filter_chain(invalid).is_err(),
+                "invalid audio filters {invalid:?} must be rejected"
+            );
+        }
     }
 }

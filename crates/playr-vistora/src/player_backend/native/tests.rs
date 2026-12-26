@@ -7,6 +7,9 @@ use super::super::{
     SurfaceKind, SurfaceSource, TrackSelection,
 };
 use super::NativeBackend;
+use super::audio_effects::{
+    AF_PROPERTY, PITCH_CORRECTION_PROPERTY, plan_audio_effects, plan_audio_effects_attempt,
+};
 use super::ffi::{
     Event, MPV_ERROR_AO_INIT_FAILED, MPV_ERROR_VO_INIT_FAILED, Mpv, NodeValue, RenderBuffer,
 };
@@ -38,6 +41,7 @@ use super::video_adjust::{
 };
 use crate::player_snapshot::PlayerSnapshot;
 use crate::services::diagnostics_service::WebViewBuildOutcome;
+use crate::services::playback::player_preferences::{Equalizer, StereoMode};
 use crate::services::remux_service::RemuxInput;
 use crate::services::remux_service::StreamMetadata;
 use crate::services::remux_service::hardware::GpuBackend;
@@ -45,8 +49,8 @@ use crate::services::remux_service::progressive::{
     ProgressiveOptions, ProgressivePlan, ProgressiveSeekPlan, ProgressiveTimeline,
 };
 use crate::state::player_ui_state::{
-    AspectRatio, ChapterUi, CropPreset, DeinterlaceMode, FlipMode, MediaInfo, PlayerTrack,
-    Rotation as VideoRotation, TrackId, TrackKind, VideoAdjustments, ZoomMode,
+    AspectRatio, AudioEffects, ChapterUi, CropPreset, DeinterlaceMode, FlipMode, MediaInfo,
+    PlayerTrack, Rotation as VideoRotation, TrackId, TrackKind, VideoAdjustments, ZoomMode,
 };
 
 fn decoded_snapshot(decode: PlayerStateDecode) -> PlayerSnapshot {
@@ -635,6 +639,7 @@ fn native_backend_defaults_and_source_mismatch_are_safe() {
     assert!(capabilities.supports(PlayerCapability::SubtitleStyle));
     assert!(capabilities.supports(PlayerCapability::DirectSubtitleSources));
     assert!(capabilities.supports(PlayerCapability::SubtitleSearch));
+    assert!(capabilities.supports(PlayerCapability::AudioEffects));
     assert!(backend.take_ipc_commands().is_none());
     assert!(backend.request_state_poll().is_none());
     assert!(matches!(
@@ -1743,16 +1748,24 @@ fn native_prefs_apply_from_ui_carries_effective_preferences() {
 
     let mut ui = crate::state::player_ui_state::PlayerUiState::default();
     ui.preferences.video.brightness = 0.25;
+    ui.preferences.audio_effects.compressor = true;
     ui.session_overrides = PlayerSessionOverrides {
         video: Some(VideoAdjustments {
             brightness: 0.75,
             ..VideoAdjustments::default()
+        }),
+        audio_effects: Some(AudioEffects {
+            normalizer: true,
+            pitch_semitones: 9.0,
+            ..AudioEffects::default()
         }),
         ..PlayerSessionOverrides::default()
     };
     let prefs = PlayerPrefsApply::from_ui(&ui);
     assert_eq!(prefs.preferences.video.brightness, 0.75);
     assert_eq!(prefs.preferences.video.contrast, 1.0);
+    assert!(prefs.preferences.audio_effects.normalizer);
+    assert_eq!(prefs.preferences.audio_effects.pitch_semitones, 9.0);
     assert_eq!(prefs.session_overrides, ui.session_overrides);
     assert_eq!(prefs.volume, 1.0);
 }
@@ -3072,5 +3085,162 @@ fn native_observations_payload_and_snapshot_map_audio_observed_fields() {
             .volume
             .is_some_and(|volume| (volume - 0.5).abs() < 1e-5),
         "200% ceiling maps the observed mpv volume back to the same slider fraction"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one libmpv fixture verifies every audio effect filter and preserved non-effect properties"
+)]
+fn native_mpv_accepts_audio_effect_filters_and_preserves_other_audio_video_properties() {
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
+    let mpv = create_mpv(DecodeMode::Software)
+        .expect("native mpv initializes without devices or display");
+    mpv.set_property_f64("audio-delay", 0.25)
+        .expect("audio-delay accepts");
+    mpv.set_property_f64("volume-max", 200.0)
+        .expect("volume-max accepts");
+    mpv.set_property_string("replaygain", "album")
+        .expect("replaygain accepts");
+    mpv.set_property_string("audio-channels", "stereo")
+        .expect("audio-channels accepts");
+    mpv.set_property_string("vf", "hflip")
+        .expect("video filter accepts");
+
+    let effects = AudioEffects {
+        equalizer: Equalizer {
+            enabled: true,
+            headroom: true,
+            preamp_db: -2.0,
+            bands_db: [4.0, 0.0, -3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.5],
+            ..Equalizer::default()
+        },
+        compressor: true,
+        normalizer: true,
+        stereo_widen: 0.5,
+        crossfeed: 0.4,
+        spatializer: true,
+        stereo_mode: StereoMode::Karaoke,
+        pitch_semitones: -5.0,
+        pitch_correction: true,
+        custom_filters: "volume=-1dB,equalizer=f=1000:t=q:w=1:g=1".to_string(),
+    };
+    let plan = plan_audio_effects(&effects);
+    for (property, value) in plan.properties() {
+        mpv.set_property_string(property, &value)
+            .unwrap_or_else(|error| panic!("{property}={value} rejected: {error}"));
+    }
+    assert_eq!(
+        mpv.get_property_string(PITCH_CORRECTION_PROPERTY)
+            .as_deref(),
+        Some("yes")
+    );
+    mpv.set_property_f64("speed", 1.5)
+        .expect("speed remains accepted with rubberband pitch filter");
+    mpv.set_property_string("audio-pitch-correction", "no")
+        .expect("pitch correction toggle accepts no");
+    assert_eq!(
+        mpv.get_property_string(PITCH_CORRECTION_PROPERTY)
+            .as_deref(),
+        Some("no")
+    );
+    let observed_speed = mpv
+        .get_property_node("speed")
+        .and_then(|node| numeric_value(&node));
+    assert!(
+        observed_speed.is_some_and(|speed| (speed - 1.5).abs() < 1e-6),
+        "pitch filter keeps independent playback speed: {observed_speed:?}"
+    );
+    let observed_delay = mpv
+        .get_property_node("audio-delay")
+        .and_then(|node| numeric_value(&node));
+    assert!(
+        observed_delay.is_some_and(|delay| (delay - 0.25).abs() < 1e-6),
+        "audio effects do not disturb PR-7 audio delay: {observed_delay:?}"
+    );
+    let observed_ceiling = mpv
+        .get_property_node("volume-max")
+        .and_then(|node| numeric_value(&node));
+    assert!(
+        observed_ceiling.is_some_and(|ceiling| (ceiling - 200.0).abs() < 1e-6),
+        "audio effects do not disturb PR-7 volume ceiling: {observed_ceiling:?}"
+    );
+    assert_eq!(
+        mpv.get_property_string("replaygain").as_deref(),
+        Some("album")
+    );
+    assert_eq!(
+        mpv.get_property_string("audio-channels").as_deref(),
+        Some("stereo")
+    );
+    assert_eq!(
+        mpv.get_property_string("vf").as_deref(),
+        Some("hflip"),
+        "audio effects do not disturb PR-6 video filters"
+    );
+
+    let reset = plan_audio_effects(&AudioEffects::default());
+    assert_eq!(reset.af, None);
+    mpv.set_property_string(AF_PROPERTY, "")
+        .expect("reset clears af");
+    mpv.set_property_string(
+        PITCH_CORRECTION_PROPERTY,
+        reset
+            .property(PITCH_CORRECTION_PROPERTY)
+            .expect("pitch property"),
+    )
+    .expect("reset restores pitch correction default");
+    assert_eq!(
+        mpv.get_property_string(PITCH_CORRECTION_PROPERTY)
+            .as_deref(),
+        Some("yes")
+    );
+}
+
+#[test]
+fn native_mpv_rejects_bad_audio_filter_and_fallback_chain_succeeds() {
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
+    let mpv = create_mpv(DecodeMode::Software)
+        .expect("native mpv initializes without devices or display");
+    let effects = AudioEffects {
+        compressor: true,
+        custom_filters: "notarealfilter=1".to_string(),
+        ..AudioEffects::default()
+    };
+    let attempt = plan_audio_effects_attempt(&effects);
+    assert!(
+        attempt
+            .primary
+            .af
+            .as_deref()
+            .is_some_and(|af| af.contains("notarealfilter"))
+    );
+    assert_eq!(attempt.fallbacks.len(), 1);
+    assert!(attempt.fallbacks[0].custom_filters_rejected);
+    assert_eq!(
+        attempt.fallbacks[0].af.as_deref(),
+        Some("acompressor=threshold=0.125:ratio=4:attack=20:release=250")
+    );
+    assert!(
+        mpv.set_property_string(
+            AF_PROPERTY,
+            attempt.primary.af.as_deref().unwrap_or_default()
+        )
+        .is_err(),
+        "mpv rejects unknown filters cleanly"
+    );
+    mpv.set_property_string(
+        AF_PROPERTY,
+        attempt.fallbacks[0].af.as_deref().unwrap_or_default(),
+    )
+    .expect("fallback chain without custom filters applies");
+    assert!(
+        mpv.set_property_string(AF_PROPERTY, "").is_ok(),
+        "empty af clears filters"
     );
 }

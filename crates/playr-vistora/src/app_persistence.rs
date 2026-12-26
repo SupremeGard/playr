@@ -315,6 +315,16 @@ impl VistoraView {
         self.save_player_settings_quiet(cx);
     }
 
+    pub(crate) fn persist_player_audio_effects(&mut self, cx: &mut Context<Self>) {
+        let effects = self.player_ctl.ui.effective_audio_effects().sanitized();
+        self.player_ctl.ui.preferences.audio_effects = effects.clone();
+        if self.profiles_ctl.writes_blocked() {
+            return;
+        }
+        self.settings_ctl.apply_audio_effects_pref(effects);
+        self.save_player_settings_quiet(cx);
+    }
+
     pub(crate) fn persist_catalog_filters(&mut self, cx: &mut Context<Self>) {
         if self.profiles_ctl.writes_blocked() {
             return;

@@ -2,7 +2,7 @@ use super::preferences::{
     AspectRatio, CropPreset, DeinterlaceMode, FlipMode, Rotation, VideoAdjustments, ZoomMode,
 };
 #[cfg(test)]
-pub(crate) use crate::services::playback::player_preferences::VideoFilterError;
+pub(crate) use crate::services::playback::player_preferences::FilterChainError;
 pub(crate) use crate::services::playback::player_preferences::{
     sanitize_filter_text, validate_filter_chain,
 };
@@ -475,10 +475,10 @@ mod tests {
         assert!(!custom_video_filters_valid("hflip;quit"));
         assert_eq!(
             validate_filter_chain("movie=/tmp/a"),
-            Err(VideoFilterError::ForbiddenFilter)
+            Err(FilterChainError::ForbiddenFilter)
         );
         assert!(
-            VideoFilterError::ForbiddenFilter
+            FilterChainError::ForbiddenFilter
                 .message()
                 .contains("not allowed")
         );

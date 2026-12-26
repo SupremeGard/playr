@@ -11,9 +11,9 @@ use gpui_kit::{
 };
 
 use crate::state::player_ui_state::{
-    OPEN_EXTERNAL_PLAYER_LABEL, PlayerCommand, PlayerMenu, PlayerUiState, SEEK_BACK_LABEL,
-    SEEK_FORWARD_LABEL, clamp_speed, clamp_volume, display_position_secs, duration_known,
-    format_clock, format_speed_label, play_pause_label, seek_controls_enabled,
+    AudioEffectsCommand, OPEN_EXTERNAL_PLAYER_LABEL, PlayerCommand, PlayerMenu, PlayerUiState,
+    SEEK_BACK_LABEL, SEEK_FORWARD_LABEL, clamp_speed, clamp_volume, display_position_secs,
+    duration_known, format_clock, format_speed_label, play_pause_label, seek_controls_enabled,
 };
 
 use crate::pages::player::{PlayerControlDensity, PlayerHandler};
@@ -322,6 +322,27 @@ fn tracks_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Bu
         })
 }
 
+fn audio_effects_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
+    let open = state.is_menu_open(PlayerMenu::AudioEffects);
+    let handler = on_command.clone();
+    Button::new("player-toggle-audio-effects")
+        .ghost()
+        .small()
+        .icon(IconName::AudioLines)
+        .accessibility_label("Audio effects")
+        .selected(open)
+        .toggled(open)
+        .aria_expanded(open)
+        .disabled(!state.can_embed)
+        .on_click(move |_, window, cx| {
+            handler(
+                PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleMenu),
+                window,
+                cx,
+            );
+        })
+}
+
 fn video_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.is_menu_open(PlayerMenu::Video);
     let handler = on_command.clone();
@@ -403,6 +424,9 @@ pub(crate) fn right_controls(
 
     let mut controls = vec![speed_button.into_any_element()];
     controls.push(tracks_toggle_button(state, on_command).into_any_element());
+    if state.audio_effects_available() {
+        controls.push(audio_effects_toggle_button(state, on_command).into_any_element());
+    }
     if state.video_adjust_available {
         controls.push(video_toggle_button(state, on_command).into_any_element());
     }

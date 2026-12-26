@@ -3,6 +3,7 @@
 use super::*;
 
 mod audio;
+mod audio_effects;
 mod controls;
 mod drag;
 mod media;

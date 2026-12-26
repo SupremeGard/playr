@@ -3,7 +3,7 @@ use super::state::PlayerUiState;
 use crate::services::settings_service::sanitize_subtitle_delay_secs;
 
 pub(crate) use crate::services::playback::player_preferences::{
-    AspectRatio, AudioEffects, CropPreset, DeinterlaceMode, FlipMode, PlaybackExtras,
+    AspectRatio, AudioEffects, CropPreset, DeinterlaceMode, Equalizer, FlipMode, PlaybackExtras,
     PlayerPreferences, Rotation, SubtitleStyle, VideoAdjustments, ZoomMode,
 };
 
@@ -93,6 +93,23 @@ impl PlayerUiState {
         let mut neutral = self.effective_video_adjustments();
         neutral.reset();
         self.session_overrides.video = Some(neutral.clone());
+        neutral
+    }
+
+    pub(crate) fn effective_audio_effects(&self) -> AudioEffects {
+        self.effective_preferences().audio_effects
+    }
+
+    pub(crate) fn set_session_audio_effects(&mut self, effects: AudioEffects) -> AudioEffects {
+        let effects = effects.sanitized();
+        self.session_overrides.audio_effects = Some(effects.clone());
+        effects
+    }
+
+    pub(crate) fn reset_session_audio_effects(&mut self) -> AudioEffects {
+        let mut neutral = self.effective_audio_effects();
+        neutral.reset();
+        self.session_overrides.audio_effects = Some(neutral.clone());
         neutral
     }
 }
