@@ -778,6 +778,79 @@ fn parse_and_reconcile_secondary_subtitle_id() {
 }
 
 #[test]
+fn parse_and_reconcile_audio_io_snapshot_fields() {
+    use crate::state::player_ui_state::{
+        AudioObserved, AudioOutputDevice, AudioOutputDeviceSelection,
+    };
+
+    let snap = parse_player_snapshot(&serde_json::json!({
+        "audioDevice": " pulse ",
+        "audioDevices": [
+            { "name": "auto", "description": "Autoselect" },
+            { "name": "pulse", "description": "Speakers", "driver": "pulse" },
+            { "name": "pulse", "description": "Duplicate" },
+            { "name": "  " }
+        ]
+    }));
+    assert_eq!(
+        snap.audio_device,
+        Some(AudioOutputDeviceSelection::Named("pulse".to_string()))
+    );
+    assert_eq!(
+        parse_player_snapshot(&serde_json::json!({ "audioDevice": "auto" })).audio_device,
+        Some(AudioOutputDeviceSelection::Auto)
+    );
+    assert_eq!(
+        parse_player_snapshot(&serde_json::json!({ "audioDevice": "" })).audio_device,
+        Some(AudioOutputDeviceSelection::Auto)
+    );
+    assert_eq!(
+        snap.audio_devices,
+        Some(vec![
+            AudioOutputDevice {
+                name: "auto".to_string(),
+                description: "Autoselect".to_string(),
+                driver: None,
+            },
+            AudioOutputDevice {
+                name: "pulse".to_string(),
+                description: "Speakers".to_string(),
+                driver: Some("pulse".to_string()),
+            },
+        ])
+    );
+
+    let mut state = PlayerUiState::new("Dark");
+    let mut completed = false;
+    let mut rate = 1.0f32;
+    reconcile_player_snapshot_fields(&mut state, &snap, &mut completed, &mut rate, true);
+    assert_eq!(
+        state.audio_observed,
+        AudioObserved {
+            device: Some(AudioOutputDeviceSelection::Named("pulse".to_string())),
+            devices: snap.audio_devices.clone(),
+        }
+    );
+    assert_eq!(
+        state.audio_delay_secs, 0.0,
+        "observed device state never overwrites the session command state"
+    );
+
+    let empty = parse_player_snapshot(&serde_json::json!({
+        "audioDevices": []
+    }));
+    assert_eq!(empty.audio_devices, Some(Vec::new()));
+    reconcile_player_snapshot_fields(&mut state, &empty, &mut completed, &mut rate, false);
+    assert_eq!(state.audio_observed.devices, Some(Vec::new()));
+    assert_eq!(state.audio_observed.device, None);
+
+    let invalid = parse_player_snapshot(&serde_json::json!({
+        "audioDevices": "bad",
+    }));
+    assert_eq!(invalid.audio_devices, None);
+}
+
+#[test]
 fn reconcile_applies_audio_and_rate_to_ui_state() {
     let mut state = PlayerUiState::new("Dark");
     let mut completed = false;

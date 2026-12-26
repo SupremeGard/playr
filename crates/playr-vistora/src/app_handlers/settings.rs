@@ -8,10 +8,90 @@ use super::super::components;
 use super::super::pages;
 use super::super::services::settings_service;
 use super::super::state::player_ui_state::{
-    SUBTITLE_OFFSET_STEP_SECS, SubtitleStyle, next_subtitle_ass_override,
-    next_subtitle_background_color, next_subtitle_offset, next_subtitle_outline_px,
-    next_subtitle_position, next_subtitle_shadow_px, next_subtitle_size, next_subtitle_text_color,
+    SUBTITLE_OFFSET_STEP_SECS, SubtitleStyle, next_audio_channel_layout, next_audio_passthrough,
+    next_replay_gain_mode, next_subtitle_ass_override, next_subtitle_background_color,
+    next_subtitle_offset, next_subtitle_outline_px, next_subtitle_position,
+    next_subtitle_shadow_px, next_subtitle_size, next_subtitle_text_color, next_volume_ceiling,
 };
+use super::super::state::settings_form_state::SettingsFormState;
+
+fn audio_settings_handler(
+    entity: &Entity<VistoraView>,
+    apply: impl Fn(&mut SettingsFormState) + 'static,
+) -> pages::settings::SettingsHandler {
+    let entity = entity.clone();
+    Rc::new(move |_window, cx| {
+        entity.update(cx, |view, cx| {
+            if view.profiles_ctl.writes_blocked() {
+                return;
+            }
+            apply(&mut view.settings_ctl);
+            cx.notify();
+        });
+    })
+}
+
+fn build_subtitle_style_handlers(
+    entity: &Entity<VistoraView>,
+) -> pages::settings::SubtitleStyleHandlers {
+    pages::settings::SubtitleStyleHandlers {
+        text_color: subtitle_style_handler(entity, |style| {
+            style.text_color = next_subtitle_text_color(style.text_color);
+        }),
+        background: subtitle_style_handler(entity, |style| {
+            style.background_color = next_subtitle_background_color(style.background_color);
+        }),
+        position: subtitle_style_handler(entity, |style| {
+            style.position = next_subtitle_position(style.position);
+        }),
+        outline: subtitle_style_handler(entity, |style| {
+            style.outline_px = next_subtitle_outline_px(style.outline_px);
+        }),
+        shadow: subtitle_style_handler(entity, |style| {
+            style.shadow_px = next_subtitle_shadow_px(style.shadow_px);
+        }),
+        ass_override: subtitle_style_handler(entity, |style| {
+            style.ass_override = next_subtitle_ass_override(style.ass_override);
+        }),
+    }
+}
+
+fn build_audio_settings_handlers(
+    entity: &Entity<VistoraView>,
+) -> pages::settings::AudioSettingsHandlers {
+    pages::settings::AudioSettingsHandlers {
+        volume_ceiling: audio_settings_handler(entity, |settings_ctl| {
+            let ceiling = settings_ctl
+                .settings
+                .player_preferences
+                .audio
+                .sanitized()
+                .volume_ceiling_percent;
+            settings_ctl.apply_volume_ceiling_pref(next_volume_ceiling(ceiling));
+        }),
+        replay_gain: audio_settings_handler(entity, |settings_ctl| {
+            let mode = settings_ctl.settings.player_preferences.audio.replay_gain;
+            settings_ctl.apply_replay_gain_pref(next_replay_gain_mode(mode));
+        }),
+        channel_layout: audio_settings_handler(entity, |settings_ctl| {
+            let layout = settings_ctl
+                .settings
+                .player_preferences
+                .audio
+                .channel_layout;
+            settings_ctl.apply_audio_channel_layout_pref(next_audio_channel_layout(layout));
+        }),
+        passthrough: audio_settings_handler(entity, |settings_ctl| {
+            let mode = settings_ctl.settings.player_preferences.audio.passthrough;
+            settings_ctl.apply_audio_passthrough_pref(next_audio_passthrough(mode));
+        }),
+        reset_output_device: audio_settings_handler(entity, |settings_ctl| {
+            settings_ctl.apply_audio_output_device_pref(
+                &crate::services::playback::player_preferences::AudioOutputDeviceSelection::Auto,
+            );
+        }),
+    }
+}
 
 fn subtitle_style_handler(
     entity: &Entity<VistoraView>,
@@ -155,6 +235,7 @@ impl VistoraView {
         pages::settings::SettingsHandler,
         pages::settings::SettingsHandler,
         pages::settings::SubtitleStyleHandlers,
+        pages::settings::AudioSettingsHandlers,
     ) {
         let on_toggle_autoplay: pages::settings::SettingsHandler = {
             let entity = entity.clone();
@@ -228,26 +309,8 @@ impl VistoraView {
                 });
             })
         };
-        let on_subtitle_style = pages::settings::SubtitleStyleHandlers {
-            text_color: subtitle_style_handler(entity, |style| {
-                style.text_color = next_subtitle_text_color(style.text_color);
-            }),
-            background: subtitle_style_handler(entity, |style| {
-                style.background_color = next_subtitle_background_color(style.background_color);
-            }),
-            position: subtitle_style_handler(entity, |style| {
-                style.position = next_subtitle_position(style.position);
-            }),
-            outline: subtitle_style_handler(entity, |style| {
-                style.outline_px = next_subtitle_outline_px(style.outline_px);
-            }),
-            shadow: subtitle_style_handler(entity, |style| {
-                style.shadow_px = next_subtitle_shadow_px(style.shadow_px);
-            }),
-            ass_override: subtitle_style_handler(entity, |style| {
-                style.ass_override = next_subtitle_ass_override(style.ass_override);
-            }),
-        };
+        let on_subtitle_style = build_subtitle_style_handlers(entity);
+        let on_audio_settings = build_audio_settings_handlers(entity);
         (
             on_toggle_autoplay,
             on_cycle_autoplay_countdown,
@@ -255,6 +318,7 @@ impl VistoraView {
             on_subtitle_delay_down,
             on_subtitle_delay_up,
             on_subtitle_style,
+            on_audio_settings,
         )
     }
 

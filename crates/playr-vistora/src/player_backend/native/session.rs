@@ -9,8 +9,8 @@ use super::ffi::{
     Event, MPV_ERROR_AO_INIT_FAILED, MPV_ERROR_VO_INIT_FAILED, Mpv, NodeValue, error_string,
 };
 use super::observed::{
-    ObservedProperties, node_string, observe_properties, observed_video_rotation, parse_chapters,
-    parse_tracks,
+    ObservedProperties, node_string, observe_properties, observed_video_rotation,
+    parse_audio_device_list, parse_chapters, parse_tracks,
 };
 use super::render::{DecodeMode, RenderBackend, RenderThread, SourceControl};
 use super::rotation::RotationMechanism;
@@ -18,10 +18,15 @@ use super::video_adjust::{
     VideoAdjustPlan, VideoPlanAttempt, VideoPlanOutcome, decode_mode_for_video_plan,
     plan_video_attempt, reconcile_video_plan_attempt,
 };
+use crate::services::player_audio::validate_external_audio_path;
 use crate::services::stream_format_service::mpv_source_path;
 use crate::state::player_ui_state::{
-    AssOverride, ChapterUi, MediaInfo, PlayerTrack, RgbaColor, SubtitlePosition, SubtitleStyle,
-    TrackKind, VideoAdjustments, clamp_speed, clamp_volume, next_subtitle_offset,
+    AssOverride, AudioChannelLayout, AudioOutputDevice, AudioOutputDeviceSelection,
+    AudioPassthrough, AudioPreferences, ChapterUi, MediaInfo, PlayerTrack, ReplayGainMode,
+    RgbaColor, SubtitlePosition, SubtitleStyle, TrackKind, VideoAdjustments,
+    audio_channel_layout_mpv_value, audio_device_mpv_value, audio_passthrough_mpv_value,
+    clamp_speed, clamp_volume, next_subtitle_offset, replay_gain_mpv_value, sanitize_audio_delay,
+    sanitize_volume_ceiling,
 };
 
 pub(crate) use super::observed::summarize_track_list;
@@ -137,7 +142,15 @@ pub(crate) struct NativeObservations {
     pub(crate) secondary_subtitle_id: Option<i64>,
     pub(crate) subtitle_visible: Option<bool>,
     pub(crate) volume: Option<f64>,
+    pub(crate) volume_ceiling_percent: u32,
     pub(crate) muted: Option<bool>,
+    pub(crate) audio_device: Option<AudioOutputDeviceSelection>,
+    pub(crate) audio_devices: Option<Vec<AudioOutputDevice>>,
+    pub(crate) volume_max: Option<f64>,
+    pub(crate) replaygain: Option<String>,
+    pub(crate) audio_channels: Option<String>,
+    pub(crate) audio_spdif: Option<String>,
+    pub(crate) audio_delay_secs: Option<f64>,
     pub(crate) ended: bool,
     pub(crate) speed: Option<f64>,
     pub(crate) error: Option<NativeFailure>,
@@ -160,7 +173,9 @@ impl NativeObservations {
             .subtitle_active
             .and_then(|index| i64::try_from(index).ok())
             .unwrap_or(-1);
-        let volume = self.volume.map(mpv_volume_to_fraction);
+        let volume = self
+            .volume
+            .map(|volume| mpv_volume_to_fraction_with_ceiling(volume, self.volume_ceiling_percent));
         serde_json::json!({
             "st": self.source_token,
             "rs": if self.file_loaded { 4 } else { 0 },
@@ -180,6 +195,13 @@ impl NativeObservations {
             "prv": 0,
             "lastKey": "",
             "vol": volume,
+            "volumeMax": self.volume_max,
+            "audioDevice": self.audio_device,
+            "audioDevices": self.audio_devices,
+            "replaygain": self.replaygain,
+            "audioChannels": self.audio_channels,
+            "audioSpdif": self.audio_spdif,
+            "audioDelay": self.audio_delay_secs,
             "muted": self.muted,
             "ended": self.ended,
             "rate": self.speed,
@@ -206,16 +228,32 @@ pub(crate) fn buffered_value(position: Option<f64>, paused_for_cache: bool) -> O
     })
 }
 
-pub(crate) fn volume_to_mpv(volume: f32) -> f64 {
-    f64::from(clamp_volume(volume)).cbrt() * 100.0
+pub(crate) fn volume_to_mpv_with_ceiling(volume: f32, ceiling_percent: u32) -> f64 {
+    let ceiling = f64::from(sanitize_volume_ceiling(ceiling_percent));
+    f64::from(clamp_volume(volume)).cbrt() * ceiling
 }
 
-pub(crate) fn mpv_volume_to_fraction(volume: f64) -> f64 {
+pub(crate) fn mpv_volume_to_fraction_with_ceiling(volume: f64, ceiling_percent: u32) -> f64 {
     if !volume.is_finite() || volume <= 0.0 {
         return 0.0;
     }
-    let fraction = (volume / 100.0).clamp(0.0, 1.0);
+    let ceiling = f64::from(sanitize_volume_ceiling(ceiling_percent));
+    let fraction = (volume / ceiling).clamp(0.0, 1.0);
     fraction * fraction * fraction
+}
+
+#[cfg(test)]
+pub(crate) fn volume_to_mpv(volume: f32) -> f64 {
+    volume_to_mpv_with_ceiling(volume, 100)
+}
+
+#[cfg(test)]
+pub(crate) fn mpv_volume_to_fraction(volume: f64) -> f64 {
+    mpv_volume_to_fraction_with_ceiling(volume, 100)
+}
+
+pub(crate) const fn external_audio_add_args(path: &str) -> [&str; 3] {
+    ["audio-add", path, "select"]
 }
 
 pub(crate) fn speed_to_mpv(speed: f32) -> f64 {
@@ -350,6 +388,13 @@ pub(crate) enum NativeCommand {
     Seek(f64),
     SetVolume(f32),
     ToggleMute,
+    SetAudioDevice(AudioOutputDeviceSelection),
+    SetVolumeCeiling(u32),
+    SetReplayGain(ReplayGainMode),
+    SetAudioChannels(AudioChannelLayout),
+    SetAudioPassthrough(AudioPassthrough),
+    SetAudioDelay(f64),
+    LoadExternalAudio(String),
     SetSubtitles(bool),
     SetSubtitleSource { url: Option<String>, enabled: bool },
     SetSubtitleOffset(f64),
@@ -556,6 +601,8 @@ struct NativeSession {
     subtitle_applied: bool,
     subtitle_style: Option<SubtitleStyle>,
     controls_inset_px: f32,
+    volume_ceiling_percent: u32,
+    volume_fraction: f32,
     ended: bool,
     hwdec_current: Option<String>,
     rotation_mechanism: RotationMechanism,
@@ -609,6 +656,8 @@ impl NativeSession {
             subtitle_applied: false,
             subtitle_style: None,
             controls_inset_px,
+            volume_ceiling_percent: 100,
+            volume_fraction: 1.0,
             ended: false,
             hwdec_current: None,
             rotation_mechanism,
@@ -1032,13 +1081,37 @@ impl NativeSession {
                 log_command_error("pause", self.mpv.set_property_flag("pause", paused));
             }
             NativeCommand::Seek(secs) => self.handle_seek(secs),
-            NativeCommand::SetVolume(volume) => {
+            NativeCommand::SetVolume(volume) => self.handle_set_volume(volume),
+            NativeCommand::ToggleMute => self.handle_toggle_mute(),
+            NativeCommand::SetAudioDevice(selection) => {
+                self.handle_set_audio_device(selection);
+            }
+            NativeCommand::SetVolumeCeiling(percent) => self.handle_set_volume_ceiling(percent),
+            NativeCommand::SetReplayGain(mode) => {
                 log_command_error(
-                    "set volume",
-                    self.mpv.set_property_f64("volume", volume_to_mpv(volume)),
+                    "set replaygain",
+                    self.mpv
+                        .set_property_string("replaygain", replay_gain_mpv_value(mode)),
                 );
             }
-            NativeCommand::ToggleMute => self.handle_toggle_mute(),
+            NativeCommand::SetAudioChannels(layout) => {
+                log_command_error(
+                    "set audio channels",
+                    self.mpv.set_property_string(
+                        "audio-channels",
+                        audio_channel_layout_mpv_value(layout),
+                    ),
+                );
+            }
+            NativeCommand::SetAudioPassthrough(mode) => {
+                log_command_error(
+                    "set audio passthrough",
+                    self.mpv
+                        .set_property_string("audio-spdif", audio_passthrough_mpv_value(mode)),
+                );
+            }
+            NativeCommand::SetAudioDelay(secs) => self.handle_set_audio_delay(secs),
+            NativeCommand::LoadExternalAudio(path) => self.handle_load_external_audio(&path),
             NativeCommand::SetSubtitles(enabled) => {
                 log_command_error(
                     "set subtitles",
@@ -1106,6 +1179,104 @@ impl NativeSession {
             .or_else(|| self.mpv.get_property_flag("mute"))
             .unwrap_or(false);
         log_command_error("toggle mute", self.mpv.set_property_flag("mute", !current));
+    }
+
+    fn handle_set_volume(&mut self, volume: f32) {
+        self.volume_fraction = clamp_volume(volume);
+        log_command_error(
+            "set volume",
+            self.mpv.set_property_f64(
+                "volume",
+                volume_to_mpv_with_ceiling(self.volume_fraction, self.volume_ceiling_percent),
+            ),
+        );
+    }
+
+    fn handle_set_volume_ceiling(&mut self, percent: u32) {
+        let ceiling = sanitize_volume_ceiling(percent);
+        self.volume_ceiling_percent = ceiling;
+        log_command_error(
+            "set volume ceiling",
+            self.mpv.set_property_f64("volume-max", f64::from(ceiling)),
+        );
+        log_command_error(
+            "reapply volume for ceiling",
+            self.mpv.set_property_f64(
+                "volume",
+                volume_to_mpv_with_ceiling(self.volume_fraction, ceiling),
+            ),
+        );
+    }
+
+    fn handle_set_audio_device(&mut self, selection: AudioOutputDeviceSelection) {
+        log_command_error(
+            "set audio device",
+            self.mpv
+                .set_property_string("audio-device", audio_device_mpv_value(&selection)),
+        );
+    }
+
+    fn handle_set_audio_delay(&mut self, secs: f64) {
+        log_command_error(
+            "set audio delay",
+            self.mpv
+                .set_property_f64("audio-delay", sanitize_audio_delay(secs)),
+        );
+    }
+
+    fn handle_load_external_audio(&mut self, path: &str) {
+        match validate_external_audio_path(path) {
+            Ok(path) => match self.mpv.command(&external_audio_add_args(&path)) {
+                Ok(()) => tracing::info!(audio = %path, "native external audio track loaded"),
+                Err(error) => {
+                    tracing::warn!(audio = %path, %error, "native external audio track rejected");
+                }
+            },
+            Err(error) => {
+                tracing::warn!(audio = %path, %error, "native external audio path rejected");
+            }
+        }
+    }
+
+    fn apply_audio_preferences(
+        &mut self,
+        audio: &AudioPreferences,
+        volume: f32,
+        audio_delay_secs: f64,
+    ) {
+        let audio = audio.sanitized();
+        self.volume_ceiling_percent = sanitize_volume_ceiling(audio.volume_ceiling_percent);
+        log_command_error(
+            "prefs volume ceiling",
+            self.mpv
+                .set_property_f64("volume-max", f64::from(self.volume_ceiling_percent)),
+        );
+        self.handle_set_volume(volume);
+        log_command_error(
+            "prefs audio device",
+            self.mpv
+                .set_property_string("audio-device", audio_device_mpv_value(&audio.output_device)),
+        );
+        log_command_error(
+            "prefs replaygain",
+            self.mpv
+                .set_property_string("replaygain", replay_gain_mpv_value(audio.replay_gain)),
+        );
+        log_command_error(
+            "prefs audio channels",
+            self.mpv.set_property_string(
+                "audio-channels",
+                audio_channel_layout_mpv_value(audio.channel_layout),
+            ),
+        );
+        log_command_error(
+            "prefs audio passthrough",
+            self.mpv.set_property_string(
+                "audio-spdif",
+                audio_passthrough_mpv_value(audio.passthrough),
+            ),
+        );
+        self.handle_set_audio_delay(audio_delay_secs);
     }
 
     fn handle_subtitle_offset(&mut self, secs: f64) {
@@ -1196,10 +1367,10 @@ impl NativeSession {
     }
 
     fn apply_prefs(&mut self, prefs: &PlayerPrefsApply) {
-        log_command_error(
-            "prefs volume",
-            self.mpv
-                .set_property_f64("volume", volume_to_mpv(prefs.volume)),
+        self.apply_audio_preferences(
+            &prefs.preferences.audio,
+            prefs.volume,
+            prefs.audio_delay_secs,
         );
         log_command_error(
             "prefs speed",
@@ -1227,6 +1398,10 @@ impl NativeSession {
         self.apply_video_plan();
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "observed state assembly gathers every cached mpv property into one snapshot"
+    )]
     fn observe_state(&mut self) -> NativeObservations {
         let position = self.properties.time_pos.filter(|value| value.is_finite());
         let duration = self.properties.duration.filter(|value| value.is_finite());
@@ -1281,6 +1456,20 @@ impl NativeSession {
         };
         let volume = self.properties.volume.filter(|value| value.is_finite());
         let muted = self.properties.mute;
+        let audio_device = self.properties.audio_device.clone();
+        let audio_devices = parse_audio_device_list(self.properties.audio_device_list.as_ref());
+        let volume_max = self.properties.volume_max.filter(|value| value.is_finite());
+        let replaygain = self.properties.replaygain.clone();
+        let audio_channels = self.properties.audio_channels.clone();
+        let audio_spdif = self
+            .properties
+            .audio_spdif
+            .clone()
+            .filter(|value| !value.trim().is_empty());
+        let audio_delay_secs = self
+            .properties
+            .audio_delay
+            .filter(|value| value.is_finite());
         let eof_reached = self.properties.eof_reached;
         if self.file_loaded {
             if let Some(ended) = eof_reached {
@@ -1307,7 +1496,15 @@ impl NativeSession {
             secondary_subtitle_id,
             subtitle_visible,
             volume,
+            volume_ceiling_percent: self.volume_ceiling_percent,
             muted,
+            audio_device,
+            audio_devices,
+            volume_max,
+            replaygain,
+            audio_channels,
+            audio_spdif,
+            audio_delay_secs,
             ended: self.ended,
             speed,
             error,

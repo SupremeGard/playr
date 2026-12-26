@@ -25,7 +25,10 @@ use std::time::Duration;
 
 use gpui_kit::{AnyElement, App, AppContext as _, Entity, IntoElement as _, Window};
 
-use crate::state::player_ui_state::{SubtitleStyle, VideoAdjustments};
+use crate::state::player_ui_state::{
+    AudioChannelLayout, AudioOutputDeviceSelection, AudioPassthrough, ReplayGainMode,
+    SubtitleStyle, VideoAdjustments,
+};
 
 use super::super::services::diagnostics_service::WebViewBuildOutcome;
 use super::{
@@ -418,6 +421,34 @@ impl PlayerBackend for NativeBackend {
 
     fn toggle_mute(&mut self, _cx: &mut App) {
         self.send_command(NativeCommand::ToggleMute);
+    }
+
+    fn set_audio_device(&mut self, selection: &AudioOutputDeviceSelection, _cx: &mut App) {
+        self.send_command(NativeCommand::SetAudioDevice(selection.sanitized()));
+    }
+
+    fn set_volume_ceiling(&mut self, percent: u32, _cx: &mut App) {
+        self.send_command(NativeCommand::SetVolumeCeiling(percent));
+    }
+
+    fn set_replay_gain(&mut self, mode: ReplayGainMode, _cx: &mut App) {
+        self.send_command(NativeCommand::SetReplayGain(mode));
+    }
+
+    fn set_audio_channels(&mut self, layout: AudioChannelLayout, _cx: &mut App) {
+        self.send_command(NativeCommand::SetAudioChannels(layout));
+    }
+
+    fn set_audio_passthrough(&mut self, mode: AudioPassthrough, _cx: &mut App) {
+        self.send_command(NativeCommand::SetAudioPassthrough(mode));
+    }
+
+    fn set_audio_delay(&mut self, secs: f64, _cx: &mut App) {
+        self.send_command(NativeCommand::SetAudioDelay(secs));
+    }
+
+    fn load_external_audio(&mut self, path: &str, _cx: &mut App) {
+        self.send_command(NativeCommand::LoadExternalAudio(path.to_string()));
     }
 
     fn set_subtitles(&mut self, enabled: bool, _cx: &mut App) {

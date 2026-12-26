@@ -328,6 +328,7 @@ fn prefs_apply_from_ui_reads_player_ui_fields() {
         speed: 1.5,
         subtitle_size_percent: 125,
         subtitle_offset_secs: 0.5,
+        audio_delay_secs: 0.05,
         ..PlayerUiState::default()
     };
     assert_eq!(
@@ -338,6 +339,7 @@ fn prefs_apply_from_ui_reads_player_ui_fields() {
             speed: 1.5,
             subtitle_size_percent: 125,
             subtitle_offset_secs: 0.5,
+            audio_delay_secs: 0.05,
             preferences: PlayerPreferences::default(),
             session_overrides: PlayerSessionOverrides::default(),
         }
@@ -538,12 +540,23 @@ fn backend_capabilities_default_to_webview_html() {
         PlayerCapability::DirectSubtitleSources,
         PlayerCapability::SubtitleSearch,
         PlayerCapability::VideoAdjustments,
+        PlayerCapability::AudioOutputDevice,
+        PlayerCapability::AudioDelay,
+        PlayerCapability::VolumeCeiling,
+        PlayerCapability::ReplayGain,
+        PlayerCapability::AudioChannelLayout,
+        PlayerCapability::AudioPassthrough,
+        PlayerCapability::ExternalAudioFile,
     ] {
         assert!(
             !capabilities.supports(capability),
             "WebView must report {capability:?} unsupported"
         );
     }
+    assert_eq!(
+        capabilities.audio(),
+        crate::state::player_ui_state::AudioCapabilities::default()
+    );
     assert_eq!(backend.surface_kind(), SurfaceKind::HtmlPage);
     assert!(!backend.uses_native_underlay());
 }
@@ -584,12 +597,23 @@ fn native_capabilities_report_the_native_feature_set() {
         PlayerCapability::DirectSubtitleSources,
         PlayerCapability::SubtitleSearch,
         PlayerCapability::VideoAdjustments,
+        PlayerCapability::AudioOutputDevice,
+        PlayerCapability::AudioDelay,
+        PlayerCapability::VolumeCeiling,
+        PlayerCapability::ReplayGain,
+        PlayerCapability::AudioChannelLayout,
+        PlayerCapability::AudioPassthrough,
+        PlayerCapability::ExternalAudioFile,
     ] {
         assert!(
             capabilities.supports(capability),
             "native backend must report {capability:?} supported"
         );
     }
+    assert_eq!(
+        capabilities.audio(),
+        crate::state::player_ui_state::AudioCapabilities::all()
+    );
 }
 
 #[test]
@@ -667,6 +691,29 @@ fn webview_backend_test_accessors_start_unset() {
     assert_eq!(backend.test_last_controls_inset(), None);
     assert_eq!(backend.test_last_menu_script(), None);
     assert_eq!(backend.test_last_subtitle_source(), None);
+}
+
+#[cfg(feature = "vistora-tests")]
+#[test]
+fn webview_audio_io_commands_are_harmless_noops() {
+    let cx = gpui_kit::TestAppContext::single();
+    cx.update(|cx| {
+        let mut backend = WebViewBackend::new();
+        backend.set_audio_device(
+            &crate::state::player_ui_state::AudioOutputDeviceSelection::Named("pulse".to_string()),
+            cx,
+        );
+        backend.set_volume_ceiling(200, cx);
+        backend.set_replay_gain(crate::state::player_ui_state::ReplayGainMode::Album, cx);
+        backend.set_audio_channels(
+            crate::state::player_ui_state::AudioChannelLayout::Surround51,
+            cx,
+        );
+        backend.set_audio_passthrough(crate::state::player_ui_state::AudioPassthrough::All, cx);
+        backend.set_audio_delay(0.05, cx);
+        backend.load_external_audio("/tmp/track.ac3", cx);
+        assert_eq!(backend.test_last_menu_script(), None);
+    });
 }
 
 #[test]

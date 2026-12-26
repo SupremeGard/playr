@@ -10,13 +10,15 @@ use super::super::app_helpers::{
 use super::super::navigation::Page;
 use super::super::player_backend::{PlayerLoopAction, TrackSelection};
 use super::super::player_shell::{ChromePhase, HoldClick, HoldInput};
+use super::super::services::player_audio;
 use super::super::state::player_ui_state::{
-    PlayerCommand, PlayerMenu, SeekDragEvent, TrackId, VideoAdjustControl, adjust_video_control,
-    display_fraction, next_subtitle_ass_override, next_subtitle_background_color,
-    next_subtitle_outline_px, next_subtitle_position, next_subtitle_shadow_px,
-    next_subtitle_text_color, next_video_aspect, next_video_crop, next_video_deinterlace,
-    next_video_flip, next_video_rotation, next_video_zoom, sanitize_custom_video_filters,
-    validate_filter_chain,
+    AUDIO_DEVICE_GONE_MESSAGE, AudioOutputDeviceSelection, PlayerCommand, PlayerMenu,
+    SeekDragEvent, TrackId, VideoAdjustControl, adjust_video_control,
+    audio_device_selection_available, display_fraction, next_subtitle_ass_override,
+    next_subtitle_background_color, next_subtitle_outline_px, next_subtitle_position,
+    next_subtitle_shadow_px, next_subtitle_text_color, next_video_aspect, next_video_crop,
+    next_video_deinterlace, next_video_flip, next_video_rotation, next_video_zoom,
+    sanitize_custom_video_filters, validate_filter_chain,
 };
 
 enum TransportCommand {
@@ -81,6 +83,18 @@ enum EpisodeNavCommand {
     PrevEpisode,
 }
 
+enum AudioCommand {
+    SelectTrack(usize),
+    AdjustDelay(f64),
+    ToggleDevicePicker,
+    SelectDevice(AudioOutputDeviceSelection),
+    CycleVolumeCeiling,
+    CycleReplayGain,
+    CycleAudioChannels,
+    CycleAudioPassthrough,
+    PickFile,
+}
+
 enum SubtitleSearchCommand {
     Open,
     Close,
@@ -98,6 +112,7 @@ enum PlayerCommandGroup {
     SpeedHoldPress,
     SpeedHoldCancel,
     Prefs(PrefsCommand),
+    Audio(AudioCommand),
     EpisodeNav(EpisodeNavCommand),
     Video(VideoCommand),
     PickSubtitleFile,
@@ -113,7 +128,11 @@ enum PlayerCommandGroup {
 }
 
 impl PlayerCommandGroup {
-    const fn from_command(command: PlayerCommand) -> Option<Self> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "flat command mapping keeps every PlayerCommand variant routed in one place"
+    )]
+    fn from_command(command: PlayerCommand) -> Option<Self> {
         Some(match command {
             PlayerCommand::HoldSpeedPress => Self::SpeedHoldPress,
             PlayerCommand::HoldSpeedCancel => Self::SpeedHoldCancel,
@@ -174,6 +193,19 @@ impl PlayerCommandGroup {
             }
             PlayerCommand::CycleSpeed => Self::Prefs(PrefsCommand::CycleSpeed),
             PlayerCommand::CycleAudioTrack => Self::Prefs(PrefsCommand::CycleAudioTrack),
+            PlayerCommand::SelectAudioTrack(index) => Self::Audio(AudioCommand::SelectTrack(index)),
+            PlayerCommand::AdjustAudioDelay(delta) => Self::Audio(AudioCommand::AdjustDelay(delta)),
+            PlayerCommand::ToggleAudioDevicePicker => Self::Audio(AudioCommand::ToggleDevicePicker),
+            PlayerCommand::SelectAudioDevice(device) => {
+                Self::Audio(AudioCommand::SelectDevice(device))
+            }
+            PlayerCommand::CycleVolumeCeiling => Self::Audio(AudioCommand::CycleVolumeCeiling),
+            PlayerCommand::CycleReplayGain => Self::Audio(AudioCommand::CycleReplayGain),
+            PlayerCommand::CycleAudioChannels => Self::Audio(AudioCommand::CycleAudioChannels),
+            PlayerCommand::CycleAudioPassthrough => {
+                Self::Audio(AudioCommand::CycleAudioPassthrough)
+            }
+            PlayerCommand::PickAudioFile => Self::Audio(AudioCommand::PickFile),
             PlayerCommand::ToggleChapterList => Self::Prefs(PrefsCommand::ToggleChapterList),
             PlayerCommand::ToggleOptions => Self::Prefs(PrefsCommand::ToggleOptions),
             PlayerCommand::ToggleTracks => Self::Prefs(PrefsCommand::ToggleTracks),
@@ -293,6 +325,7 @@ impl VistoraView {
             }
             PlayerCommandGroup::SpeedHoldCancel => self.interrupt_player_speed_hold(cx),
             PlayerCommandGroup::Prefs(command) => self.player_command_prefs(command, cx),
+            PlayerCommandGroup::Audio(command) => self.player_command_audio(command, cx),
             PlayerCommandGroup::EpisodeNav(command) => {
                 self.player_command_episode_nav(command, window, cx);
             }
@@ -621,6 +654,106 @@ impl VistoraView {
                     .apply_loop(PlayerLoopAction::Clear, cx);
             }
         }
+    }
+
+    fn player_command_audio(&mut self, command: AudioCommand, cx: &mut Context<Self>) {
+        match command {
+            AudioCommand::SelectTrack(index) => {
+                if self.player_ctl.select_audio_track(index) {
+                    self.player_ctl
+                        .backend
+                        .select_track(TrackSelection::Audio { index }, cx);
+                    self.persist_audio_track(index, cx);
+                }
+            }
+            AudioCommand::AdjustDelay(delta) => {
+                let next = self.player_ctl.adjust_audio_delay(delta);
+                self.player_ctl.backend.set_audio_delay(next, cx);
+            }
+            AudioCommand::ToggleDevicePicker => {
+                self.player_ctl.ui.audio_device_picker_open =
+                    !self.player_ctl.ui.audio_device_picker_open;
+                self.player_ctl.ui.audio_note = None;
+            }
+            AudioCommand::SelectDevice(selection) => {
+                let selection = selection.sanitized();
+                if !audio_device_selection_available(
+                    &selection,
+                    self.player_ctl.ui.audio_observed.devices.as_deref(),
+                ) {
+                    self.player_ctl.ui.audio_note = Some(AUDIO_DEVICE_GONE_MESSAGE.to_string());
+                    return;
+                }
+                let stored = self.player_ctl.set_audio_output_device(selection);
+                self.player_ctl.ui.audio_device_picker_open = false;
+                self.player_ctl.backend.set_audio_device(&stored, cx);
+                self.persist_player_audio_preferences(cx);
+            }
+            AudioCommand::CycleVolumeCeiling => {
+                let ceiling = self.player_ctl.cycle_volume_ceiling();
+                self.player_ctl.backend.set_volume_ceiling(ceiling, cx);
+                self.persist_player_audio_preferences(cx);
+            }
+            AudioCommand::CycleReplayGain => {
+                let mode = self.player_ctl.cycle_replay_gain();
+                self.player_ctl.backend.set_replay_gain(mode, cx);
+                self.persist_player_audio_preferences(cx);
+            }
+            AudioCommand::CycleAudioChannels => {
+                let layout = self.player_ctl.cycle_audio_channels();
+                self.player_ctl.backend.set_audio_channels(layout, cx);
+                self.persist_player_audio_preferences(cx);
+            }
+            AudioCommand::CycleAudioPassthrough => {
+                let mode = self.player_ctl.cycle_audio_passthrough();
+                self.player_ctl.backend.set_audio_passthrough(mode, cx);
+                self.persist_player_audio_preferences(cx);
+            }
+            AudioCommand::PickFile => Self::pick_player_audio_file(cx),
+        }
+    }
+
+    fn pick_player_audio_file(cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Load audio file".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = receiver.await;
+            let path = match result {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(error)) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.player_ctl.ui.audio_note =
+                            Some(format!("Couldn’t open the audio file picker: {error}"));
+                        view.sync_player_menu(cx);
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let Some(path) = path else { return };
+            let _ = this.update(cx, |view, cx| {
+                let path_text = path.to_string_lossy().into_owned();
+                match player_audio::validate_external_audio_path(&path_text) {
+                    Ok(path) => {
+                        view.player_ctl.ui.audio_note = None;
+                        view.player_ctl.backend.load_external_audio(&path, cx);
+                    }
+                    Err(error) => {
+                        tracing::warn!(path = %path_text, %error, "external audio file rejected");
+                        view.player_ctl.ui.audio_note =
+                            Some(format!("Couldn’t load audio: {error}."));
+                    }
+                }
+                view.sync_player_menu(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     #[expect(

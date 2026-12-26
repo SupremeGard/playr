@@ -11,8 +11,8 @@ use super::ffi::{
     Event, MPV_ERROR_AO_INIT_FAILED, MPV_ERROR_VO_INIT_FAILED, Mpv, NodeValue, RenderBuffer,
 };
 use super::observed::{
-    ObservedProperties, observed_video_rotation, parse_tracks, rotation_from_track_list,
-    rotation_from_video_params,
+    ObservedProperties, observed_video_rotation, parse_audio_device_list, parse_tracks,
+    rotation_from_track_list, rotation_from_video_params,
 };
 use super::render::{
     DecodeMode, FrameFreshness, FrameMailbox, FrameUploadOutcome, HWDEC_ENV,
@@ -23,11 +23,12 @@ use super::render::{
 use super::rotation::{Rotation, RotationMechanism, RotationPlan};
 use super::session::{
     NativeFailure, NativeObservations, TrackPropertyChange, ass_override_value, buffered_value,
-    create_mpv, error_code_for_mpv, failure_payload_json, loop_properties, mpv_log_level_is_warn,
-    mpv_volume_to_fraction, rgba_to_mpv_color, seek_target_secs, speed_to_mpv, subtitle_add_args,
-    subtitle_delay_value, subtitle_margin_for_inset, subtitle_position_value,
-    subtitle_scale_for_percent, subtitle_source_path, subtitle_style_properties,
-    summarize_track_list, track_selection_change, volume_to_mpv,
+    create_mpv, error_code_for_mpv, external_audio_add_args, failure_payload_json, loop_properties,
+    mpv_log_level_is_warn, mpv_volume_to_fraction, mpv_volume_to_fraction_with_ceiling,
+    rgba_to_mpv_color, seek_target_secs, speed_to_mpv, subtitle_add_args, subtitle_delay_value,
+    subtitle_margin_for_inset, subtitle_position_value, subtitle_scale_for_percent,
+    subtitle_source_path, subtitle_style_properties, summarize_track_list, track_selection_change,
+    volume_to_mpv, volume_to_mpv_with_ceiling,
 };
 use super::sizing::{FrameLayout, RenderTargetSize, TargetSizeError};
 use super::video_adjust::{
@@ -96,7 +97,19 @@ fn full_observations() -> NativeObservations {
         secondary_subtitle_id: Some(5),
         subtitle_visible: Some(false),
         volume: Some(volume_to_mpv(0.8)),
+        volume_ceiling_percent: 100,
         muted: Some(false),
+        audio_device: Some(crate::state::player_ui_state::AudioOutputDeviceSelection::Auto),
+        audio_devices: Some(vec![crate::state::player_ui_state::AudioOutputDevice {
+            name: "auto".to_string(),
+            description: "Autoselect".to_string(),
+            driver: None,
+        }]),
+        volume_max: Some(100.0),
+        replaygain: Some("no".to_string()),
+        audio_channels: Some("auto".to_string()),
+        audio_spdif: Some("ac3".to_string()),
+        audio_delay_secs: Some(0.0),
         ended: false,
         speed: Some(1.5),
         error: None,
@@ -2945,4 +2958,119 @@ fn native_mpv_accepts_video_adjustments_and_rejects_unknown_filters_cleanly() {
         mpv.set_property_string("video-crop", crop)
             .unwrap_or_else(|error| panic!("SW video-crop={crop} rejected: {error}"));
     }
+}
+
+#[test]
+fn native_mpv_accepts_audio_io_properties_and_observes_device_list() {
+    if super::library::MpvLibrary::availability().is_err() {
+        return;
+    }
+    let mpv = create_mpv(DecodeMode::Software)
+        .expect("native mpv initializes without devices or display");
+    for device in ["auto", "pulse"] {
+        mpv.set_property_string("audio-device", device)
+            .unwrap_or_else(|error| panic!("audio-device={device} rejected: {error}"));
+    }
+    for ceiling in [100.0, 150.0, 200.0] {
+        mpv.set_property_f64("volume-max", ceiling)
+            .unwrap_or_else(|error| panic!("volume-max={ceiling} rejected: {error}"));
+    }
+    for mode in ["no", "track", "album"] {
+        mpv.set_property_string("replaygain", mode)
+            .unwrap_or_else(|error| panic!("replaygain={mode} rejected: {error}"));
+    }
+    for channels in ["auto", "mono", "stereo", "5.1", "7.1"] {
+        mpv.set_property_string("audio-channels", channels)
+            .unwrap_or_else(|error| panic!("audio-channels={channels} rejected: {error}"));
+    }
+    for spdif in ["", "ac3", "ac3,dts", "ac3,eac3,dts,dts-hd,truehd"] {
+        mpv.set_property_string("audio-spdif", spdif)
+            .unwrap_or_else(|error| panic!("audio-spdif={spdif:?} rejected: {error}"));
+    }
+    for delay in [-10.0, -0.05, 0.0, 0.05, 10.0] {
+        mpv.set_property_f64("audio-delay", delay)
+            .unwrap_or_else(|error| panic!("audio-delay={delay} rejected: {error}"));
+    }
+    let list = mpv.get_property_node("audio-device-list");
+    if let Some(node) = list {
+        assert!(
+            parse_audio_device_list(Some(&node)).is_some(),
+            "audio-device-list parses as an array when reported"
+        );
+    }
+}
+
+#[test]
+fn native_volume_ceiling_mapping_allows_boost_without_breaking_100_percent() {
+    assert!((volume_to_mpv_with_ceiling(1.0, 100) - 100.0).abs() < f64::EPSILON);
+    assert!((volume_to_mpv_with_ceiling(0.125, 100) - 50.0).abs() < 1e-9);
+    assert!((volume_to_mpv_with_ceiling(1.0, 150) - 150.0).abs() < f64::EPSILON);
+    assert!((volume_to_mpv_with_ceiling(1.0, 200) - 200.0).abs() < f64::EPSILON);
+    assert!(volume_to_mpv_with_ceiling(1.0, 200) > 100.0);
+    assert!(volume_to_mpv_with_ceiling(0.5, 200) > 100.0);
+
+    for ceiling in [100, 150, 200] {
+        for fraction in [0.0, 0.1, 0.5, 0.9, 1.0] {
+            let mpv_volume = volume_to_mpv_with_ceiling(fraction, ceiling);
+            let roundtrip = mpv_volume_to_fraction_with_ceiling(mpv_volume, ceiling);
+            assert!(
+                (roundtrip - f64::from(fraction)).abs() < 1e-6,
+                "ceiling {ceiling} fraction {fraction} -> {mpv_volume} -> {roundtrip}"
+            );
+        }
+    }
+    assert!((volume_to_mpv_with_ceiling(1.0, 999) - 200.0).abs() < f64::EPSILON);
+    assert!((volume_to_mpv_with_ceiling(1.0, 0) - 100.0).abs() < f64::EPSILON);
+    assert_eq!(mpv_volume_to_fraction_with_ceiling(f64::NAN, 200), 0.0);
+    assert_eq!(mpv_volume_to_fraction_with_ceiling(-5.0, 200), 0.0);
+    assert_eq!(
+        external_audio_add_args("/tmp/commentary.ac3"),
+        ["audio-add", "/tmp/commentary.ac3", "select"],
+        "external audio adds the track and selects it as active"
+    );
+}
+
+#[test]
+fn native_observations_payload_and_snapshot_map_audio_observed_fields() {
+    let observations = full_observations();
+    let payload: serde_json::Value =
+        serde_json::from_str(&observations.payload_json()).expect("valid native payload");
+    assert_eq!(payload["audioDevice"], "auto");
+    assert_eq!(payload["audioDevices"][0]["name"], "auto");
+    assert_eq!(payload["volumeMax"], 100.0);
+    assert_eq!(payload["replaygain"], "no");
+    assert_eq!(payload["audioChannels"], "auto");
+    assert_eq!(payload["audioSpdif"], "ac3");
+    assert_eq!(payload["audioDelay"], 0.0);
+
+    let mut backend = NativeBackend::new(PresentationMode::Auto);
+    let snapshot = decoded_snapshot(decode_payload(
+        &mut backend,
+        Some(PlayerStatePayload::new(observations.payload_json())),
+    ));
+    assert_eq!(
+        snapshot.audio_device,
+        Some(crate::state::player_ui_state::AudioOutputDeviceSelection::Auto)
+    );
+    assert_eq!(
+        snapshot
+            .audio_devices
+            .as_ref()
+            .map(|devices| devices[0].name.as_str()),
+        Some("auto")
+    );
+
+    let mut boosted = full_observations();
+    boosted.volume_ceiling_percent = 200;
+    boosted.volume = Some(volume_to_mpv_with_ceiling(0.5, 200));
+    let snapshot = decoded_snapshot(decode_payload(
+        &mut backend,
+        Some(PlayerStatePayload::new(boosted.payload_json())),
+    ));
+    assert!(
+        snapshot
+            .volume
+            .is_some_and(|volume| (volume - 0.5).abs() < 1e-5),
+        "200% ceiling maps the observed mpv volume back to the same slider fraction"
+    );
 }

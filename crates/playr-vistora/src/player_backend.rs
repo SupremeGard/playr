@@ -14,8 +14,9 @@ use super::services::remux_service::progressive::{
 };
 use super::services::stream_format_service;
 use super::state::player_ui_state::{
-    PlayerCommand, PlayerPreferences, PlayerSessionOverrides, PlayerUiState, SubtitleStyle,
-    TrackId, VideoAdjustments,
+    AudioCapabilities, AudioChannelLayout, AudioOutputDeviceSelection, AudioPassthrough,
+    PlayerCommand, PlayerPreferences, PlayerSessionOverrides, PlayerUiState, ReplayGainMode,
+    SubtitleStyle, TrackId, VideoAdjustments, sanitize_audio_delay,
 };
 #[cfg(feature = "native-player")]
 pub(crate) use native::NativeBackend;
@@ -60,6 +61,13 @@ pub(crate) enum PlayerCapability {
     DirectSubtitleSources,
     SubtitleSearch,
     VideoAdjustments,
+    AudioOutputDevice,
+    AudioDelay,
+    VolumeCeiling,
+    ReplayGain,
+    AudioChannelLayout,
+    AudioPassthrough,
+    ExternalAudioFile,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,7 +94,14 @@ impl CapabilitySet {
                 | PlayerCapability::SubtitleStyle.bit()
                 | PlayerCapability::DirectSubtitleSources.bit()
                 | PlayerCapability::SubtitleSearch.bit()
-                | PlayerCapability::VideoAdjustments.bit(),
+                | PlayerCapability::VideoAdjustments.bit()
+                | PlayerCapability::AudioOutputDevice.bit()
+                | PlayerCapability::AudioDelay.bit()
+                | PlayerCapability::VolumeCeiling.bit()
+                | PlayerCapability::ReplayGain.bit()
+                | PlayerCapability::AudioChannelLayout.bit()
+                | PlayerCapability::AudioPassthrough.bit()
+                | PlayerCapability::ExternalAudioFile.bit(),
         )
     }
 
@@ -143,6 +158,20 @@ impl BackendCapabilities {
 
     pub(crate) const fn is_native_surface(self) -> bool {
         matches!(self.surface, SurfaceKind::DirectMedia)
+    }
+
+    #[must_use]
+    pub(crate) const fn audio(self) -> AudioCapabilities {
+        AudioCapabilities {
+            rich_tracks: self.supports(PlayerCapability::RichTrackMetadata),
+            output_device: self.supports(PlayerCapability::AudioOutputDevice),
+            delay: self.supports(PlayerCapability::AudioDelay),
+            volume_ceiling: self.supports(PlayerCapability::VolumeCeiling),
+            replay_gain: self.supports(PlayerCapability::ReplayGain),
+            channel_layout: self.supports(PlayerCapability::AudioChannelLayout),
+            passthrough: self.supports(PlayerCapability::AudioPassthrough),
+            external_file: self.supports(PlayerCapability::ExternalAudioFile),
+        }
     }
 }
 
@@ -208,6 +237,7 @@ pub(crate) struct PlayerPrefsApply {
     pub(crate) speed: f32,
     pub(crate) subtitle_size_percent: u32,
     pub(crate) subtitle_offset_secs: f64,
+    pub(crate) audio_delay_secs: f64,
     pub(crate) preferences: PlayerPreferences,
     pub(crate) session_overrides: PlayerSessionOverrides,
 }
@@ -220,6 +250,7 @@ impl PlayerPrefsApply {
             speed: ui.speed,
             subtitle_size_percent: ui.subtitle_size_percent,
             subtitle_offset_secs: ui.effective_subtitle_offset_secs(),
+            audio_delay_secs: sanitize_audio_delay(ui.audio_delay_secs),
             preferences: ui.effective_preferences(),
             session_overrides: ui.session_overrides.clone(),
         }
@@ -234,6 +265,7 @@ impl Default for PlayerPrefsApply {
             speed: 1.0,
             subtitle_size_percent: 100,
             subtitle_offset_secs: 0.0,
+            audio_delay_secs: 0.0,
             preferences: PlayerPreferences::default(),
             session_overrides: PlayerSessionOverrides::default(),
         }
@@ -540,6 +572,13 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn seek(&mut self, secs: f64, cx: &mut App);
     fn set_volume(&mut self, volume: f32, cx: &mut App);
     fn toggle_mute(&mut self, cx: &mut App);
+    fn set_audio_device(&mut self, _selection: &AudioOutputDeviceSelection, _cx: &mut App) {}
+    fn set_volume_ceiling(&mut self, _percent: u32, _cx: &mut App) {}
+    fn set_replay_gain(&mut self, _mode: ReplayGainMode, _cx: &mut App) {}
+    fn set_audio_channels(&mut self, _layout: AudioChannelLayout, _cx: &mut App) {}
+    fn set_audio_passthrough(&mut self, _mode: AudioPassthrough, _cx: &mut App) {}
+    fn set_audio_delay(&mut self, _secs: f64, _cx: &mut App) {}
+    fn load_external_audio(&mut self, _path: &str, _cx: &mut App) {}
     fn set_subtitles(&mut self, enabled: bool, cx: &mut App);
     fn set_subtitle_offset(&mut self, secs: f64, cx: &mut App);
     fn set_subtitle_size(&mut self, percent: u32, cx: &mut App);

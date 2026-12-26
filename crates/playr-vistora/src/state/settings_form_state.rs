@@ -2,7 +2,10 @@ use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
 
 use super::super::services::catalog_service::{CatalogFilters, upsert_filter_preset};
-use super::super::services::playback::player_preferences::SubtitleStyle;
+use super::super::services::playback::player_preferences::{
+    AudioChannelLayout, AudioOutputDeviceSelection, AudioPassthrough, ReplayGainMode,
+    SubtitleStyle, sanitize_volume_ceiling,
+};
 use super::super::services::settings_service::{self, UserSettings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +212,29 @@ impl SettingsFormState {
         store_audio_track_pref(&mut self.settings, index);
     }
 
+    pub(crate) const fn apply_volume_ceiling_pref(&mut self, percent: u32) {
+        store_volume_ceiling_pref(&mut self.settings, percent);
+    }
+
+    pub(crate) const fn apply_replay_gain_pref(&mut self, mode: ReplayGainMode) {
+        store_replay_gain_pref(&mut self.settings, mode);
+    }
+
+    pub(crate) const fn apply_audio_channel_layout_pref(&mut self, layout: AudioChannelLayout) {
+        store_audio_channel_layout_pref(&mut self.settings, layout);
+    }
+
+    pub(crate) const fn apply_audio_passthrough_pref(&mut self, mode: AudioPassthrough) {
+        store_audio_passthrough_pref(&mut self.settings, mode);
+    }
+
+    pub(crate) fn apply_audio_output_device_pref(
+        &mut self,
+        selection: &AudioOutputDeviceSelection,
+    ) {
+        store_audio_output_device_pref(&mut self.settings, selection);
+    }
+
     pub(crate) fn apply_catalog_filters(&mut self, filters: &CatalogFilters) {
         self.settings.catalog_filters = filters.normalized();
     }
@@ -220,6 +246,35 @@ impl SettingsFormState {
 
 pub(crate) const fn store_audio_track_pref(settings: &mut UserSettings, index: usize) {
     settings.audio_track = Some(index);
+}
+
+pub(crate) const fn store_volume_ceiling_pref(settings: &mut UserSettings, percent: u32) {
+    settings.player_preferences.audio.volume_ceiling_percent = sanitize_volume_ceiling(percent);
+}
+
+pub(crate) const fn store_replay_gain_pref(settings: &mut UserSettings, mode: ReplayGainMode) {
+    settings.player_preferences.audio.replay_gain = mode;
+}
+
+pub(crate) const fn store_audio_channel_layout_pref(
+    settings: &mut UserSettings,
+    layout: AudioChannelLayout,
+) {
+    settings.player_preferences.audio.channel_layout = layout;
+}
+
+pub(crate) const fn store_audio_passthrough_pref(
+    settings: &mut UserSettings,
+    mode: AudioPassthrough,
+) {
+    settings.player_preferences.audio.passthrough = mode;
+}
+
+pub(crate) fn store_audio_output_device_pref(
+    settings: &mut UserSettings,
+    selection: &AudioOutputDeviceSelection,
+) {
+    settings.player_preferences.audio.output_device = selection.sanitized();
 }
 
 pub(crate) fn store_subtitle_style_pref(settings: &mut UserSettings, style: SubtitleStyle) {

@@ -10,8 +10,10 @@ use crate::services::settings_service::{
     UserSettings, sanitize_autoplay_countdown_secs, sanitize_subtitle_size,
 };
 use crate::state::player_ui_state::{
-    SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_SIZE_LABEL, SubtitleStyle,
-    format_subtitle_offset, format_subtitle_px, format_subtitle_size_percent,
+    AudioChannelLayout, AudioPassthrough, ReplayGainMode, SUBTITLE_EARLIER_LABEL,
+    SUBTITLE_LATER_LABEL, SUBTITLE_SIZE_LABEL, SubtitleStyle, audio_channel_layout_label,
+    audio_output_device_label_for, audio_passthrough_label, format_subtitle_offset,
+    format_subtitle_px, format_subtitle_size_percent, format_volume_ceiling, replay_gain_label,
     subtitle_ass_override_label, subtitle_background_color_label, subtitle_position_label,
     subtitle_text_color_label,
 };
@@ -21,6 +23,16 @@ use super::section;
 
 pub(super) const PLAYBACK_HELP: &str = "Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Quality cycles Auto → 720p → 1080p → 2160p. Playback cycles Integrated only → Integrated + VLC fallback → Always external: the integrated player plays first, VLC is only offered when the integrated player can’t play the stream, and Always external is the compatibility mode that always launches the external player. Autoplay next episode applies to integrated playback only and plays the verified next episode when playback ends. On Linux, the WebView needs an X11 window; PLAYR_VISTORA_WAYLAND=1 opts into native Wayland (the WebView integrated player falls back to the external offer), and a Linux build with the native-player feature uses the platform default (Wayland when available) when PLAYR_VISTORA_NATIVE_PLAYER selects the native player.";
 pub(super) const SUBTITLES_HELP: &str = "Subtitle language applies to torrent plays and same-stem sidecar subtitles for local videos, including direct and remuxed playback: a matching language sidecar is used when present, otherwise an untagged sidecar, and no subtitles are attached when neither exists. When set, it overrides any per-title remembered choice. Subtitle size cycles 100% → 125% → 150% and subtitle delay steps within ±10s in 0.1s steps; both are starting defaults for each player session. Style, delay, and secondary-track changes made during playback stay with that video. Subtitle color, background, position, outline, shadow, and ASS override defaults apply to native playback; the WebView fallback keeps the size and delay subset. The OpenSubtitles API key enables “Find subtitles online…” in the native player panel; it is stored in plaintext in vistora-settings.json, the PLAYR_VISTORA_OPENSUBTITLES_KEY environment variable works too without being saved, and backups strip the key.";
+pub(super) const AUDIO_HELP: &str = "Output device, volume ceiling (100% → 150% → 200%), ReplayGain, channel layout, and passthrough are saved defaults applied at native playback start; choose the output device in the player audio menu. Audio delay (±10s in 50ms steps) is per-video and resets on each new load. The WebView fallback keeps the volume, mute, and basic audio-track subset and hides these native-only controls.";
+
+#[derive(Clone)]
+pub(crate) struct AudioSettingsHandlers {
+    pub(crate) volume_ceiling: SettingsHandler,
+    pub(crate) replay_gain: SettingsHandler,
+    pub(crate) channel_layout: SettingsHandler,
+    pub(crate) passthrough: SettingsHandler,
+    pub(crate) reset_output_device: SettingsHandler,
+}
 
 #[derive(Clone)]
 pub(crate) struct SubtitleStyleHandlers {
@@ -119,8 +131,13 @@ pub(super) struct RetainedPlaybackInputs<'a> {
     pub(super) on_subtitle_delay_down: SettingsHandler,
     pub(super) on_subtitle_delay_up: SettingsHandler,
     pub(super) on_subtitle_style: SubtitleStyleHandlers,
+    pub(super) on_audio_settings: AudioSettingsHandlers,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "retained playback panel composes every persisted playback, subtitle, and audio row in order"
+)]
 pub(super) fn retained_playback_panel(
     inputs: RetainedPlaybackInputs<'_>,
     cx: &mut App,
@@ -138,8 +155,10 @@ pub(super) fn retained_playback_panel(
         on_subtitle_delay_down,
         on_subtitle_delay_up,
         on_subtitle_style,
+        on_audio_settings,
     } = inputs;
     let subtitle_style = settings.player_preferences.subtitle_style.sanitized();
+    let audio_prefs = settings.player_preferences.audio.sanitized();
     let mut panel = section::retained_panel(cx)
         .child(section::section_header(
             section::SECTION_TITLES[1],
@@ -199,7 +218,68 @@ pub(super) fn retained_playback_panel(
     for row in subtitle_style_settings_rows(&on_subtitle_style, &subtitle_style, cx) {
         panel = panel.child(row);
     }
+    panel = panel.child(section::section_header("Audio", AUDIO_HELP, cx));
+    panel = panel.child(section::cycle_row(
+        "settings-audio-output-device",
+        "Output device",
+        audio_output_device_label_for(&audio_prefs.output_device, None),
+        on_audio_settings.reset_output_device.clone(),
+        cx,
+    ));
+    panel = panel.child(section::cycle_row(
+        "settings-audio-volume-ceiling",
+        "Volume ceiling",
+        audio_volume_ceiling_label(audio_prefs.volume_ceiling_percent),
+        on_audio_settings.volume_ceiling.clone(),
+        cx,
+    ));
+    panel = panel.child(section::cycle_row(
+        "settings-audio-replay-gain",
+        "ReplayGain",
+        audio_replay_gain_label(audio_prefs.replay_gain),
+        on_audio_settings.replay_gain.clone(),
+        cx,
+    ));
+    panel = panel.child(section::cycle_row(
+        "settings-audio-channels",
+        "Channel layout",
+        audio_channel_label(audio_prefs.channel_layout),
+        on_audio_settings.channel_layout.clone(),
+        cx,
+    ));
+    panel = panel.child(section::cycle_row(
+        "settings-audio-passthrough",
+        "Passthrough",
+        audio_passthrough_mode_label(audio_prefs.passthrough),
+        on_audio_settings.passthrough.clone(),
+        cx,
+    ));
+    panel = panel.child(section::row(
+        "Audio delay",
+        "Per-video in the audio menu",
+        cx,
+    ));
     panel
+}
+
+#[must_use]
+pub(crate) fn audio_volume_ceiling_label(percent: u32) -> String {
+    format_volume_ceiling(percent)
+}
+
+#[must_use]
+pub(crate) fn audio_replay_gain_label(mode: ReplayGainMode) -> String {
+    replay_gain_label(mode).to_string()
+}
+
+#[must_use]
+pub(crate) fn audio_channel_label(layout: AudioChannelLayout) -> String {
+    audio_channel_layout_label(layout).to_string()
+}
+
+#[must_use]
+pub(crate) fn audio_passthrough_mode_label(mode: AudioPassthrough) -> String {
+    audio_passthrough_label(mode).to_string()
 }
 
 fn subtitle_style_settings_rows(
@@ -291,5 +371,25 @@ mod tests {
         assert_eq!(format_subtitle_px(style.outline_px), "1 px");
         assert_eq!(format_subtitle_px(style.shadow_px), "Off");
         assert_eq!(subtitle_ass_override_label(style.ass_override), "Scale");
+    }
+
+    #[test]
+    fn audio_default_labels_are_surfaced() {
+        assert_eq!(audio_volume_ceiling_label(100), "100%");
+        assert_eq!(audio_volume_ceiling_label(999), "200%");
+        assert_eq!(audio_replay_gain_label(ReplayGainMode::Track), "Track");
+        assert_eq!(audio_channel_label(AudioChannelLayout::Surround51), "5.1");
+        assert_eq!(
+            audio_passthrough_mode_label(AudioPassthrough::Ac3Dts),
+            "AC3 + DTS"
+        );
+        assert_eq!(
+            audio_output_device_label_for(
+                &crate::state::player_ui_state::AudioOutputDeviceSelection::Auto,
+                None
+            ),
+            "Auto",
+            "automatic output device renders as Auto"
+        );
     }
 }

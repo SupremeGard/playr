@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 use super::subtitle_search::SubtitleSearchUi;
 use super::video_adjust::VideoAdjustControl;
 use super::{
-    MediaInfo, PlayerPreferences, PlayerSessionOverrides, PlayerTrack, SeekDragEvent,
-    SeekDragState, TrackId, ab_marker_after_set,
+    AudioCapabilities, AudioObserved, AudioOutputDeviceSelection, MediaInfo, PlayerPreferences,
+    PlayerSessionOverrides, PlayerTrack, SeekDragEvent, SeekDragState, TrackId,
+    ab_marker_after_set,
 };
 
 /// Transport command emitted by the player controls (shell executes it).
@@ -69,6 +70,15 @@ pub(crate) enum PlayerCommand {
     CycleSpeed,
     /// Cycle to the next audio track (only when more than one exists).
     CycleAudioTrack,
+    SelectAudioTrack(usize),
+    AdjustAudioDelay(f64),
+    ToggleAudioDevicePicker,
+    SelectAudioDevice(AudioOutputDeviceSelection),
+    CycleVolumeCeiling,
+    CycleReplayGain,
+    CycleAudioChannels,
+    CycleAudioPassthrough,
+    PickAudioFile,
     SelectSubtitleTrack(Option<TrackId>),
     SelectSecondarySubtitleTrack(Option<TrackId>),
     /// Play the verified next episode (only for episode items with a
@@ -261,6 +271,11 @@ pub struct PlayerUiState {
     pub audio_track_count: i32,
     /// Active (enabled) audio-track index, when the bridge reports one.
     pub audio_active: Option<usize>,
+    pub(crate) audio_delay_secs: f64,
+    pub(crate) audio_device_picker_open: bool,
+    pub(crate) audio_note: Option<String>,
+    pub(crate) audio_observed: AudioObserved,
+    pub(crate) audio_capabilities: AudioCapabilities,
     /// Whether a verified next episode exists (set by the shell at
     /// session start from the verified episode list; `false` while
     /// unknown, so Next is hidden rather than guessed).
@@ -336,6 +351,11 @@ impl PlayerUiState {
             speed: 1.0,
             audio_track_count: -1,
             audio_active: None,
+            audio_delay_secs: 0.0,
+            audio_device_picker_open: false,
+            audio_note: None,
+            audio_observed: AudioObserved::default(),
+            audio_capabilities: AudioCapabilities::default(),
             has_next_episode: false,
             has_prev_episode: false,
             episode_label: None,
@@ -355,6 +375,11 @@ impl PlayerUiState {
     #[must_use]
     pub(crate) fn effective_preferences(&self) -> PlayerPreferences {
         self.session_overrides.resolved(&self.preferences)
+    }
+
+    #[must_use]
+    pub(crate) fn effective_audio_preferences(&self) -> super::AudioPreferences {
+        self.effective_preferences().audio
     }
 
     /// Latch the unsupported-media failure page: embedding is dead
@@ -417,6 +442,7 @@ impl PlayerUiState {
         if matches!(menu, PlayerMenu::Video) && !self.video_adjust_available {
             return;
         }
+        self.audio_device_picker_open = false;
         self.active_menu = if self.is_menu_open(menu) {
             None
         } else {
@@ -428,6 +454,7 @@ impl PlayerUiState {
     pub const fn close_menus(&mut self) -> bool {
         let was_open = self.active_menu.is_some();
         self.active_menu = None;
+        self.audio_device_picker_open = false;
         was_open
     }
 

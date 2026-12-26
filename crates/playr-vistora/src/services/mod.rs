@@ -35,6 +35,7 @@ pub(crate) use personalization::watchlist_service;
 pub(crate) use playback::metadata_resolution;
 pub(crate) use playback::playback_decision;
 pub(crate) use playback::playback_service;
+pub(crate) use playback::player_audio;
 pub(crate) use playback::player_html;
 pub(crate) use playback::player_preferences;
 pub(crate) use playback::player_subtitle;

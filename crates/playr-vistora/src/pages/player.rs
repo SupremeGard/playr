@@ -2248,4 +2248,398 @@ mod tests {
         })
         .expect("WebView hides video adjustments panel");
     }
+
+    fn audio_devices_fixture() -> Vec<crate::state::player_ui_state::AudioOutputDevice> {
+        vec![
+            crate::state::player_ui_state::AudioOutputDevice {
+                name: "auto".to_string(),
+                description: "Autoselect".to_string(),
+                driver: None,
+            },
+            crate::state::player_ui_state::AudioOutputDevice {
+                name: "pulse".to_string(),
+                description: "Speakers".to_string(),
+                driver: Some("pulse".to_string()),
+            },
+            crate::state::player_ui_state::AudioOutputDevice {
+                name: "hdmi".to_string(),
+                description: "HDMI".to_string(),
+                driver: Some("alsa".to_string()),
+            },
+        ]
+    }
+
+    fn audio_menu_state() -> PlayerUiState {
+        let mut state = PlayerUiState {
+            audio_capabilities: crate::state::player_ui_state::AudioCapabilities::all(),
+            audio_track_count: 2,
+            audio_active: Some(1),
+            audio_delay_secs: 0.05,
+            audio_observed: crate::state::player_ui_state::AudioObserved {
+                devices: Some(audio_devices_fixture()),
+                ..crate::state::player_ui_state::AudioObserved::default()
+            },
+            audio_device_picker_open: false,
+            preferences: PlayerPreferences {
+                audio: crate::state::player_ui_state::AudioPreferences {
+                    output_device: crate::state::player_ui_state::AudioOutputDeviceSelection::Named(
+                        "pulse".to_string(),
+                    ),
+                    volume_ceiling_percent: 150,
+                    replay_gain: crate::state::player_ui_state::ReplayGainMode::Track,
+                    channel_layout: crate::state::player_ui_state::AudioChannelLayout::Surround51,
+                    passthrough: crate::state::player_ui_state::AudioPassthrough::Ac3Dts,
+                },
+                ..PlayerPreferences::default()
+            },
+            tracks: vec![
+                PlayerTrack {
+                    id: TrackId(20),
+                    kind: TrackKind::Audio,
+                    language: Some("eng".to_string()),
+                    title: Some("Main".to_string()),
+                    codec: Some("aac".to_string()),
+                    ..PlayerTrack::default()
+                },
+                PlayerTrack {
+                    id: TrackId(21),
+                    kind: TrackKind::Audio,
+                    language: Some("eng".to_string()),
+                    title: Some("Commentary".to_string()),
+                    codec: Some("ac3".to_string()),
+                    external_path: Some("/tmp/commentary.ac3".to_string()),
+                    selected: true,
+                    ..PlayerTrack::default()
+                },
+            ],
+            ..PlayerUiState::new("GPUI Audio")
+        };
+        state.toggle_menu(PlayerMenu::Tracks);
+        state
+    }
+
+    #[test]
+    fn gpui_tracks_panel_renders_rich_audio_rows_and_emits_audio_commands() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            audio_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_label(window, "player-tracks-panel", "Audio & subtitles");
+            assert_menu_id_visible(window, "player-cycle-audio-track");
+            assert_menu_label(
+                window,
+                "player-audio-track-20",
+                "eng · Main · aac · Embedded",
+            );
+            assert_menu_label(
+                window,
+                "player-audio-track-21",
+                "eng · Commentary · ac3 · External",
+            );
+            assert_eq!(window.find("player-audio-track-20").checked(), Some(false));
+            assert_eq!(window.find("player-audio-track-21").checked(), Some(true));
+            assert_menu_id_visible(window, "player-audio-delay");
+            assert_menu_label(window, "player-audio-delay-value", "+0.05s");
+            assert_menu_label(
+                window,
+                "player-audio-delay-earlier",
+                "Audio earlier (50 ms)",
+            );
+            assert_menu_label(window, "player-audio-delay-later", "Audio later (50 ms)");
+            assert_menu_label(window, "player-audio-device", "Output device");
+            assert_menu_label(window, "player-audio-device-value", "Speakers");
+            assert_menu_label(window, "player-audio-volume-ceiling", "Volume ceiling");
+            assert_menu_label(window, "player-audio-volume-ceiling-value", "150%");
+            assert_menu_label(window, "player-audio-replay-gain", "ReplayGain");
+            assert_menu_label(window, "player-audio-replay-gain-value", "Track");
+            assert_menu_label(window, "player-audio-channels", "Audio channels");
+            assert_menu_label(window, "player-audio-channels-value", "5.1");
+            assert_menu_label(window, "player-audio-passthrough", "Audio passthrough");
+            assert_menu_label(window, "player-audio-passthrough-value", "AC3 + DTS");
+            assert_menu_label(window, "player-load-audio", "Load audio file");
+
+            click_menu_item(window, cx, "player-audio-track-20");
+            click_menu_item(window, cx, "player-audio-delay-earlier");
+            click_menu_item(window, cx, "player-audio-delay-later");
+            click_menu_item(window, cx, "player-audio-device");
+            click_menu_item(window, cx, "player-audio-volume-ceiling");
+            click_menu_item(window, cx, "player-audio-replay-gain");
+            click_menu_item(window, cx, "player-audio-channels");
+            click_menu_item(window, cx, "player-audio-passthrough");
+            click_menu_item(window, cx, "player-load-audio");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::SelectAudioTrack(0),
+                    PlayerCommand::AdjustAudioDelay(
+                        -crate::state::player_ui_state::AUDIO_DELAY_STEP_SECS
+                    ),
+                    PlayerCommand::AdjustAudioDelay(
+                        crate::state::player_ui_state::AUDIO_DELAY_STEP_SECS
+                    ),
+                    PlayerCommand::ToggleAudioDevicePicker,
+                    PlayerCommand::CycleVolumeCeiling,
+                    PlayerCommand::CycleReplayGain,
+                    PlayerCommand::CycleAudioChannels,
+                    PlayerCommand::CycleAudioPassthrough,
+                    PlayerCommand::PickAudioFile,
+                ]
+            );
+        })
+        .expect("render rich audio rows panel test");
+    }
+
+    #[test]
+    fn gpui_audio_device_picker_lists_selects_empty_and_unavailable_states() {
+        let mut cx = TestAppContext::single();
+        let mut populated = audio_menu_state();
+        populated.audio_device_picker_open = true;
+        let harness = open_menu_window(
+            &mut cx,
+            populated,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_eq!(
+                window.find("player-audio-device").checked(),
+                Some(true),
+                "open device picker row stays pressed"
+            );
+            assert_menu_id_absent(window, "player-audio-device-message");
+            assert_menu_label(window, "player-audio-device-auto", "Output device Auto");
+            assert_eq!(
+                window.find("player-audio-device-auto").checked(),
+                Some(false)
+            );
+            assert_menu_label(
+                window,
+                "player-audio-device-pulse",
+                "Output device Speakers",
+            );
+            assert_eq!(
+                window.find("player-audio-device-pulse").checked(),
+                Some(true)
+            );
+            assert_menu_label(window, "player-audio-device-hdmi", "Output device HDMI");
+            click_menu_item(window, cx, "player-audio-device-hdmi");
+            click_menu_item(window, cx, "player-audio-device-auto");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::SelectAudioDevice(
+                        crate::state::player_ui_state::AudioOutputDeviceSelection::Named(
+                            "hdmi".to_string()
+                        )
+                    ),
+                    PlayerCommand::SelectAudioDevice(
+                        crate::state::player_ui_state::AudioOutputDeviceSelection::Auto
+                    ),
+                ]
+            );
+        })
+        .expect("render populated audio device picker");
+
+        let mut empty = audio_menu_state();
+        empty.audio_device_picker_open = true;
+        empty.audio_observed.devices = Some(Vec::new());
+        let empty_harness = open_menu_window(
+            &mut cx,
+            empty,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(empty_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-audio-device-message");
+            assert_menu_label(
+                window,
+                "player-audio-device-message",
+                crate::state::player_ui_state::AUDIO_DEVICE_EMPTY_MESSAGE,
+            );
+            assert_menu_id_absent(window, "player-audio-device-auto");
+            assert_menu_id_absent(window, "player-audio-device-pulse");
+        })
+        .expect("render empty audio device picker");
+
+        let mut unavailable = audio_menu_state();
+        unavailable.audio_device_picker_open = true;
+        unavailable.audio_observed.devices = None;
+        let unavailable_harness = open_menu_window(
+            &mut cx,
+            unavailable,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(unavailable_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, "player-audio-device-message");
+            assert_menu_label(
+                window,
+                "player-audio-device-message",
+                crate::state::player_ui_state::AUDIO_DEVICE_UNAVAILABLE_MESSAGE,
+            );
+            assert_menu_id_absent(window, "player-audio-device-auto");
+        })
+        .expect("render unavailable audio device picker");
+    }
+
+    #[test]
+    fn gpui_audio_rows_accept_keyboard_focus_and_activation() {
+        let mut cx = TestAppContext::single();
+        let mut state = audio_menu_state();
+        state.audio_device_picker_open = true;
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let mut reached = false;
+            for _ in 0..96 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-audio-device-hdmi").focused() == Some(true) {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "Tab navigation reaches an audio device option");
+            window.press("enter", cx);
+            window.render_frame(cx);
+            window.press("space", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::SelectAudioDevice(
+                        crate::state::player_ui_state::AudioOutputDeviceSelection::Named(
+                            "hdmi".to_string()
+                        )
+                    ),
+                    PlayerCommand::SelectAudioDevice(
+                        crate::state::player_ui_state::AudioOutputDeviceSelection::Named(
+                            "hdmi".to_string()
+                        )
+                    ),
+                ],
+                "Enter and Space activate the focused audio row"
+            );
+        })
+        .expect("audio row keyboard activation test");
+    }
+
+    #[test]
+    fn gpui_audio_panel_disables_delay_at_bounds_notes_errors_and_fits_narrow() {
+        let mut cx = TestAppContext::single();
+        let mut state = audio_menu_state();
+        state.audio_delay_secs = -crate::state::player_ui_state::AUDIO_DELAY_MAX_SECS;
+        state.audio_note =
+            Some(crate::state::player_ui_state::AUDIO_DEVICE_GONE_MESSAGE.to_string());
+        state.audio_device_picker_open = true;
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let viewport = window.viewport_size();
+            let chrome = harness
+                .chrome_bounds
+                .get()
+                .expect("chrome bounds recorded for narrow audio panel");
+            let panel = window.find("player-tracks-panel").bounds();
+            assert!(
+                panel.left() >= px(0.0) && panel.right() <= viewport.width - px(8.0),
+                "audio panel fits the 390px viewport; panel={panel:?} viewport={viewport:?}"
+            );
+            assert!(panel.size.height <= px(420.0));
+            assert!(panel.bottom() <= chrome.top() - px(7.0));
+            scroll_menu_to(window, cx, "player-audio-delay");
+            assert_eq!(
+                window.find("player-audio-delay-earlier").disabled(),
+                Some(true),
+                "earlier is disabled at the -10s limit"
+            );
+            assert_ne!(
+                window.find("player-audio-delay-later").disabled(),
+                Some(true)
+            );
+            assert_menu_label(window, "player-audio-delay-value", "-10.00s");
+            scroll_menu_to(window, cx, "player-audio-note");
+            assert_menu_label(
+                window,
+                "player-audio-note",
+                crate::state::player_ui_state::AUDIO_DEVICE_GONE_MESSAGE,
+            );
+            scroll_menu_to(window, cx, "player-load-audio");
+            assert_menu_id_visible(window, "player-load-audio");
+            let panel_after = window.find("player-tracks-panel").bounds();
+            assert!(
+                panel_after.size.height <= px(420.0)
+                    && panel_after.bottom() <= chrome.top() - px(7.0),
+                "scrolled narrow audio panel still fits; panel={panel_after:?} chrome={chrome:?}"
+            );
+        })
+        .expect("narrow audio panel test");
+    }
+
+    #[test]
+    fn gpui_audio_native_rows_are_hidden_without_audio_capabilities() {
+        let mut cx = TestAppContext::single();
+        let mut state = audio_menu_state();
+        state.audio_capabilities = crate::state::player_ui_state::AudioCapabilities::default();
+        state.audio_device_picker_open = true;
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            for id in [
+                "player-audio-track-20",
+                "player-audio-track-21",
+                "player-audio-delay",
+                "player-audio-device",
+                "player-audio-volume-ceiling",
+                "player-audio-replay-gain",
+                "player-audio-channels",
+                "player-audio-passthrough",
+                "player-load-audio",
+            ] {
+                assert_menu_id_absent(window, id);
+            }
+            assert_menu_id_visible(window, "player-cycle-audio-track");
+            assert_menu_id_visible(window, "player-subtitles-unavailable");
+        })
+        .expect("WebView-like capability hiding test");
+
+        let mut webview_state = audio_menu_state();
+        webview_state.audio_capabilities =
+            crate::state::player_ui_state::AudioCapabilities::default();
+        let webview_harness = open_menu_window(
+            &mut cx,
+            webview_state,
+            MenuPresentation::WebViewHtml,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(webview_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_absent(window, "player-tracks-panel");
+            assert_menu_id_visible(window, "player-toggle-tracks");
+        })
+        .expect("WebView audio controls hidden test");
+    }
 }

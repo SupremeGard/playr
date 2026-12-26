@@ -230,6 +230,34 @@ impl PlayerBackend for WebViewBackend {
         self.evaluate(scripts::BridgeScript::ToggleMute, cx);
     }
 
+    fn set_audio_device(&mut self, _selection: &super::AudioOutputDeviceSelection, _cx: &mut App) {
+        tracing::debug!("WebView backend does not support audio output device selection");
+    }
+
+    fn set_volume_ceiling(&mut self, _percent: u32, _cx: &mut App) {
+        tracing::debug!("WebView backend does not support volume ceilings above 100%");
+    }
+
+    fn set_replay_gain(&mut self, _mode: super::ReplayGainMode, _cx: &mut App) {
+        tracing::debug!("WebView backend does not support ReplayGain");
+    }
+
+    fn set_audio_channels(&mut self, _layout: super::AudioChannelLayout, _cx: &mut App) {
+        tracing::debug!("WebView backend does not support audio channel layouts");
+    }
+
+    fn set_audio_passthrough(&mut self, _mode: super::AudioPassthrough, _cx: &mut App) {
+        tracing::debug!("WebView backend does not support audio passthrough");
+    }
+
+    fn set_audio_delay(&mut self, _secs: f64, _cx: &mut App) {
+        tracing::debug!("WebView backend does not support audio delay");
+    }
+
+    fn load_external_audio(&mut self, _path: &str, _cx: &mut App) {
+        tracing::debug!("WebView backend does not support external audio files");
+    }
+
     fn set_subtitles(&mut self, enabled: bool, cx: &mut App) {
         self.evaluate(scripts::BridgeScript::SetSubtitles(enabled), cx);
     }

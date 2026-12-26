@@ -18,7 +18,7 @@ mod section;
 mod storage;
 
 pub(crate) use pin::{PinGateInputs, render_pin_gate};
-pub(crate) use playback::SubtitleStyleHandlers;
+pub(crate) use playback::{AudioSettingsHandlers, SubtitleStyleHandlers};
 pub(crate) use profiles::{ProfileAction, ProfileActionHandler, ProfilesSection};
 pub(crate) use storage::{StorageAction, StorageActionHandler, StorageSection};
 
@@ -46,6 +46,7 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) on_subtitle_delay_down: SettingsHandler,
     pub(crate) on_subtitle_delay_up: SettingsHandler,
     pub(crate) on_subtitle_style: SubtitleStyleHandlers,
+    pub(crate) on_audio_settings: AudioSettingsHandlers,
     pub(crate) page_scroll: ScrollHandle,
     pub(crate) on_select_page: SelectHandler,
 }
@@ -72,6 +73,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
     let on_subtitle_delay_down = inputs.on_subtitle_delay_down.clone();
     let on_subtitle_delay_up = inputs.on_subtitle_delay_up.clone();
     let on_subtitle_style = inputs.on_subtitle_style.clone();
+    let on_audio_settings = inputs.on_audio_settings.clone();
     let page_scroll = inputs.page_scroll.clone();
     let on_select_page = inputs.on_select_page.clone();
     let subtitle_anchor = ScrollAnchor::for_handle(page_scroll.clone());
@@ -107,6 +109,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
             on_subtitle_delay_down,
             on_subtitle_delay_up,
             on_subtitle_style,
+            on_audio_settings,
         },
         cx,
     ));
@@ -138,7 +141,7 @@ mod tests {
     use super::general::{
         DIAGNOSTICS_HELP, DISCOVERY_HELP, LIBRARY_HELP, NETWORK_HELP, SECURITY_HELP,
     };
-    use super::playback::{PLAYBACK_HELP, SUBTITLES_HELP};
+    use super::playback::{AUDIO_HELP, PLAYBACK_HELP, SUBTITLES_HELP};
     use super::profiles::PROFILES_HELP;
     use super::storage::STORAGE_HELP;
 
@@ -148,6 +151,7 @@ mod tests {
             PROFILES_HELP,
             PLAYBACK_HELP,
             SUBTITLES_HELP,
+            AUDIO_HELP,
             LIBRARY_HELP,
             DISCOVERY_HELP,
             NETWORK_HELP,
@@ -203,6 +207,10 @@ mod tests {
         assert!(PLAYBACK_HELP.contains("WebView needs an X11 window"));
         assert!(PLAYBACK_HELP.contains("PLAYR_VISTORA_NATIVE_PLAYER"));
         assert!(!PLAYBACK_HELP.contains("integrated player is unavailable"));
+        assert!(SUBTITLES_HELP.contains("PLAYR_VISTORA_OPENSUBTITLES_KEY"));
+        assert!(AUDIO_HELP.contains("100% → 150% → 200%"));
+        assert!(AUDIO_HELP.contains("per-video and resets on each new load"));
+        assert!(AUDIO_HELP.contains("WebView fallback keeps the volume"));
         assert!(
             SUBTITLES_HELP
                 .contains("torrent plays and same-stem sidecar subtitles for local videos")

@@ -209,6 +209,7 @@ fn settings_apply_filter_preset_upserts_and_reports_change(cx: &mut gpui_kit::Te
 #[test]
 fn player_change_store_helpers_sanitize_into_settings() {
     use crate::services::settings_service::UserSettings;
+    use crate::state::player_ui_state::AudioOutputDeviceSelection;
     let mut settings = UserSettings::default();
     store_audio_track_pref(&mut settings, 4);
     assert_eq!(settings.audio_track, Some(4));
@@ -244,5 +245,51 @@ fn player_change_store_helpers_sanitize_into_settings() {
     assert_eq!(
         settings.subtitle_size, settings.player_preferences.subtitle_style.size_percent,
         "stored style mirrors the legacy flat subtitle size"
+    );
+
+    store_volume_ceiling_pref(&mut settings, 999);
+    assert_eq!(
+        settings.player_preferences.audio.volume_ceiling_percent,
+        200
+    );
+    store_replay_gain_pref(
+        &mut settings,
+        crate::state::player_ui_state::ReplayGainMode::Album,
+    );
+    assert_eq!(
+        settings.player_preferences.audio.replay_gain,
+        crate::state::player_ui_state::ReplayGainMode::Album
+    );
+    store_audio_channel_layout_pref(
+        &mut settings,
+        crate::state::player_ui_state::AudioChannelLayout::Stereo,
+    );
+    assert_eq!(
+        settings.player_preferences.audio.channel_layout,
+        crate::state::player_ui_state::AudioChannelLayout::Stereo
+    );
+    store_audio_passthrough_pref(
+        &mut settings,
+        crate::state::player_ui_state::AudioPassthrough::Ac3,
+    );
+    assert_eq!(
+        settings.player_preferences.audio.passthrough,
+        crate::state::player_ui_state::AudioPassthrough::Ac3
+    );
+    store_audio_output_device_pref(
+        &mut settings,
+        &AudioOutputDeviceSelection::Named("  auto ".to_string()),
+    );
+    assert_eq!(
+        settings.player_preferences.audio.output_device,
+        AudioOutputDeviceSelection::Auto
+    );
+    store_audio_output_device_pref(
+        &mut settings,
+        &AudioOutputDeviceSelection::Named("  pulse.alsa ".to_string()),
+    );
+    assert_eq!(
+        settings.player_preferences.audio.output_device,
+        AudioOutputDeviceSelection::Named("pulse.alsa".to_string())
     );
 }

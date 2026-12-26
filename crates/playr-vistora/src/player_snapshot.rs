@@ -2,7 +2,8 @@ use std::time::{Duration, Instant};
 
 use super::services::playback_decision::{self, FallbackReason, MediaErrorKind};
 use super::state::player_ui_state::{
-    ChapterUi, MediaInfo, PlayerTrack, PlayerUiState, TrackId, TrackKind, clamp_speed,
+    AudioObserved, AudioOutputDevice, AudioOutputDeviceSelection, ChapterUi, MediaInfo,
+    PlayerTrack, PlayerUiState, TrackId, TrackKind, clamp_speed,
 };
 
 const MAX_SNAPSHOT_TRACKS: usize = 64;
@@ -176,6 +177,8 @@ pub(crate) struct PlayerSnapshot {
     pub(crate) rate: Option<f32>,
     pub(crate) audio_count: Option<i32>,
     pub(crate) audio_active: Option<usize>,
+    pub(crate) audio_device: Option<AudioOutputDeviceSelection>,
+    pub(crate) audio_devices: Option<Vec<AudioOutputDevice>>,
     pub(crate) subtitle_count: Option<i32>,
     pub(crate) subtitle_active: Option<usize>,
     pub(crate) subtitle_available: Option<bool>,
@@ -218,6 +221,8 @@ pub(crate) const fn snapshot_fixture(
         rate: None,
         audio_count: None,
         audio_active: None,
+        audio_device: None,
+        audio_devices: None,
         subtitle_count: None,
         subtitle_active: None,
         subtitle_available: None,
@@ -350,6 +355,10 @@ pub(crate) fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot
             .and_then(serde_json::Value::as_i64)
             .filter(|index| *index >= 0)
             .and_then(|index| usize::try_from(index).ok()),
+        audio_device: state.get("audioDevice").and_then(|value| {
+            serde_json::from_value::<AudioOutputDeviceSelection>(value.clone()).ok()
+        }),
+        audio_devices: parse_snapshot_audio_devices(state),
         subtitle_count: subtitles.count,
         subtitle_active: subtitles.active,
         subtitle_available: subtitles.available,
@@ -360,6 +369,27 @@ pub(crate) fn parse_player_snapshot(state: &serde_json::Value) -> PlayerSnapshot
         media_info: parse_snapshot_media_info(state),
         menu_events: parse_menu_events(state),
     }
+}
+
+fn parse_snapshot_audio_devices(state: &serde_json::Value) -> Option<Vec<AudioOutputDevice>> {
+    let entries = state.get("audioDevices")?.as_array()?;
+    let mut devices = Vec::new();
+    for entry in entries.iter().take(64) {
+        let Ok(device) = serde_json::from_value::<AudioOutputDevice>(entry.clone()) else {
+            continue;
+        };
+        let Some(device) = device.sanitized() else {
+            continue;
+        };
+        if devices
+            .iter()
+            .any(|existing: &AudioOutputDevice| existing.name == device.name)
+        {
+            continue;
+        }
+        devices.push(device);
+    }
+    Some(devices)
 }
 
 fn parse_secondary_subtitle_snapshot(state: &serde_json::Value) -> SecondarySubtitleSnapshot {
@@ -435,6 +465,10 @@ fn parse_snapshot_media_info(state: &serde_json::Value) -> Option<MediaInfo> {
         .map(|info| info.sanitized())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "snapshot reconciliation applies native track, chapter, audio, and transport fields in one pass"
+)]
 pub(crate) fn reconcile_player_snapshot_fields(
     state: &mut PlayerUiState,
     snapshot: &PlayerSnapshot,
@@ -483,6 +517,10 @@ pub(crate) fn reconcile_player_snapshot_fields(
     if let Some(media_info) = &snapshot.media_info {
         state.media_info.clone_from(media_info);
     }
+    state.audio_observed = AudioObserved {
+        device: snapshot.audio_device.clone(),
+        devices: snapshot.audio_devices.clone(),
+    };
     if sync_prefs {
         if let Some(volume) = snapshot.volume
             && volume.is_finite()

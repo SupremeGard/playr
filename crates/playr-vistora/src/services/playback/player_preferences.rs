@@ -1,5 +1,5 @@
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 pub(crate) const EQ_BAND_COUNT: usize = 10;
@@ -9,15 +9,88 @@ pub(crate) const DEFAULT_SEEK_STEP_SECS: u32 = 10;
 pub(crate) const SEEK_STEP_CHOICES: [u32; 4] = [5, 10, 15, 30];
 pub(crate) const SUBTITLE_SIZE_MIN_PERCENT: u32 = 50;
 pub(crate) const SUBTITLE_SIZE_MAX_PERCENT: u32 = 300;
+pub(crate) const VOLUME_CEILING_CHOICES: [u32; 3] = [100, 150, 200];
+pub(crate) const DEFAULT_VOLUME_CEILING_PERCENT: u32 = 100;
 const MAX_TEXT_CHARS: usize = 128;
 const MAX_FILTER_CHARS: usize = 512;
 const MAX_CODEPAGE_CHARS: usize = 64;
+const MAX_DEVICE_NAME_CHARS: usize = 128;
+
+#[must_use]
+pub(crate) const fn sanitize_volume_ceiling(percent: u32) -> u32 {
+    if percent <= 125 {
+        VOLUME_CEILING_CHOICES[0]
+    } else if percent <= 175 {
+        VOLUME_CEILING_CHOICES[1]
+    } else {
+        VOLUME_CEILING_CHOICES[2]
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AudioOutputDeviceSelection {
+    #[default]
+    Auto,
+    Named(String),
+}
+
+impl AudioOutputDeviceSelection {
+    #[must_use]
+    pub(crate) fn from_raw(value: &str) -> Self {
+        let cleaned = sanitize_text(value, MAX_DEVICE_NAME_CHARS);
+        if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("auto") {
+            Self::Auto
+        } else {
+            Self::Named(cleaned)
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn sanitized(&self) -> Self {
+        match self {
+            Self::Auto => Self::Auto,
+            Self::Named(name) => Self::from_raw(name),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Auto, Self::Auto) => true,
+            (Self::Named(left), Self::Named(right)) => left.eq_ignore_ascii_case(right),
+            _ => false,
+        }
+    }
+}
+
+impl Serialize for AudioOutputDeviceSelection {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Auto => serializer.serialize_str("auto"),
+            Self::Named(name) => serializer.serialize_str(name),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AudioOutputDeviceSelection {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_raw(&raw))
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct PlayerPreferences {
     pub(crate) video: VideoAdjustments,
     pub(crate) subtitle_style: SubtitleStyle,
+    pub(crate) audio: AudioPreferences,
     pub(crate) audio_effects: AudioEffects,
     pub(crate) playback: PlaybackExtras,
 }
@@ -27,6 +100,7 @@ impl PlayerPreferences {
         Self {
             video: self.video.sanitized(),
             subtitle_style: self.subtitle_style.sanitized(),
+            audio: self.audio.sanitized(),
             audio_effects: self.audio_effects.sanitized(),
             playback: self.playback.sanitized(),
         }
@@ -46,6 +120,7 @@ impl PlayerPreferences {
         Self {
             video: parse_section(object.get("video"), VideoAdjustments::sanitized),
             subtitle_style: parse_section(object.get("subtitle_style"), SubtitleStyle::sanitized),
+            audio: parse_section(object.get("audio"), AudioPreferences::sanitized),
             audio_effects: parse_section(object.get("audio_effects"), AudioEffects::sanitized),
             playback: parse_section(object.get("playback"), PlaybackExtras::sanitized),
         }
@@ -467,6 +542,70 @@ pub(crate) enum AssOverride {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub(crate) struct AudioPreferences {
+    pub(crate) output_device: AudioOutputDeviceSelection,
+    pub(crate) volume_ceiling_percent: u32,
+    pub(crate) replay_gain: ReplayGainMode,
+    pub(crate) channel_layout: AudioChannelLayout,
+    pub(crate) passthrough: AudioPassthrough,
+}
+
+impl Default for AudioPreferences {
+    fn default() -> Self {
+        Self {
+            output_device: AudioOutputDeviceSelection::Auto,
+            volume_ceiling_percent: DEFAULT_VOLUME_CEILING_PERCENT,
+            replay_gain: ReplayGainMode::Off,
+            channel_layout: AudioChannelLayout::Auto,
+            passthrough: AudioPassthrough::Off,
+        }
+    }
+}
+
+impl AudioPreferences {
+    pub(crate) fn sanitized(&self) -> Self {
+        Self {
+            output_device: self.output_device.sanitized(),
+            volume_ceiling_percent: sanitize_volume_ceiling(self.volume_ceiling_percent),
+            replay_gain: self.replay_gain,
+            channel_layout: self.channel_layout,
+            passthrough: self.passthrough,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReplayGainMode {
+    #[default]
+    Off,
+    Track,
+    Album,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AudioChannelLayout {
+    #[default]
+    Auto,
+    Mono,
+    Stereo,
+    Surround51,
+    Surround71,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AudioPassthrough {
+    #[default]
+    Off,
+    Ac3,
+    Ac3Dts,
+    All,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent persisted audio effect toggles"
@@ -656,7 +795,91 @@ mod tests {
         assert_eq!(defaults.playback.repeat, RepeatMode::Off);
         assert!(!defaults.playback.exact_seek);
         assert_eq!(defaults.playback.seek_step_secs, 10);
+        assert_eq!(
+            defaults.audio.output_device,
+            AudioOutputDeviceSelection::Auto
+        );
+        assert_eq!(defaults.audio.volume_ceiling_percent, 100);
+        assert_eq!(defaults.audio.replay_gain, ReplayGainMode::Off);
+        assert_eq!(defaults.audio.channel_layout, AudioChannelLayout::Auto);
+        assert_eq!(defaults.audio.passthrough, AudioPassthrough::Off);
         assert_eq!(defaults, defaults.sanitized());
+    }
+
+    #[test]
+    fn audio_preferences_sanitize_and_roundtrip_with_legacy_defaults() {
+        let raw = PlayerPreferences {
+            audio: AudioPreferences {
+                output_device: AudioOutputDeviceSelection::Named("  auto\n ".to_string()),
+                volume_ceiling_percent: 999,
+                replay_gain: ReplayGainMode::Album,
+                channel_layout: AudioChannelLayout::Surround71,
+                passthrough: AudioPassthrough::Ac3Dts,
+            },
+            ..PlayerPreferences::default()
+        }
+        .sanitized();
+        assert_eq!(
+            raw.audio.output_device,
+            AudioOutputDeviceSelection::Auto,
+            "sanitized auto names normalize to Auto"
+        );
+        assert_eq!(raw.audio.volume_ceiling_percent, 200);
+        assert_eq!(raw.audio.replay_gain, ReplayGainMode::Album);
+        assert_eq!(raw.audio.channel_layout, AudioChannelLayout::Surround71);
+        assert_eq!(raw.audio.passthrough, AudioPassthrough::Ac3Dts);
+
+        let custom = PlayerPreferences {
+            audio: AudioPreferences {
+                output_device: AudioOutputDeviceSelection::Named("pulse.alsa".to_string()),
+                volume_ceiling_percent: 150,
+                replay_gain: ReplayGainMode::Track,
+                channel_layout: AudioChannelLayout::Stereo,
+                passthrough: AudioPassthrough::Ac3,
+            },
+            ..PlayerPreferences::default()
+        };
+        let value = custom.to_json_value();
+        assert_eq!(value["audio"]["output_device"], "pulse.alsa");
+        assert_eq!(value["audio"]["volume_ceiling_percent"], 150);
+        assert_eq!(value["audio"]["replay_gain"], "track");
+        assert_eq!(value["audio"]["channel_layout"], "stereo");
+        assert_eq!(value["audio"]["passthrough"], "ac3");
+        assert_eq!(PlayerPreferences::from_json_value(Some(&value)), custom);
+        assert_eq!(
+            PlayerPreferences::default().to_json_value()["audio"]["output_device"],
+            "auto"
+        );
+        for legacy_auto in ["", "auto", " AUTO "] {
+            let parsed = PlayerPreferences::from_json_value(Some(&serde_json::json!({
+                "audio": { "output_device": legacy_auto }
+            })));
+            assert_eq!(parsed.audio.output_device, AudioOutputDeviceSelection::Auto);
+        }
+        let trimmed_named = PlayerPreferences::from_json_value(Some(&serde_json::json!({
+            "audio": { "output_device": "  pulse.alsa  " }
+        })));
+        assert_eq!(
+            trimmed_named.audio.output_device,
+            AudioOutputDeviceSelection::Named("pulse.alsa".to_string())
+        );
+
+        let legacy = PlayerPreferences::from_json_value(Some(&serde_json::json!({
+            "video": { "brightness": 0.1 }
+        })));
+        assert_eq!(legacy.audio, AudioPreferences::default());
+        assert_eq!(legacy.video.brightness, 0.1);
+
+        let malformed = PlayerPreferences::from_json_value(Some(&serde_json::json!({
+            "audio": "not-an-object"
+        })));
+        assert_eq!(malformed.audio, AudioPreferences::default());
+
+        let partial = PlayerPreferences::from_json_value(Some(&serde_json::json!({
+            "audio": { "volume_ceiling_percent": 140 }
+        })));
+        assert_eq!(partial.audio.volume_ceiling_percent, 150);
+        assert_eq!(partial.audio.replay_gain, ReplayGainMode::Off);
     }
 
     #[test]
@@ -682,6 +905,7 @@ mod tests {
                 codepage: Some("  UTF-8\n ".to_string()),
                 ..SubtitleStyle::default()
             },
+            audio: AudioPreferences::default(),
             audio_effects: AudioEffects {
                 equalizer: Equalizer {
                     enabled: true,
@@ -858,6 +1082,7 @@ mod tests {
                 codepage: Some("windows-1252".to_string()),
                 ..SubtitleStyle::default()
             },
+            audio: AudioPreferences::default(),
             audio_effects: AudioEffects {
                 equalizer: Equalizer {
                     enabled: true,

@@ -449,14 +449,20 @@ mod tests {
 
     #[test]
     fn prefs_batch_scripts_preserve_order_and_mute_last() {
-        let prefs = PlayerPrefsApply {
+        let mut prefs = PlayerPrefsApply {
             volume: 0.8,
             muted: false,
             speed: 1.5,
             subtitle_size_percent: 125,
             subtitle_offset_secs: 0.5,
+            audio_delay_secs: 0.05,
             ..PlayerPrefsApply::default()
         };
+        prefs.preferences.audio.output_device =
+            crate::state::player_ui_state::AudioOutputDeviceSelection::Named("pulse".to_string());
+        prefs.preferences.audio.volume_ceiling_percent = 200;
+        prefs.preferences.audio.replay_gain = crate::state::player_ui_state::ReplayGainMode::Album;
+        prefs.preferences.audio.passthrough = crate::state::player_ui_state::AudioPassthrough::All;
         assert_eq!(
             prefs_apply_scripts(&prefs)
                 .iter()
@@ -468,7 +474,7 @@ mod tests {
                 "window.__vistora?.setSubSize(125)".to_string(),
                 "window.__vistora?.setSubOffset(0.500)".to_string(),
             ],
-            "unmuted seeded prefs apply without a mute toggle"
+            "WebView keeps its supported subset and ignores native-only audio prefs"
         );
 
         let muted = PlayerPrefsApply {

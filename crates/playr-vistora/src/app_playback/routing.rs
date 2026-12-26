@@ -269,6 +269,7 @@ impl VistoraView {
                 .backend
                 .capabilities()
                 .supports(super::super::player_backend::PlayerCapability::VideoAdjustments),
+            audio_capabilities: self.player_ctl.backend.capabilities().audio(),
             ..seeded.ui
         };
         self.page = Page::Player;

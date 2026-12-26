@@ -99,7 +99,8 @@ mod tests {
     use super::super::super::super::catalog_service::CatalogFilters;
     use super::super::super::super::playback_decision::PlaybackMode;
     use super::super::super::super::player_preferences::{
-        AssOverride, PlaybackExtras, PlayerPreferences, RepeatMode, RgbaColor, SubtitlePosition,
+        AssOverride, AudioChannelLayout, AudioOutputDeviceSelection, AudioPassthrough,
+        PlaybackExtras, PlayerPreferences, RepeatMode, ReplayGainMode, RgbaColor, SubtitlePosition,
         SubtitleStyle, VideoAdjustments,
     };
     use super::super::model::UserSettings;
@@ -544,6 +545,142 @@ mod tests {
             malformed_style.player_preferences.subtitle_style,
             SubtitleStyle::default()
         );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one settings fixture covers audio default, legacy, malformed, backup round-trip, and sanitize cases"
+    )]
+    fn audio_preferences_default_roundtrip_sanitize_and_backup_compatibility() {
+        let defaults = UserSettings::default();
+        assert_eq!(
+            defaults.player_preferences.audio.output_device,
+            AudioOutputDeviceSelection::Auto
+        );
+        assert_eq!(
+            defaults.player_preferences.audio.volume_ceiling_percent,
+            100
+        );
+        assert_eq!(
+            defaults.player_preferences.audio.replay_gain,
+            ReplayGainMode::Off
+        );
+        assert_eq!(
+            defaults.player_preferences.audio.channel_layout,
+            AudioChannelLayout::Auto
+        );
+        assert_eq!(
+            defaults.player_preferences.audio.passthrough,
+            AudioPassthrough::Off
+        );
+        let legacy = from_json_value(&json!({ "player": "mpv" }));
+        assert_eq!(
+            legacy.player_preferences.audio,
+            super::super::super::super::player_preferences::AudioPreferences::default(),
+            "settings without audio defaults load the safe defaults"
+        );
+
+        let loaded = from_json_value(&json!({
+            "player": "mpv",
+            "player_preferences": {
+                "audio": {
+                    "output_device": "  pulse.alsa  ",
+                    "volume_ceiling_percent": 999,
+                    "replay_gain": "album",
+                    "channel_layout": "surround51",
+                    "passthrough": "ac3_dts"
+                }
+            }
+        }));
+        assert_eq!(
+            loaded.player_preferences.audio.output_device,
+            AudioOutputDeviceSelection::Named("pulse.alsa".to_string())
+        );
+        assert_eq!(loaded.player_preferences.audio.volume_ceiling_percent, 200);
+        assert_eq!(
+            loaded.player_preferences.audio.replay_gain,
+            ReplayGainMode::Album
+        );
+        assert_eq!(
+            loaded.player_preferences.audio.channel_layout,
+            AudioChannelLayout::Surround51
+        );
+        assert_eq!(
+            loaded.player_preferences.audio.passthrough,
+            AudioPassthrough::Ac3Dts
+        );
+        let stored = to_json_value(&loaded);
+        assert_eq!(
+            stored["player_preferences"]["audio"]["output_device"],
+            "pulse.alsa"
+        );
+        assert_eq!(
+            stored["player_preferences"]["audio"]["replay_gain"],
+            "album"
+        );
+        assert_eq!(
+            stored["player_preferences"]["audio"]["volume_ceiling_percent"],
+            200
+        );
+        assert_eq!(from_json_value(&stored), loaded);
+
+        let auto = from_json_value(&json!({
+            "player": "mpv",
+            "player_preferences": { "audio": { "output_device": "  AUTO  " } }
+        }));
+        assert_eq!(
+            auto.player_preferences.audio.output_device,
+            AudioOutputDeviceSelection::Auto,
+            "auto normalizes to the typed automatic device selection"
+        );
+        for legacy_auto in ["", "auto"] {
+            let legacy_auto = from_json_value(&json!({
+                "player": "mpv",
+                "player_preferences": { "audio": { "output_device": legacy_auto } }
+            }));
+            assert_eq!(
+                legacy_auto.player_preferences.audio.output_device,
+                AudioOutputDeviceSelection::Auto
+            );
+        }
+        assert_eq!(
+            to_json_value(&UserSettings::default())
+                .get("player_preferences")
+                .and_then(|value| value.get("audio"))
+                .and_then(|value| value.get("output_device"))
+                .and_then(|value| value.as_str()),
+            Some("auto")
+        );
+
+        let malformed = from_json_value(&json!({
+            "player": "mpv",
+            "player_preferences": { "audio": { "replay_gain": "loud" } }
+        }));
+        assert_eq!(
+            malformed.player_preferences.audio,
+            super::super::super::super::player_preferences::AudioPreferences::default()
+        );
+
+        let garbage = UserSettings {
+            player_preferences: PlayerPreferences {
+                audio: super::super::super::super::player_preferences::AudioPreferences {
+                    output_device: AudioOutputDeviceSelection::Named(
+                        "  device\u{0000}  ".to_string(),
+                    ),
+                    volume_ceiling_percent: 0,
+                    ..Default::default()
+                },
+                ..PlayerPreferences::default()
+            },
+            ..UserSettings::default()
+        }
+        .normalized();
+        assert_eq!(
+            garbage.player_preferences.audio.output_device,
+            AudioOutputDeviceSelection::Named("device".to_string())
+        );
+        assert_eq!(garbage.player_preferences.audio.volume_ceiling_percent, 100);
     }
 
     #[test]

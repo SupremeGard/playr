@@ -3,12 +3,16 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 use super::{
-    ChapterUi, PlayerCommand, PlayerMenu, PlayerTrack, PlayerUiState, SUBTITLE_OFFSET_MAX_SECS,
-    SUBTITLE_OFFSET_STEP_SECS, SubtitleSearchPhase, TrackId, TrackKind, VideoAdjustments,
-    current_chapter_index, format_audio_track_label_with_tracks, format_clock,
-    format_subtitle_offset, format_subtitle_px, format_subtitle_size_percent,
-    format_video_brightness, format_video_contrast, format_video_gamma, format_video_hue,
-    format_video_pan, format_video_saturation, subtitle_ass_override_label,
+    AUDIO_DELAY_MAX_SECS, AUDIO_DEVICE_EMPTY_MESSAGE, AUDIO_DEVICE_UNAVAILABLE_MESSAGE,
+    AudioOutputDeviceSelection, ChapterUi, PlayerCommand, PlayerMenu, PlayerTrack, PlayerUiState,
+    SUBTITLE_OFFSET_MAX_SECS, SUBTITLE_OFFSET_STEP_SECS, SubtitleSearchPhase, TrackId, TrackKind,
+    VideoAdjustments, audio_channel_layout_label, audio_output_device_label,
+    audio_output_device_label_for, audio_passthrough_label, audio_track_aria_label,
+    audio_track_descriptor, current_chapter_index, format_audio_delay,
+    format_audio_track_label_with_tracks, format_clock, format_subtitle_offset, format_subtitle_px,
+    format_subtitle_size_percent, format_video_brightness, format_video_contrast,
+    format_video_gamma, format_video_hue, format_video_pan, format_video_saturation,
+    format_volume_ceiling, replay_gain_label, sanitize_audio_delay, subtitle_ass_override_label,
     subtitle_background_color_label, subtitle_position_label, subtitle_text_color_label,
     video_aspect_is_default, video_aspect_label, video_crop_is_default, video_crop_label,
     video_deinterlace_is_default, video_deinterlace_label, video_flip_is_default, video_flip_label,
@@ -75,6 +79,36 @@ pub(crate) struct PlayerMenuSubtitleTrack {
     pub(crate) label: String,
     pub(crate) detail: String,
     pub(crate) selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct PlayerMenuAudioTrack {
+    pub(crate) index: usize,
+    pub(crate) id: TrackId,
+    pub(crate) label: String,
+    pub(crate) detail: String,
+    pub(crate) selected: bool,
+}
+
+impl PlayerMenuAudioTrack {
+    pub(crate) fn aria_label(&self) -> String {
+        audio_track_aria_label(&self.label, &self.detail)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct PlayerMenuAudioDevice {
+    pub(crate) selection: AudioOutputDeviceSelection,
+    pub(crate) label: String,
+    pub(crate) selected: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AudioDeviceListState {
+    Unavailable,
+    Empty,
+    Ready,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -241,6 +275,28 @@ pub(crate) struct PlayerMenuModel {
     pub(crate) audio_track_count: i32,
     pub(crate) audio_active: Option<usize>,
     pub(crate) audio_label: Option<String>,
+    pub(crate) audio_tracks: Vec<PlayerMenuAudioTrack>,
+    pub(crate) audio_delay_available: bool,
+    pub(crate) audio_delay_secs: f64,
+    pub(crate) audio_delay_label: String,
+    pub(crate) audio_delay_earlier_disabled: bool,
+    pub(crate) audio_delay_later_disabled: bool,
+    pub(crate) audio_device_available: bool,
+    pub(crate) audio_device_picker_open: bool,
+    pub(crate) audio_device_label: String,
+    pub(crate) audio_device_list_state: AudioDeviceListState,
+    pub(crate) audio_device_options: Vec<PlayerMenuAudioDevice>,
+    pub(crate) audio_device_message: Option<String>,
+    pub(crate) volume_ceiling_available: bool,
+    pub(crate) volume_ceiling_label: String,
+    pub(crate) replay_gain_available: bool,
+    pub(crate) replay_gain_label: String,
+    pub(crate) channel_layout_available: bool,
+    pub(crate) channel_layout_label: String,
+    pub(crate) passthrough_available: bool,
+    pub(crate) passthrough_label: String,
+    pub(crate) external_audio_available: bool,
+    pub(crate) audio_note: Option<String>,
     pub(crate) subtitle_available: bool,
     pub(crate) subtitles_enabled: bool,
     pub(crate) subtitle_tracks: Vec<PlayerMenuSubtitleTrack>,
@@ -306,6 +362,86 @@ impl PlayerMenuModel {
                 state.video_note.clone(),
             )
         });
+        let audio_caps = state.audio_capabilities;
+        let audio_prefs = state.effective_audio_preferences().sanitized();
+        let audio_tracks: Vec<PlayerMenuAudioTrack> = if is_tracks && audio_caps.rich_tracks {
+            state
+                .tracks
+                .iter()
+                .filter(|track| track.kind == TrackKind::Audio)
+                .enumerate()
+                .map(|(index, track)| {
+                    let (label, detail) = audio_track_descriptor(track, index);
+                    let selected = state
+                        .audio_active
+                        .map_or(track.selected, |active| active == index);
+                    PlayerMenuAudioTrack {
+                        index,
+                        id: track.id,
+                        label,
+                        detail,
+                        selected,
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let audio_device_available = is_tracks && audio_caps.output_device;
+        let audio_device_picker_open = audio_device_available && state.audio_device_picker_open;
+        let (audio_device_list_state, audio_device_options, audio_device_message) =
+            if audio_device_available {
+                match state.audio_observed.devices.as_deref() {
+                    None => (
+                        AudioDeviceListState::Unavailable,
+                        Vec::new(),
+                        Some(AUDIO_DEVICE_UNAVAILABLE_MESSAGE.to_string()),
+                    ),
+                    Some([]) => (
+                        AudioDeviceListState::Empty,
+                        Vec::new(),
+                        Some(AUDIO_DEVICE_EMPTY_MESSAGE.to_string()),
+                    ),
+                    Some(devices) => {
+                        let active_selection = state
+                            .audio_observed
+                            .device
+                            .as_ref()
+                            .unwrap_or(&audio_prefs.output_device);
+                        let auto_selection = AudioOutputDeviceSelection::Auto;
+                        let mut options = vec![PlayerMenuAudioDevice {
+                            selection: auto_selection.clone(),
+                            label: "Auto".to_string(),
+                            selected: active_selection.matches(&auto_selection),
+                        }];
+                        let mut seen: Vec<String> = Vec::new();
+                        for device in devices {
+                            let name = device.name.trim();
+                            if name.is_empty()
+                                || name.eq_ignore_ascii_case("auto")
+                                || seen
+                                    .iter()
+                                    .any(|seen_name| seen_name.eq_ignore_ascii_case(name))
+                            {
+                                continue;
+                            }
+                            seen.push(name.to_string());
+                            let selection = AudioOutputDeviceSelection::Named(name.to_string());
+                            let selected = active_selection.matches(&selection);
+                            options.push(PlayerMenuAudioDevice {
+                                selection,
+                                label: audio_output_device_label(device),
+                                selected,
+                            });
+                        }
+                        (AudioDeviceListState::Ready, options, None)
+                    }
+                }
+            } else {
+                (AudioDeviceListState::Unavailable, Vec::new(), None)
+            };
+        let audio_delay = sanitize_audio_delay(state.audio_delay_secs);
+        let audio_delay_available = is_tracks && audio_caps.delay;
         let selected_subtitle_id = state.selected_subtitle_track.or_else(|| {
             state
                 .tracks
@@ -424,6 +560,40 @@ impl PlayerMenuModel {
                 state.audio_track_count,
                 state.audio_active,
             ),
+            audio_tracks,
+            audio_delay_available,
+            audio_delay_secs: audio_delay,
+            audio_delay_label: format_audio_delay(audio_delay),
+            audio_delay_earlier_disabled: !state.can_embed
+                || !audio_caps.delay
+                || audio_delay <= -AUDIO_DELAY_MAX_SECS,
+            audio_delay_later_disabled: !state.can_embed
+                || !audio_caps.delay
+                || audio_delay >= AUDIO_DELAY_MAX_SECS,
+            audio_device_available,
+            audio_device_picker_open,
+            audio_device_label: audio_output_device_label_for(
+                state
+                    .audio_observed
+                    .device
+                    .as_ref()
+                    .unwrap_or(&audio_prefs.output_device),
+                state.audio_observed.devices.as_deref(),
+            ),
+            audio_device_list_state,
+            audio_device_options,
+            audio_device_message,
+            volume_ceiling_available: is_tracks && audio_caps.volume_ceiling,
+            volume_ceiling_label: format_volume_ceiling(audio_prefs.volume_ceiling_percent),
+            replay_gain_available: is_tracks && audio_caps.replay_gain,
+            replay_gain_label: replay_gain_label(audio_prefs.replay_gain).to_string(),
+            channel_layout_available: is_tracks && audio_caps.channel_layout,
+            channel_layout_label: audio_channel_layout_label(audio_prefs.channel_layout)
+                .to_string(),
+            passthrough_available: is_tracks && audio_caps.passthrough,
+            passthrough_label: audio_passthrough_label(audio_prefs.passthrough).to_string(),
+            external_audio_available: is_tracks && audio_caps.external_file,
+            audio_note: is_tracks.then(|| state.audio_note.clone()).flatten(),
             subtitle_available,
             subtitles_enabled: state.subtitles_enabled,
             subtitle_tracks,

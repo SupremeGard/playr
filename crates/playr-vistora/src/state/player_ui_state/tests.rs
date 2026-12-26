@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod audio;
 mod controls;
 mod drag;
 mod media;

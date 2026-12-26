@@ -35,6 +35,7 @@ impl PlayerSessionOverrides {
         PlayerPreferences {
             video: overrides.video.unwrap_or(defaults.video),
             subtitle_style: overrides.subtitle_style.unwrap_or(defaults.subtitle_style),
+            audio: defaults.audio,
             audio_effects: overrides.audio_effects.unwrap_or(defaults.audio_effects),
             playback: overrides.playback.unwrap_or(defaults.playback),
         }

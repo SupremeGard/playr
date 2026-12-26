@@ -3,6 +3,7 @@ pub(crate) mod metadata_resolution;
 pub(crate) mod mp4_layout;
 pub(crate) mod playback_decision;
 pub(crate) mod playback_service;
+pub(crate) mod player_audio;
 pub(crate) mod player_html;
 pub(crate) mod player_preferences;
 pub(crate) mod player_subtitle;

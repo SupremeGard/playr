@@ -1,6 +1,8 @@
 use super::super::state::player_ui_state::{
-    SubtitleStyle, TrackId, TrackKind, VideoAdjustments, next_audio_track, next_speed,
-    next_subtitle_offset, next_subtitle_size,
+    AudioChannelLayout, AudioOutputDeviceSelection, AudioPassthrough, AudioPreferences,
+    ReplayGainMode, SubtitleStyle, TrackId, TrackKind, VideoAdjustments, next_audio_channel_layout,
+    next_audio_delay, next_audio_passthrough, next_audio_track, next_replay_gain_mode, next_speed,
+    next_subtitle_offset, next_subtitle_size, next_volume_ceiling,
 };
 use super::PlayerShellState;
 
@@ -140,6 +142,83 @@ impl PlayerShellState {
         self.ui.audio_active = Some(index);
         self.player_audio_track_seed_pending = false;
         Some(index)
+    }
+
+    pub(crate) fn select_audio_track(&mut self, index: usize) -> bool {
+        let count = self
+            .ui
+            .tracks
+            .iter()
+            .filter(|track| track.kind == TrackKind::Audio)
+            .count();
+        if index >= count {
+            return false;
+        }
+        self.ui.audio_active = Some(index);
+        for (track_index, track) in self
+            .ui
+            .tracks
+            .iter_mut()
+            .filter(|track| track.kind == TrackKind::Audio)
+            .enumerate()
+        {
+            track.selected = track_index == index;
+        }
+        self.player_audio_track_seed_pending = false;
+        self.ui.audio_note = None;
+        true
+    }
+
+    pub(crate) fn adjust_audio_delay(&mut self, delta: f64) -> f64 {
+        let next = next_audio_delay(self.ui.audio_delay_secs, delta);
+        self.ui.audio_delay_secs = next;
+        self.ui.audio_note = None;
+        next
+    }
+
+    fn mutate_audio_preferences(
+        &mut self,
+        mutate: impl FnOnce(&mut AudioPreferences),
+    ) -> AudioPreferences {
+        let mut prefs = self.ui.effective_audio_preferences().sanitized();
+        mutate(&mut prefs);
+        let prefs = prefs.sanitized();
+        self.ui.preferences.audio = prefs.clone();
+        self.ui.audio_note = None;
+        prefs
+    }
+
+    pub(crate) fn cycle_volume_ceiling(&mut self) -> u32 {
+        let next =
+            next_volume_ceiling(self.ui.effective_audio_preferences().volume_ceiling_percent);
+        self.mutate_audio_preferences(|prefs| prefs.volume_ceiling_percent = next)
+            .volume_ceiling_percent
+    }
+
+    pub(crate) fn cycle_replay_gain(&mut self) -> ReplayGainMode {
+        let next = next_replay_gain_mode(self.ui.effective_audio_preferences().replay_gain);
+        self.mutate_audio_preferences(|prefs| prefs.replay_gain = next)
+            .replay_gain
+    }
+
+    pub(crate) fn cycle_audio_channels(&mut self) -> AudioChannelLayout {
+        let next = next_audio_channel_layout(self.ui.effective_audio_preferences().channel_layout);
+        self.mutate_audio_preferences(|prefs| prefs.channel_layout = next)
+            .channel_layout
+    }
+
+    pub(crate) fn cycle_audio_passthrough(&mut self) -> AudioPassthrough {
+        let next = next_audio_passthrough(self.ui.effective_audio_preferences().passthrough);
+        self.mutate_audio_preferences(|prefs| prefs.passthrough = next)
+            .passthrough
+    }
+
+    pub(crate) fn set_audio_output_device(
+        &mut self,
+        selection: AudioOutputDeviceSelection,
+    ) -> AudioOutputDeviceSelection {
+        self.mutate_audio_preferences(|prefs| prefs.output_device = selection)
+            .output_device
     }
 
     pub(crate) fn select_subtitle_track(&mut self, track_id: Option<TrackId>) -> bool {
@@ -529,6 +608,90 @@ mod tests {
             super::AudioSeed::Cleared
         );
         assert!(!state.player_audio_track_seed_pending);
+    }
+
+    #[test]
+    fn player_ctl_audio_settings_cycle_sanitize_select_and_delay_resets() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.ui = PlayerUiState {
+            audio_track_count: 2,
+            audio_active: Some(0),
+            tracks: vec![
+                crate::state::player_ui_state::PlayerTrack {
+                    id: TrackId(1),
+                    kind: TrackKind::Audio,
+                    selected: true,
+                    ..crate::state::player_ui_state::PlayerTrack::default()
+                },
+                crate::state::player_ui_state::PlayerTrack {
+                    id: TrackId(2),
+                    kind: TrackKind::Audio,
+                    ..crate::state::player_ui_state::PlayerTrack::default()
+                },
+            ],
+            ..PlayerUiState::default()
+        };
+        assert_eq!(ctl.cycle_volume_ceiling(), 150);
+        assert_eq!(
+            ctl.ui.preferences.audio.volume_ceiling_percent, 150,
+            "player ceiling changes update persisted defaults"
+        );
+        assert_eq!(ctl.cycle_volume_ceiling(), 200);
+        assert_eq!(ctl.cycle_volume_ceiling(), 100);
+        assert_eq!(
+            ctl.cycle_replay_gain(),
+            crate::state::player_ui_state::ReplayGainMode::Track
+        );
+        assert_eq!(
+            ctl.cycle_audio_channels(),
+            crate::state::player_ui_state::AudioChannelLayout::Mono
+        );
+        assert_eq!(
+            ctl.cycle_audio_passthrough(),
+            crate::state::player_ui_state::AudioPassthrough::Ac3
+        );
+        assert_eq!(
+            ctl.set_audio_output_device(AudioOutputDeviceSelection::Named("  auto ".to_string())),
+            AudioOutputDeviceSelection::Auto
+        );
+        assert_eq!(
+            ctl.set_audio_output_device(AudioOutputDeviceSelection::Named(" pulse ".to_string())),
+            AudioOutputDeviceSelection::Named("pulse".to_string())
+        );
+        assert_eq!(
+            ctl.ui.preferences.audio.output_device,
+            AudioOutputDeviceSelection::Named("pulse".to_string())
+        );
+
+        assert_eq!(ctl.adjust_audio_delay(0.05), 0.05);
+        assert_eq!(ctl.adjust_audio_delay(99.0), 10.0);
+        assert_eq!(ctl.adjust_audio_delay(-99.0), -10.0);
+        assert_eq!(ctl.ui.audio_delay_secs, -10.0);
+
+        assert!(ctl.select_audio_track(1));
+        assert_eq!(ctl.ui.audio_active, Some(1));
+        assert!(!ctl.ui.tracks[0].selected);
+        assert!(ctl.ui.tracks[1].selected);
+        assert!(!ctl.select_audio_track(2));
+        assert_eq!(ctl.ui.audio_active, Some(1));
+        ctl.ui.tracks.clear();
+        ctl.ui.audio_track_count = 3;
+        assert!(
+            !ctl.select_audio_track(0),
+            "selection requires an actual audio track row"
+        );
+        assert_eq!(ctl.ui.audio_active, Some(1));
+
+        ctl.ui.audio_delay_secs = 1.25;
+        let _ = ctl.reset_session(1.0);
+        assert_eq!(
+            ctl.ui.audio_delay_secs, 0.0,
+            "new sessions reset the per-video audio delay"
+        );
+        assert_eq!(
+            ctl.ui.preferences.audio,
+            crate::state::player_ui_state::AudioPreferences::default()
+        );
     }
 
     #[test]

@@ -1,3 +1,4 @@
+pub(crate) mod audio;
 mod chapters;
 mod info;
 mod media;
@@ -12,6 +13,22 @@ mod video_adjust;
 
 pub(crate) use crate::services::playback::player_preferences::{
     AssOverride, RgbaColor, SubtitlePosition,
+};
+pub(crate) use audio::{
+    AUDIO_DELAY_MAX_SECS, AUDIO_DELAY_STEP_SECS, AUDIO_DEVICE_EMPTY_MESSAGE,
+    AUDIO_DEVICE_GONE_MESSAGE, AUDIO_DEVICE_UNAVAILABLE_MESSAGE, AUDIO_EARLIER_LABEL,
+    AUDIO_LATER_LABEL, AudioCapabilities, AudioChannelLayout, AudioObserved, AudioOutputDevice,
+    AudioOutputDeviceSelection, AudioPassthrough, AudioPreferences, ReplayGainMode,
+    audio_channel_layout_label, audio_device_selection_available, audio_output_device_label,
+    audio_output_device_label_for, audio_passthrough_label, audio_track_aria_label,
+    audio_track_descriptor, format_audio_delay, format_volume_ceiling, next_audio_channel_layout,
+    next_audio_delay, next_audio_passthrough, next_replay_gain_mode, next_volume_ceiling,
+    replay_gain_label, sanitize_audio_delay,
+};
+#[cfg(any(test, feature = "native-player"))]
+pub(crate) use audio::{
+    audio_channel_layout_mpv_value, audio_device_mpv_value, audio_passthrough_mpv_value,
+    replay_gain_mpv_value, sanitize_volume_ceiling,
 };
 #[cfg(test)]
 pub(crate) use chapters::ab_loop_target;
@@ -33,11 +50,14 @@ pub(crate) use media::{
     subtitle_background_color_label, subtitle_position_label, subtitle_text_color_label,
 };
 #[cfg(test)]
+pub(crate) use menu::AudioDeviceListState;
+#[cfg(test)]
 pub(crate) use menu::format_loop_status;
 pub(crate) use menu::{
-    PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, PlayerMenuSubtitleSearchResult,
-    PlayerMenuSubtitleTrack, PlayerMenuVideo, SubtitleSearchPhaseKind, parse_menu_action,
-    subtitle_search_result_aria_label, subtitle_search_result_detail,
+    PlayerMenuAudioDevice, PlayerMenuAudioTrack, PlayerMenuChapter, PlayerMenuKind,
+    PlayerMenuModel, PlayerMenuSubtitleSearchResult, PlayerMenuSubtitleTrack, PlayerMenuVideo,
+    SubtitleSearchPhaseKind, parse_menu_action, subtitle_search_result_aria_label,
+    subtitle_search_result_detail,
 };
 #[cfg(test)]
 pub(crate) use preferences::{

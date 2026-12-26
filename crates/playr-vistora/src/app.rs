@@ -213,6 +213,7 @@ pub(crate) struct PageHandlers {
     pub(crate) subtitle_delay_down: pages::settings::SettingsHandler,
     pub(crate) subtitle_delay_up: pages::settings::SettingsHandler,
     pub(crate) subtitle_style: pages::settings::SubtitleStyleHandlers,
+    pub(crate) audio_settings: pages::settings::AudioSettingsHandlers,
     pub(crate) report: pages::details::ReportHandler,
     pub(crate) rate: pages::details::RatingHandler,
     pub(crate) player: pages::player::PlayerHandler,

@@ -95,6 +95,19 @@ fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppCo
     state.settings.player_preferences.subtitle_style.position =
         crate::state::player_ui_state::SubtitlePosition::Middle;
     state.settings.player_preferences.subtitle_style.outline_px = 2.0;
+    state.settings.player_preferences.audio.output_device =
+        crate::state::player_ui_state::AudioOutputDeviceSelection::Named("pulse".to_string());
+    state
+        .settings
+        .player_preferences
+        .audio
+        .volume_ceiling_percent = 150;
+    state.settings.player_preferences.audio.replay_gain =
+        crate::state::player_ui_state::ReplayGainMode::Track;
+    state.settings.player_preferences.audio.channel_layout =
+        crate::state::player_ui_state::AudioChannelLayout::Stereo;
+    state.settings.player_preferences.audio.passthrough =
+        crate::state::player_ui_state::AudioPassthrough::Ac3Dts;
     state.settings.catalog_filters = super::CatalogFilters {
         genres: vec!["Drama".to_string()],
         min_rating: Some(7.0),
@@ -178,6 +191,27 @@ fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppCo
         "typed subtitle style defaults are preserved"
     );
     assert_eq!(settings.player_preferences.subtitle_style.outline_px, 2.0);
+    assert_eq!(
+        settings.player_preferences.audio.output_device,
+        crate::state::player_ui_state::AudioOutputDeviceSelection::Named("pulse".to_string()),
+        "typed audio output device defaults are preserved"
+    );
+    assert_eq!(
+        settings.player_preferences.audio.volume_ceiling_percent,
+        150
+    );
+    assert_eq!(
+        settings.player_preferences.audio.replay_gain,
+        crate::state::player_ui_state::ReplayGainMode::Track
+    );
+    assert_eq!(
+        settings.player_preferences.audio.channel_layout,
+        crate::state::player_ui_state::AudioChannelLayout::Stereo
+    );
+    assert_eq!(
+        settings.player_preferences.audio.passthrough,
+        crate::state::player_ui_state::AudioPassthrough::Ac3Dts
+    );
     assert_eq!(
         settings.catalog_filters, filters_before,
         "the in-memory filter set is preserved"

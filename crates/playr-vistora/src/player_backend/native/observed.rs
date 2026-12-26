@@ -1,10 +1,14 @@
 use std::cmp::Ordering;
 
 use super::ffi::{Mpv, NodeValue};
-use crate::state::player_ui_state::{ChapterUi, MediaInfo, PlayerTrack, TrackId, TrackKind};
+use crate::state::player_ui_state::{
+    AudioOutputDevice, AudioOutputDeviceSelection, ChapterUi, MediaInfo, PlayerTrack, TrackId,
+    TrackKind,
+};
 
 pub(crate) const MAX_TRACKS: usize = 64;
 pub(crate) const MAX_CHAPTERS: usize = 512;
+pub(crate) const MAX_AUDIO_DEVICES: usize = 64;
 const MAX_TRACK_COUNT: i64 = 64;
 
 pub(crate) const OBSERVED_PROPERTIES: &[&str] = &[
@@ -44,6 +48,13 @@ pub(crate) const OBSERVED_PROPERTIES: &[&str] = &[
     "colormatrix-primaries",
     "colormatrix-gamma",
     "colormatrix-input-range",
+    "audio-device-list",
+    "audio-device",
+    "volume-max",
+    "replaygain",
+    "audio-channels",
+    "audio-spdif",
+    "audio-delay",
 ];
 
 pub(crate) fn observe_properties(mpv: &Mpv) {
@@ -182,6 +193,33 @@ pub(crate) fn parse_tracks(
     tracks
 }
 
+pub(crate) fn parse_audio_device_list(node: Option<&NodeValue>) -> Option<Vec<AudioOutputDevice>> {
+    let Some(NodeValue::Array(entries)) = node else {
+        return None;
+    };
+    let mut devices: Vec<AudioOutputDevice> = Vec::new();
+    for entry in entries.iter().take(MAX_AUDIO_DEVICES) {
+        let NodeValue::Map(fields) = entry else {
+            continue;
+        };
+        let Some(name) = map_string(fields, "name") else {
+            continue;
+        };
+        if name.is_empty() || devices.iter().any(|device| device.name == name) {
+            continue;
+        }
+        let device = AudioOutputDevice {
+            name,
+            description: map_string(fields, "description").unwrap_or_default(),
+            driver: map_string(fields, "driver"),
+        };
+        if let Some(device) = device.sanitized() {
+            devices.push(device);
+        }
+    }
+    Some(devices)
+}
+
 pub(crate) fn parse_chapters(node: Option<&NodeValue>) -> Vec<ChapterUi> {
     let Some(NodeValue::Array(entries)) = node else {
         return Vec::new();
@@ -255,6 +293,13 @@ pub(crate) struct ObservedProperties {
     pub(super) colormatrix_primaries: Option<String>,
     pub(super) colormatrix_gamma: Option<String>,
     pub(super) colormatrix_input_range: Option<String>,
+    pub(super) audio_device_list: Option<NodeValue>,
+    pub(super) audio_device: Option<AudioOutputDeviceSelection>,
+    pub(super) volume_max: Option<f64>,
+    pub(super) replaygain: Option<String>,
+    pub(super) audio_channels: Option<String>,
+    pub(super) audio_spdif: Option<String>,
+    pub(super) audio_delay: Option<f64>,
 }
 
 impl ObservedProperties {
@@ -298,6 +343,16 @@ impl ObservedProperties {
             "colormatrix-input-range" => {
                 self.colormatrix_input_range = node_string(&value);
             }
+            "audio-device-list" => self.audio_device_list = non_none(value),
+            "audio-device" => {
+                self.audio_device =
+                    node_string(&value).map(|raw| AudioOutputDeviceSelection::from_raw(&raw));
+            }
+            "volume-max" => self.volume_max = node_f64(&value),
+            "replaygain" => self.replaygain = node_string(&value),
+            "audio-channels" => self.audio_channels = node_string(&value),
+            "audio-spdif" => self.audio_spdif = node_string(&value),
+            "audio-delay" => self.audio_delay = node_f64(&value),
             _ => {}
         }
     }
@@ -838,5 +893,109 @@ mod tests {
         assert_eq!(properties.secondary_sid, None);
         properties.apply("secondary-sid", NodeValue::None);
         assert_eq!(properties.secondary_sid, None);
+    }
+
+    #[test]
+    fn observed_property_cache_tracks_audio_properties() {
+        for property in [
+            "audio-device-list",
+            "audio-device",
+            "volume-max",
+            "replaygain",
+            "audio-channels",
+            "audio-spdif",
+            "audio-delay",
+        ] {
+            assert!(
+                OBSERVED_PROPERTIES.contains(&property),
+                "missing observed property {property}"
+            );
+        }
+        let mut properties = ObservedProperties::default();
+        properties.apply(
+            "audio-device-list",
+            NodeValue::Array(vec![map(&[
+                ("name", NodeValue::String("auto".to_string())),
+                ("description", NodeValue::String("Autoselect".to_string())),
+            ])]),
+        );
+        properties.apply("audio-device", NodeValue::String("pulse".to_string()));
+        properties.apply("volume-max", NodeValue::Float(150.0));
+        properties.apply("replaygain", NodeValue::String("track".to_string()));
+        properties.apply("audio-channels", NodeValue::String("stereo".to_string()));
+        properties.apply("audio-spdif", NodeValue::String("ac3,dts".to_string()));
+        properties.apply("audio-delay", NodeValue::Float(-0.05));
+        assert!(properties.audio_device_list.is_some());
+        assert_eq!(
+            properties.audio_device,
+            Some(AudioOutputDeviceSelection::Named("pulse".to_string()))
+        );
+        properties.apply("audio-device", NodeValue::String("auto".to_string()));
+        assert_eq!(
+            properties.audio_device,
+            Some(AudioOutputDeviceSelection::Auto)
+        );
+        properties.apply("audio-device", NodeValue::String("pulse".to_string()));
+        assert_eq!(properties.volume_max, Some(150.0));
+        assert_eq!(properties.replaygain.as_deref(), Some("track"));
+        assert_eq!(properties.audio_channels.as_deref(), Some("stereo"));
+        assert_eq!(properties.audio_spdif.as_deref(), Some("ac3,dts"));
+        assert_eq!(properties.audio_delay, Some(-0.05));
+        properties.apply("audio-device-list", NodeValue::None);
+        properties.apply("audio-device", NodeValue::None);
+        assert_eq!(properties.audio_device_list, None);
+        assert_eq!(properties.audio_device, None);
+    }
+
+    #[test]
+    fn parse_audio_device_list_handles_auto_empty_duplicates_and_invalid_nodes() {
+        assert_eq!(parse_audio_device_list(None), None);
+        assert_eq!(
+            parse_audio_device_list(Some(&NodeValue::String("bad".to_string()))),
+            None
+        );
+        assert_eq!(
+            parse_audio_device_list(Some(&NodeValue::Array(Vec::new()))),
+            Some(Vec::new())
+        );
+        let node = NodeValue::Array(vec![
+            map(&[
+                ("name", NodeValue::String("auto".to_string())),
+                ("description", NodeValue::String("Autoselect".to_string())),
+            ]),
+            map(&[
+                ("name", NodeValue::String("pulse".to_string())),
+                ("description", NodeValue::String("Speakers".to_string())),
+                ("driver", NodeValue::String("pulse".to_string())),
+            ]),
+            map(&[("name", NodeValue::String("pulse".to_string()))]),
+            map(&[("description", NodeValue::String("missing name".to_string()))]),
+            NodeValue::String("garbage".to_string()),
+            map(&[
+                ("name", NodeValue::String("  hdmi\n ".to_string())),
+                ("description", NodeValue::String(String::new())),
+            ]),
+        ]);
+        let devices = parse_audio_device_list(Some(&node)).expect("device list parsed");
+        assert_eq!(
+            devices,
+            vec![
+                AudioOutputDevice {
+                    name: "auto".to_string(),
+                    description: "Autoselect".to_string(),
+                    driver: None,
+                },
+                AudioOutputDevice {
+                    name: "pulse".to_string(),
+                    description: "Speakers".to_string(),
+                    driver: Some("pulse".to_string()),
+                },
+                AudioOutputDevice {
+                    name: "hdmi".to_string(),
+                    description: String::new(),
+                    driver: None,
+                },
+            ]
+        );
     }
 }
