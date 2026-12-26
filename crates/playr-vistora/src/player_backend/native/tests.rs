@@ -57,6 +57,10 @@ fn track_node(kind: &str, id: i64) -> NodeValue {
     ])
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one fixture reports every native observed field including subtitle tracks"
+)]
 fn full_observations() -> NativeObservations {
     NativeObservations {
         source_token: 4,
@@ -98,6 +102,32 @@ fn full_observations() -> NativeObservations {
                 language: Some("eng".to_string()),
                 codec: Some("ac3".to_string()),
                 external_path: Some("/tmp/commentary.ac3".to_string()),
+                rotation: None,
+                width: None,
+                height: None,
+                albumart: false,
+                selected: true,
+            },
+            PlayerTrack {
+                id: TrackId(5),
+                kind: TrackKind::Subtitle,
+                title: Some("English".to_string()),
+                language: Some("eng".to_string()),
+                codec: Some("subrip".to_string()),
+                external_path: None,
+                rotation: None,
+                width: None,
+                height: None,
+                albumart: false,
+                selected: false,
+            },
+            PlayerTrack {
+                id: TrackId(6),
+                kind: TrackKind::Subtitle,
+                title: Some("English SDH".to_string()),
+                language: Some("eng".to_string()),
+                codec: Some("ass".to_string()),
+                external_path: None,
                 rotation: None,
                 width: None,
                 height: None,
@@ -177,13 +207,19 @@ fn native_observations_map_into_player_snapshot_fields() {
     assert_eq!(snapshot.rate, Some(1.5));
     assert_eq!(snapshot.idle_ms, None);
     let tracks = snapshot.tracks.as_deref().expect("rich tracks parsed");
-    assert_eq!(tracks.len(), 2);
+    assert_eq!(tracks.len(), 4);
     assert_eq!(tracks[0].rotation, Some(90));
     assert_eq!(tracks[1].title.as_deref(), Some("Commentary"));
     assert_eq!(
         tracks[1].external_path.as_deref(),
         Some("/tmp/commentary.ac3")
     );
+    assert_eq!(tracks[2].kind, TrackKind::Subtitle);
+    assert_eq!(tracks[2].codec.as_deref(), Some("subrip"));
+    assert!(!tracks[2].selected);
+    assert_eq!(tracks[3].kind, TrackKind::Subtitle);
+    assert_eq!(tracks[3].codec.as_deref(), Some("ass"));
+    assert!(tracks[3].selected);
     assert_eq!(
         snapshot.chapters.as_deref(),
         Some(
@@ -322,6 +358,11 @@ fn native_observations_payload_reports_subtitle_track_fields() {
     assert_eq!(payload["sc"], 2);
     assert_eq!(payload["sa"], 1);
     assert_eq!(payload["subEnabled"], false);
+    let tracks = payload["tracks"].as_array().expect("tracks array");
+    assert_eq!(tracks.len(), 4);
+    assert_eq!(tracks[3]["kind"], "subtitle");
+    assert_eq!(tracks[3]["codec"], "ass");
+    assert_eq!(tracks[3]["selected"], true);
 
     let unknown = NativeObservations::default();
     let payload: serde_json::Value =
@@ -551,6 +592,7 @@ fn native_backend_defaults_and_source_mismatch_are_safe() {
     assert!(capabilities.supports(PlayerCapability::MediaInfo));
     assert!(capabilities.supports(PlayerCapability::SubtitleTrackSelection));
     assert!(capabilities.supports(PlayerCapability::SecondarySubtitleTrack));
+    assert!(capabilities.supports(PlayerCapability::DirectSubtitleSources));
     assert!(backend.take_ipc_commands().is_none());
     assert!(backend.request_state_poll().is_none());
     assert!(matches!(
@@ -862,6 +904,37 @@ fn native_track_selection_maps_to_mpv_properties() {
         Some(TrackPropertyChange::Clear {
             property: "secondary-sid",
         })
+    );
+}
+
+#[test]
+fn native_subtitle_snapshot_reconciles_available_enabled_and_active_track() {
+    let mut backend = NativeBackend::new(PresentationMode::Auto);
+    let payload = PlayerStatePayload::new(full_observations().payload_json());
+    let snapshot = decoded_snapshot(decode_payload(&mut backend, Some(payload)));
+    let mut state = crate::state::player_ui_state::PlayerUiState::default();
+    let mut completed = false;
+    let mut rate = 1.0f32;
+    crate::player_snapshot::reconcile_player_snapshot_fields(
+        &mut state,
+        &snapshot,
+        &mut completed,
+        &mut rate,
+        true,
+    );
+    assert!(state.subtitle_available);
+    assert!(
+        !state.subtitles_enabled,
+        "subEnabled=false from mpv hides subtitles while keeping the active track"
+    );
+    assert_eq!(state.selected_subtitle_track, Some(TrackId(6)));
+    assert_eq!(
+        state
+            .tracks
+            .iter()
+            .filter(|track| track.kind == TrackKind::Subtitle)
+            .count(),
+        2
     );
 }
 

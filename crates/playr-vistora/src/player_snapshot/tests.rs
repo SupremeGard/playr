@@ -661,6 +661,66 @@ fn reconcile_promotes_subtitle_availability_and_tracks_visibility_safely() {
 }
 
 #[test]
+fn reconcile_promotes_subtitle_tracks_and_active_selection() {
+    let mut state = PlayerUiState::default();
+    let mut completed = false;
+    let mut rate = 1.0f32;
+    let snap = parse_player_snapshot(&serde_json::json!({
+        "subEnabled": true,
+        "tracks": [
+            { "id": 1, "kind": "video", "selected": true },
+            {
+                "id": 5, "kind": "subtitle", "title": "English",
+                "language": "eng", "codec": "ass", "selected": true
+            },
+            {
+                "id": 8, "kind": "subtitle", "title": "French",
+                "language": "fra", "codec": "subrip",
+                "external_path": "/tmp/movie.fr.srt", "selected": false
+            }
+        ]
+    }));
+    reconcile_player_snapshot_fields(&mut state, &snap, &mut completed, &mut rate, true);
+    assert!(
+        state.subtitle_available,
+        "embedded subtitle tracks in a native snapshot make subtitles available"
+    );
+    assert!(state.subtitles_enabled);
+    assert_eq!(state.selected_subtitle_track, Some(TrackId(5)));
+    assert_eq!(state.tracks.len(), 3);
+    assert_eq!(state.tracks[1].codec.as_deref(), Some("ass"));
+
+    let mut indexed = PlayerUiState::default();
+    let snap = parse_player_snapshot(&serde_json::json!({
+        "sc": 2, "sa": 1, "subEnabled": false,
+        "tracks": [
+            { "id": 5, "kind": "subtitle", "selected": false },
+            { "id": 8, "kind": "subtitle", "selected": false }
+        ]
+    }));
+    reconcile_player_snapshot_fields(&mut indexed, &snap, &mut completed, &mut rate, true);
+    assert_eq!(
+        indexed.selected_subtitle_track,
+        Some(TrackId(8)),
+        "active subtitle index falls back to the matching track id"
+    );
+    assert!(!indexed.subtitles_enabled);
+    assert!(indexed.subtitle_available);
+
+    let mut cleared = PlayerUiState {
+        selected_subtitle_track: Some(TrackId(5)),
+        subtitle_available: true,
+        ..PlayerUiState::default()
+    };
+    let no_tracks = parse_player_snapshot(&serde_json::json!({ "tracks": [] }));
+    reconcile_player_snapshot_fields(&mut cleared, &no_tracks, &mut completed, &mut rate, true);
+    assert_eq!(
+        cleared.selected_subtitle_track, None,
+        "a track list without subtitles clears the active subtitle track"
+    );
+}
+
+#[test]
 fn reconcile_applies_audio_and_rate_to_ui_state() {
     let mut state = PlayerUiState::new("Dark");
     let mut completed = false;

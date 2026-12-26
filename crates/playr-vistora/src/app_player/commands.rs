@@ -11,7 +11,7 @@ use super::super::navigation::Page;
 use super::super::player_backend::{PlayerLoopAction, TrackSelection};
 use super::super::player_shell::{ChromePhase, HoldClick, HoldInput};
 use super::super::state::player_ui_state::{
-    PlayerCommand, PlayerMenu, SeekDragEvent, display_fraction,
+    PlayerCommand, PlayerMenu, SeekDragEvent, TrackId, display_fraction,
 };
 
 enum TransportCommand {
@@ -22,6 +22,7 @@ enum TransportCommand {
     SetVolume(f32),
     ToggleMute,
     ToggleSubtitles,
+    SelectSubtitleTrack(Option<TrackId>),
     AdjustSubtitleOffset(f64),
     CycleSubtitleSize,
 }
@@ -79,6 +80,9 @@ impl PlayerCommandGroup {
             }
             PlayerCommand::ToggleMute => Self::Transport(TransportCommand::ToggleMute),
             PlayerCommand::ToggleSubtitles => Self::Transport(TransportCommand::ToggleSubtitles),
+            PlayerCommand::SelectSubtitleTrack(track_id) => {
+                Self::Transport(TransportCommand::SelectSubtitleTrack(track_id))
+            }
             PlayerCommand::AdjustSubtitleOffset(delta) => {
                 Self::Transport(TransportCommand::AdjustSubtitleOffset(delta))
             }
@@ -358,6 +362,22 @@ impl VistoraView {
             }
             TransportCommand::ToggleSubtitles => {
                 let enabled = self.player_ctl.toggle_subtitles();
+                if enabled && let Some(track_id) = self.player_ctl.ensure_subtitle_track_selected()
+                {
+                    self.player_ctl.backend.select_track(
+                        TrackSelection::Subtitle {
+                            track_id: Some(track_id),
+                        },
+                        cx,
+                    );
+                }
+                self.player_ctl.backend.set_subtitles(enabled, cx);
+            }
+            TransportCommand::SelectSubtitleTrack(track_id) => {
+                let enabled = self.player_ctl.select_subtitle_track(track_id);
+                self.player_ctl
+                    .backend
+                    .select_track(TrackSelection::Subtitle { track_id }, cx);
                 self.player_ctl.backend.set_subtitles(enabled, cx);
             }
             TransportCommand::AdjustSubtitleOffset(delta) => {

@@ -48,6 +48,220 @@ pub(crate) struct LocalSubtitleChoice {
     pub(crate) lang: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SidecarLanguage {
+    display: String,
+    base: String,
+    region: Option<String>,
+}
+
+const LANGUAGE_ALIASES: &[(&str, &[&str])] = &[
+    ("af", &["afr", "afrikaans"]),
+    ("ar", &["ara", "arabic"]),
+    ("bg", &["bul", "bulgarian"]),
+    ("bn", &["ben", "bengali"]),
+    ("cs", &["ces", "cze", "czech"]),
+    ("da", &["dan", "danish"]),
+    ("de", &["deu", "ger", "german"]),
+    ("el", &["ell", "gre", "greek"]),
+    ("en", &["eng", "english"]),
+    ("es", &["spa", "spanish", "castilian"]),
+    ("et", &["est", "estonian"]),
+    ("fa", &["fas", "per", "persian", "farsi"]),
+    ("fi", &["fin", "finnish"]),
+    ("fr", &["fra", "fre", "french"]),
+    ("he", &["heb", "hebrew", "iw"]),
+    ("hi", &["hin", "hindi"]),
+    ("hr", &["hrv", "croatian"]),
+    ("hu", &["hun", "hungarian"]),
+    ("id", &["ind", "indonesian"]),
+    ("it", &["ita", "italian"]),
+    ("ja", &["jpn", "japanese"]),
+    ("ko", &["kor", "korean"]),
+    ("lt", &["lit", "lithuanian"]),
+    ("lv", &["lav", "latvian"]),
+    ("ms", &["msa", "may", "malay"]),
+    ("nl", &["nld", "dut", "dutch"]),
+    ("no", &["nor", "norwegian"]),
+    ("pl", &["pol", "polish"]),
+    ("pt", &["por", "portuguese"]),
+    ("ro", &["ron", "rum", "romanian"]),
+    ("ru", &["rus", "russian"]),
+    ("sk", &["slk", "slo", "slovak"]),
+    ("sl", &["slv", "slovenian"]),
+    ("sr", &["srp", "serbian"]),
+    ("sv", &["swe", "swedish"]),
+    ("ta", &["tam", "tamil"]),
+    ("te", &["tel", "telugu"]),
+    ("th", &["tha", "thai"]),
+    ("tl", &["tgl", "tagalog", "fil", "filipino"]),
+    ("tr", &["tur", "turkish"]),
+    ("uk", &["ukr", "ukrainian"]),
+    ("vi", &["vie", "vietnamese"]),
+    ("zh", &["zho", "chi", "chinese", "mandarin", "cantonese"]),
+];
+
+const SIDECAR_QUALIFIERS: &[&str] = &[
+    "sdh",
+    "forced",
+    "default",
+    "cc",
+    "closedcaptions",
+    "hi",
+    "dub",
+    "dubbed",
+    "track",
+    "full",
+];
+
+fn basename(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
+}
+
+fn canonical_language_base(token: &str) -> Option<String> {
+    let lower = token.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if let Some((canonical, _)) = LANGUAGE_ALIASES
+        .iter()
+        .find(|(canonical, aliases)| *canonical == lower || aliases.contains(&lower.as_str()))
+    {
+        return Some((*canonical).to_string());
+    }
+    ((2..=3).contains(&lower.len()) && lower.bytes().all(|byte| byte.is_ascii_alphabetic()))
+        .then_some(lower)
+}
+
+fn is_region_segment(segment: &str) -> bool {
+    segment.len() == 2 && segment.bytes().all(|byte| byte.is_ascii_alphabetic())
+}
+
+fn parse_language_key(raw: &str) -> Option<SidecarLanguage> {
+    let normalized = raw.trim().replace('_', "-").to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    let mut parts = normalized.split('-');
+    let first = parts.next()?;
+    let base = canonical_language_base(first)?;
+    let region = match (parts.next(), parts.next()) {
+        (None, _) => None,
+        (Some(region), None) if is_region_segment(region) => Some(region.to_ascii_uppercase()),
+        _ => return None,
+    };
+    let display = region
+        .as_deref()
+        .map_or_else(|| base.clone(), |region| format!("{base}-{region}"));
+    Some(SidecarLanguage {
+        display,
+        base,
+        region,
+    })
+}
+
+fn fuzzy_sidecar_language(name: &str) -> Option<SidecarLanguage> {
+    let base = basename(name);
+    let stem = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
+    let lower = stem.to_ascii_lowercase();
+    let mut tokens: Vec<&str> = lower
+        .split(|ch: char| {
+            ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '.' | '_' | '(' | ')' | '[' | ']' | '{' | '}' | '+' | ',' | ';' | '~' | '='
+                )
+        })
+        .filter(|token| !token.is_empty())
+        .collect();
+    while tokens
+        .last()
+        .is_some_and(|token| SIDECAR_QUALIFIERS.contains(token))
+    {
+        tokens.pop();
+    }
+    if tokens.is_empty() {
+        return None;
+    }
+    if tokens.len() >= 3 {
+        let region = tokens[tokens.len() - 1];
+        let language = tokens[tokens.len() - 2];
+        if is_region_segment(region) && parse_language_key(language).is_some() {
+            let joined = format!("{language}-{region}");
+            if let Some(key) = parse_language_key(&joined) {
+                return Some(key);
+            }
+        }
+    }
+    let last = *tokens.last()?;
+    trailing_language_token(last, tokens.len() >= 2)
+}
+
+fn trailing_language_token(token: &str, has_prefix: bool) -> Option<SidecarLanguage> {
+    if let Some(key) = parse_language_key(token) {
+        return has_prefix.then_some(key);
+    }
+    let parts: Vec<&str> = token.split('-').filter(|part| !part.is_empty()).collect();
+    if parts.len() >= 3 {
+        let joined = format!("{}-{}", parts[parts.len() - 2], parts[parts.len() - 1]);
+        if let Some(key) = parse_language_key(&joined) {
+            return Some(key);
+        }
+    }
+    if parts.len() >= 2 {
+        let last = *parts.last()?;
+        if let Some(key) = parse_language_key(last) {
+            return Some(key);
+        }
+    }
+    None
+}
+
+fn is_sidecar_qualifier(tag: &str) -> bool {
+    SIDECAR_QUALIFIERS
+        .iter()
+        .any(|qualifier| qualifier.eq_ignore_ascii_case(tag))
+}
+
+fn sidecar_language_from_name(name: &str) -> Option<SidecarLanguage> {
+    if let Some(tag) = subtitle_lang_tag_for(name) {
+        if !is_sidecar_qualifier(&tag) {
+            let mut key = parse_language_key(&tag)?;
+            key.display = tag;
+            return Some(key);
+        }
+        if let Some(key) = fuzzy_sidecar_language(name) {
+            return Some(key);
+        }
+        return None;
+    }
+    fuzzy_sidecar_language(name)
+}
+
+fn sidecar_language_info(path: &Path) -> Option<SidecarLanguage> {
+    let name = path.file_name()?.to_str()?;
+    sidecar_language_from_name(name)
+}
+
+#[must_use]
+pub(crate) fn sidecar_language_tag(name: &str) -> Option<String> {
+    sidecar_language_from_name(name).map(|language| language.display)
+}
+
+fn language_matches(preferred: &SidecarLanguage, candidate: &SidecarLanguage) -> bool {
+    if preferred.base != candidate.base {
+        return false;
+    }
+    match (&preferred.region, &candidate.region) {
+        (None, _) | (Some(_), None) => true,
+        (Some(preferred), Some(candidate)) => preferred.eq_ignore_ascii_case(candidate),
+    }
+}
+
+fn exact_language_matches(preferred: &SidecarLanguage, candidate: &SidecarLanguage) -> bool {
+    preferred.base == candidate.base && preferred.region == candidate.region
+}
+
 #[must_use]
 pub(crate) fn select_local_sidecar(
     sidecars: &[PathBuf],
@@ -63,36 +277,49 @@ pub(crate) fn select_local_sidecar(
     let Some(preferred) = preferred else {
         return Some(LocalSubtitleChoice {
             path: first.clone(),
-            lang: sidecar_lang(first),
+            lang: sidecar_language_tag_for(first),
         });
     };
+    let wanted = parse_language_key(preferred);
     let mut untagged: Option<&PathBuf> = None;
+    let mut fuzzy: Option<&PathBuf> = None;
     for path in sidecars {
-        match sidecar_lang(path) {
-            Some(tag) if tag.eq_ignore_ascii_case(preferred) => {
-                return Some(LocalSubtitleChoice {
-                    path: path.clone(),
-                    lang: Some(tag),
-                });
+        let Some(candidate) = sidecar_language_info(path) else {
+            if untagged.is_none() {
+                untagged = Some(path);
             }
-            Some(_) => {}
-            None => {
-                if untagged.is_none() {
-                    untagged = Some(path);
-                }
-            }
+            continue;
+        };
+        let Some(wanted) = wanted.as_ref() else {
+            continue;
+        };
+        if exact_language_matches(wanted, &candidate) {
+            return Some(LocalSubtitleChoice {
+                path: path.clone(),
+                lang: Some(candidate.display),
+            });
+        }
+        if fuzzy.is_none() && language_matches(wanted, &candidate) {
+            fuzzy = Some(path);
         }
     }
-    untagged.map(|path| LocalSubtitleChoice {
-        path: path.clone(),
-        lang: None,
-    })
+    fuzzy
+        .map(|path| LocalSubtitleChoice {
+            path: path.clone(),
+            lang: sidecar_language_tag_for(path),
+        })
+        .or_else(|| {
+            untagged.map(|path| LocalSubtitleChoice {
+                path: path.clone(),
+                lang: None,
+            })
+        })
 }
 
-fn sidecar_lang(path: &Path) -> Option<String> {
+fn sidecar_language_tag_for(path: &Path) -> Option<String> {
     path.file_name()
         .and_then(|name| name.to_str())
-        .and_then(subtitle_lang_tag_for)
+        .and_then(sidecar_language_tag)
 }
 
 #[must_use]

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     MediaInfo, PlayerPreferences, PlayerSessionOverrides, PlayerTrack, SeekDragEvent,
-    SeekDragState, ab_marker_after_set,
+    SeekDragState, TrackId, ab_marker_after_set,
 };
 
 /// Transport command emitted by the player controls (shell executes it).
@@ -50,6 +50,7 @@ pub(crate) enum PlayerCommand {
     CycleSpeed,
     /// Cycle to the next audio track (only when more than one exists).
     CycleAudioTrack,
+    SelectSubtitleTrack(Option<TrackId>),
     /// Play the verified next episode (only for episode items with a
     /// verified next in the loaded/resolved list).
     NextEpisode,
@@ -199,6 +200,7 @@ pub struct PlayerUiState {
     pub subtitle_available: bool,
     /// Whether subtitles are currently shown.
     pub subtitles_enabled: bool,
+    pub(crate) selected_subtitle_track: Option<TrackId>,
     /// Current subtitle cue offset in seconds (`±10`, 0.5 steps).
     pub subtitle_offset_secs: f64,
     /// Current subtitle size percent (100/125/150 cycle).
@@ -276,6 +278,7 @@ impl PlayerUiState {
             buffering: false,
             subtitle_available: false,
             subtitles_enabled: true,
+            selected_subtitle_track: None,
             subtitle_offset_secs: 0.0,
             subtitle_size_percent: 100,
             subtitle_note: None,

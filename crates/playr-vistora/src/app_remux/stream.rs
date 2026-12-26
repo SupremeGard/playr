@@ -161,7 +161,7 @@ fn start_prepared_progressive(
         session,
         events,
         cleanup_path: None,
-        copied_vtt: None,
+        subtitle_source: None,
         local_subtitle_temp: None,
         subtitle_error: None,
         input,
@@ -279,7 +279,7 @@ fn prepare_stream(
     } else {
         progressive::options_for_metadata(&metadata, None)
     };
-    let (cleanup_path, copied_vtt, subtitle_error) =
+    let (cleanup_path, subtitle_source, subtitle_error) =
         prepare_stream_subtitle(&input, subtitle_path.as_deref());
     let mut prepared = match start_prepared_progressive(input, plan, options, metadata, cancel) {
         Ok(prepared) => prepared,
@@ -291,7 +291,7 @@ fn prepare_stream(
         }
     };
     prepared.cleanup_path = cleanup_path;
-    prepared.copied_vtt = copied_vtt;
+    prepared.subtitle_source = subtitle_source;
     prepared.subtitle_error = subtitle_error;
     prepared.source_proxy = source_proxy;
     Ok(PreparedRemux::Progressive(Box::new(prepared)))
@@ -445,10 +445,10 @@ impl VistoraView {
         match result {
             Ok(mp4_path) => {
                 let mut subtitle_error = subtitles.error;
-                let mut copied_vtt = None;
+                let mut subtitle_source = None;
                 if let Some(source) = subtitles.path.as_deref() {
                     match remux_service::copy_remux_subtitle(&mp4_path, source) {
-                        Ok(path) => copied_vtt = Some(path),
+                        Ok(path) => subtitle_source = Some(path),
                         Err(error) => {
                             tracing::warn!("subtitle copy failed for “{}”: {error}", media.title);
                             subtitle_error = Some(format!("{error}; playing without subtitles"));
@@ -459,7 +459,7 @@ impl VistoraView {
                     handle.close();
                 }
                 self.player_ctl.served_live_stats = None;
-                let subtitle_track = copied_vtt.map(|path| {
+                let subtitle_track = subtitle_source.map(|path| {
                     stream_format_service::SubtitleTrack::from_path(
                         &path,
                         subtitles.lang.clone(),
@@ -580,7 +580,7 @@ mod tests {
         let copied = remux_service::copy_remux_subtitle(&placeholder, &source)
             .expect("copy subtitle placeholder");
         prepared.cleanup_path = Some(placeholder.clone());
-        prepared.copied_vtt = Some(copied.clone());
+        prepared.subtitle_source = Some(copied.clone());
         assert!(
             prepared.local_subtitle_temp.is_none(),
             "served or remote progressive preparation keeps no local subtitle temp"
@@ -608,7 +608,7 @@ mod tests {
         let stale_temp = crate::services::player_subtitle::player_subtitle_path();
         crate::services::player_subtitle::write_player_subtitle(&stale_temp, "WEBVTT\n")
             .expect("write stale local subtitle temp");
-        prepared.copied_vtt = Some(stale_temp.clone());
+        prepared.subtitle_source = Some(stale_temp.clone());
         prepared.local_subtitle_temp = Some(stale_temp.clone());
         cleanup_prepared_remux(Ok(PreparedRemux::Progressive(Box::new(prepared))));
         assert!(
@@ -625,7 +625,7 @@ mod tests {
         let dropped_temp = crate::services::player_subtitle::player_subtitle_path();
         crate::services::player_subtitle::write_player_subtitle(&dropped_temp, "WEBVTT\n")
             .expect("write dropped local subtitle temp");
-        prepared.copied_vtt = Some(dropped_temp.clone());
+        prepared.subtitle_source = Some(dropped_temp.clone());
         prepared.local_subtitle_temp = Some(dropped_temp.clone());
         drop(PreparedRemuxGuard::new(Ok(PreparedRemux::Progressive(
             Box::new(prepared),

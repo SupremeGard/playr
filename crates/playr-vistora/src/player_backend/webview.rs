@@ -7,9 +7,9 @@ use gpui_kit::{AnyElement, App, AppContext as _, Entity, IntoElement as _, Windo
 use super::super::services::diagnostics_service::WebViewBuildOutcome;
 use super::super::services::remux_service::progressive::VideoCropInsets;
 use super::{
-    PlayerBackend, PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload, PlayerStatePoll,
-    ProgressiveSourceLoad, ProgressiveState, SeekPreview, SurfaceOpenOutcome, SurfaceOpenRequest,
-    TrackSelection,
+    BackendCapabilities, PlayerBackend, PlayerLoopAction, PlayerPrefsApply, PlayerStatePayload,
+    PlayerStatePoll, ProgressiveSourceLoad, ProgressiveState, SeekPreview, SurfaceOpenOutcome,
+    SurfaceOpenRequest, TrackSelection,
 };
 
 #[derive(Debug)]
@@ -54,6 +54,8 @@ pub(crate) struct WebViewBackend {
     seek_preview: Option<SeekPreview>,
     controls_inset: Option<f32>,
     menu_sync: MenuSync,
+    #[cfg(test)]
+    capabilities_override: Option<BackendCapabilities>,
     #[cfg(any(test, feature = "vistora-tests"))]
     last_subtitle_source: Option<(Option<String>, bool)>,
 }
@@ -69,6 +71,8 @@ impl WebViewBackend {
             seek_preview: None,
             controls_inset: None,
             menu_sync: MenuSync::Unsynced,
+            #[cfg(test)]
+            capabilities_override: None,
             #[cfg(any(test, feature = "vistora-tests"))]
             last_subtitle_source: None,
         }
@@ -129,6 +133,14 @@ impl Default for WebViewBackend {
 impl PlayerBackend for WebViewBackend {
     fn is_mounted(&self) -> bool {
         self.webview.is_some()
+    }
+
+    fn capabilities(&self) -> BackendCapabilities {
+        #[cfg(test)]
+        if let Some(capabilities) = self.capabilities_override {
+            return capabilities;
+        }
+        BackendCapabilities::webview()
     }
 
     fn surface_element(&self) -> Option<AnyElement> {
@@ -371,6 +383,11 @@ impl PlayerBackend for WebViewBackend {
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_set_build_outcome(&mut self, outcome: WebViewBuildOutcome) {
         self.build_outcome = outcome;
+    }
+
+    #[cfg(test)]
+    fn test_set_capabilities(&mut self, capabilities: BackendCapabilities) {
+        self.capabilities_override = Some(capabilities);
     }
 
     #[cfg(any(test, feature = "vistora-tests"))]

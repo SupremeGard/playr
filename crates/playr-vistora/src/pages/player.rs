@@ -194,7 +194,9 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use crate::state::player_ui_state::{ChapterUi, PlayerMenu, SUBTITLE_OFFSET_STEP_SECS};
+    use crate::state::player_ui_state::{
+        ChapterUi, PlayerMenu, PlayerTrack, SUBTITLE_OFFSET_STEP_SECS, TrackId, TrackKind,
+    };
     use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -579,6 +581,188 @@ mod tests {
             );
         })
         .expect("render tracks panel test");
+    }
+
+    fn tracks_menu_state_with_subtitle_tracks() -> PlayerUiState {
+        let mut state = tracks_menu_state();
+        state.tracks = vec![
+            PlayerTrack {
+                id: TrackId(4),
+                kind: TrackKind::Subtitle,
+                title: Some("English".to_string()),
+                language: Some("eng".to_string()),
+                codec: Some("ass".to_string()),
+                selected: true,
+                ..PlayerTrack::default()
+            },
+            PlayerTrack {
+                id: TrackId(7),
+                kind: TrackKind::Subtitle,
+                title: Some("Commentary".to_string()),
+                language: Some("fr".to_string()),
+                codec: Some("subrip".to_string()),
+                external_path: Some("/tmp/movie.fr.srt".to_string()),
+                ..PlayerTrack::default()
+            },
+        ];
+        state.selected_subtitle_track = Some(TrackId(4));
+        state
+    }
+
+    fn assert_track_rows_and_click_selection(window: &Window) {
+        for id in [
+            "player-subtitle-off",
+            "player-subtitle-track-4",
+            "player-subtitle-track-7",
+        ] {
+            assert_menu_id_visible(window, id);
+        }
+        assert_menu_label(window, "player-subtitle-off", "Subtitles off");
+        assert_menu_label(
+            window,
+            "player-subtitle-track-4",
+            "eng · English · ass · Embedded",
+        );
+        assert_menu_label(
+            window,
+            "player-subtitle-track-7",
+            "fr · Commentary · subrip · External",
+        );
+        assert_eq!(window.find("player-subtitle-off").checked(), Some(false));
+        assert_eq!(window.find("player-subtitle-track-4").checked(), Some(true));
+        assert_eq!(
+            window.find("player-subtitle-track-7").checked(),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn gpui_tracks_panel_renders_and_selects_subtitle_tracks() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            tracks_menu_state_with_subtitle_tracks(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_track_rows_and_click_selection(window);
+
+            click_menu_item(window, cx, "player-subtitle-track-7");
+            click_menu_item(window, cx, "player-subtitle-off");
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::SelectSubtitleTrack(Some(TrackId(7))),
+                    PlayerCommand::SelectSubtitleTrack(None),
+                ]
+            );
+        })
+        .expect("render subtitle track panel test");
+
+        let mut disabled = tracks_menu_state_with_subtitle_tracks();
+        disabled.subtitles_enabled = false;
+        let disabled_harness = open_menu_window(
+            &mut cx,
+            disabled,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(disabled_harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_eq!(window.find("player-subtitle-off").checked(), Some(true));
+            assert_eq!(
+                window.find("player-subtitle-track-4").checked(),
+                Some(false)
+            );
+        })
+        .expect("render disabled subtitle track selection test");
+    }
+
+    #[test]
+    fn gpui_subtitle_track_rows_support_keyboard_focus_and_activation() {
+        let mut cx = TestAppContext::single();
+        let harness = open_menu_window(
+            &mut cx,
+            tracks_menu_state_with_subtitle_tracks(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(1280.), px(720.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let mut reached = false;
+            for _ in 0..64 {
+                window.press("tab", cx);
+                window.render_frame(cx);
+                if window.find("player-subtitle-track-7").focused() == Some(true) {
+                    reached = true;
+                    break;
+                }
+            }
+            assert!(reached, "Tab navigation reaches the subtitle track rows");
+            window.press("enter", cx);
+            window.render_frame(cx);
+            window.press("space", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                recorded_menu_commands(&harness),
+                vec![
+                    PlayerCommand::SelectSubtitleTrack(Some(TrackId(7))),
+                    PlayerCommand::SelectSubtitleTrack(Some(TrackId(7))),
+                ],
+                "Enter and Space activate the focused subtitle track row"
+            );
+        })
+        .expect("render subtitle track keyboard activation test");
+    }
+
+    #[test]
+    fn gpui_tracks_panel_with_subtitle_tracks_fits_narrow_window() {
+        let mut cx = TestAppContext::single();
+        let mut state = tracks_menu_state_with_subtitle_tracks();
+        for index in 0..10 {
+            state.tracks.push(PlayerTrack {
+                id: TrackId(20 + index),
+                kind: TrackKind::Subtitle,
+                title: Some(format!("Track {}", index + 1)),
+                language: Some(format!("l{}", index % 3)),
+                codec: Some("subrip".to_string()),
+                selected: false,
+                ..PlayerTrack::default()
+            });
+        }
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(390.), px(844.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let viewport = window.viewport_size();
+            let chrome = harness
+                .chrome_bounds
+                .get()
+                .expect("chrome bounds recorded for narrow tracks panel");
+            let panel = window.find("player-tracks-panel").bounds();
+            assert!(
+                panel.left() >= px(0.0) && panel.right() <= viewport.width - px(8.0),
+                "tracks panel fits the 390px viewport; panel={panel:?} viewport={viewport:?}"
+            );
+            assert!(
+                panel.size.height <= px(420.0),
+                "many subtitle tracks clamp to the menu max height; panel={panel:?}"
+            );
+            assert!(
+                panel.bottom() <= chrome.top() - px(7.0),
+                "narrow tracks panel clears the measured chrome; panel={panel:?} chrome={chrome:?}"
+            );
+            assert_menu_id_visible(window, "player-subtitle-off");
+            assert_menu_id_visible(window, "player-subtitle-track-4");
+            assert_menu_id_visible(window, "player-tracks-close");
+        })
+        .expect("narrow subtitle tracks panel fit test");
     }
 
     #[test]

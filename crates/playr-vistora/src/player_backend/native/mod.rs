@@ -349,6 +349,8 @@ impl PlayerBackend for NativeBackend {
             self.gpu_surface = None;
         }
         self.surface = None;
+        self.subtitle_url = None;
+        self.source_token = 0;
     }
 
     fn build_outcome(&self) -> WebViewBuildOutcome {

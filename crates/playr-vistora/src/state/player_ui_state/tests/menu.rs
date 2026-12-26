@@ -70,6 +70,120 @@ fn tracks_payload_carries_audio_and_subtitle_state_without_position() {
 }
 
 #[test]
+fn tracks_payload_exposes_subtitle_track_rows_and_off_selection() {
+    let mut state = PlayerUiState {
+        subtitle_available: true,
+        subtitles_enabled: true,
+        selected_subtitle_track: Some(TrackId(7)),
+        tracks: vec![
+            PlayerTrack {
+                id: TrackId(4),
+                kind: TrackKind::Subtitle,
+                title: Some("English".to_string()),
+                language: Some("eng".to_string()),
+                codec: Some("ass".to_string()),
+                selected: false,
+                ..PlayerTrack::default()
+            },
+            PlayerTrack {
+                id: TrackId(7),
+                kind: TrackKind::Subtitle,
+                title: Some("Commentary".to_string()),
+                language: Some("fr".to_string()),
+                codec: Some("subrip".to_string()),
+                external_path: Some("/tmp/movie.fr.srt".to_string()),
+                selected: true,
+                ..PlayerTrack::default()
+            },
+        ],
+        ..PlayerUiState::new("Sintel")
+    };
+    state.toggle_menu(PlayerMenu::Tracks);
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(model.subtitle_active, Some(TrackId(7)));
+    assert!(!model.subtitle_off_selected);
+    assert_eq!(
+        model.subtitle_tracks,
+        vec![
+            PlayerMenuSubtitleTrack {
+                id: TrackId(4),
+                label: "eng · English".to_string(),
+                detail: "ass · Embedded".to_string(),
+                selected: false,
+            },
+            PlayerMenuSubtitleTrack {
+                id: TrackId(7),
+                label: "fr · Commentary".to_string(),
+                detail: "subrip · External".to_string(),
+                selected: true,
+            },
+        ]
+    );
+    let value: serde_json::Value =
+        serde_json::from_str(&state.active_menu_payload().expect("tracks payload"))
+            .expect("tracks json");
+    assert_eq!(value["subtitle_active"], 7);
+    assert_eq!(value["subtitle_off_selected"], false);
+    assert_eq!(value["subtitle_tracks"].as_array().map(Vec::len), Some(2));
+    assert_eq!(value["subtitle_tracks"][0]["id"], 4);
+    assert_eq!(value["subtitle_tracks"][0]["label"], "eng · English");
+    assert_eq!(value["subtitle_tracks"][0]["detail"], "ass · Embedded");
+    assert_eq!(value["subtitle_tracks"][0]["selected"], false);
+    assert_eq!(value["subtitle_tracks"][1]["id"], 7);
+    assert_eq!(value["subtitle_tracks"][1]["selected"], true);
+
+    state.subtitles_enabled = false;
+    let model = state.active_menu_model().expect("tracks model");
+    assert!(model.subtitle_off_selected);
+    assert!(model.subtitle_tracks.iter().all(|track| !track.selected));
+
+    state.subtitles_enabled = true;
+    state.selected_subtitle_track = None;
+    state
+        .tracks
+        .iter_mut()
+        .for_each(|track| track.selected = false);
+    let model = state.active_menu_model().expect("tracks model");
+    assert!(model.subtitle_off_selected);
+    assert!(model.subtitle_tracks.iter().all(|track| !track.selected));
+
+    state.tracks[0].selected = true;
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(model.subtitle_active, Some(TrackId(4)));
+    assert!(!model.subtitle_off_selected);
+    assert!(model.subtitle_tracks[0].selected);
+}
+
+#[test]
+fn tracks_payload_subtitle_track_labels_fall_back_and_dedupe_language() {
+    let mut state = PlayerUiState {
+        subtitle_available: true,
+        selected_subtitle_track: Some(TrackId(1)),
+        tracks: vec![
+            PlayerTrack {
+                id: TrackId(1),
+                kind: TrackKind::Subtitle,
+                title: Some("English".to_string()),
+                language: Some("english".to_string()),
+                ..PlayerTrack::default()
+            },
+            PlayerTrack {
+                id: TrackId(2),
+                kind: TrackKind::Subtitle,
+                ..PlayerTrack::default()
+            },
+        ],
+        ..PlayerUiState::new("Sintel")
+    };
+    state.toggle_menu(PlayerMenu::Tracks);
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(model.subtitle_tracks[0].label, "english");
+    assert_eq!(model.subtitle_tracks[0].detail, "Embedded");
+    assert_eq!(model.subtitle_tracks[1].label, "Subtitle 2");
+    assert_eq!(model.subtitle_tracks[1].detail, "Embedded");
+}
+
+#[test]
 fn tracks_payload_uses_rich_audio_track_descriptor_when_present() {
     let mut state = PlayerUiState {
         audio_track_count: 2,
@@ -307,6 +421,14 @@ fn parse_menu_action_maps_every_page_action_and_rejects_malformed_chapters() {
         ("chapter:0", PlayerCommand::SeekTo(0.0)),
         ("chapter:12.5", PlayerCommand::SeekTo(12.5)),
         ("chapter:300", PlayerCommand::SeekTo(300.0)),
+        (
+            "subtitle_track:off",
+            PlayerCommand::SelectSubtitleTrack(None),
+        ),
+        (
+            "subtitle_track:7",
+            PlayerCommand::SelectSubtitleTrack(Some(TrackId(7))),
+        ),
     ] {
         assert_eq!(
             parse_menu_action(action),
@@ -324,6 +446,9 @@ fn parse_menu_action_maps_every_page_action_and_rejects_malformed_chapters() {
         "chapter:1e999",
         "chapter:12s",
         "chapter: 12",
+        "subtitle_track:",
+        "subtitle_track:abc",
+        "subtitle_track:1.5",
     ] {
         assert_eq!(
             parse_menu_action(invalid),

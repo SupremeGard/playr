@@ -8,11 +8,12 @@ mod test_seam;
 use super::app::VistoraView;
 use super::app_helpers::{chapter_uis, seeded_player_ui};
 use super::navigation::Page;
+use super::player_backend::PlayerCapability;
 use super::player_shell::serve_generation_is_current;
 use super::services::MediaRef;
 use super::services::playback_decision::{FallbackReason, PlaybackMode};
 use super::services::playback_service::{LiveStatsCell, ServeCloseHandle};
-use super::services::player_subtitle;
+use super::services::player_subtitle::{self, SubtitleDelivery};
 use super::services::remux_service;
 use super::services::stream_format_service::{self, file_url_for_path};
 use super::state::player_ui_state::PlayerUiState;
@@ -33,6 +34,7 @@ pub(crate) struct LocalPlaybackSubtitles {
     pub(crate) lang: Option<String>,
     pub(crate) error: Option<String>,
     pub(crate) temp_path: Option<std::path::PathBuf>,
+    pub(crate) playback_path: Option<std::path::PathBuf>,
 }
 
 #[derive(Default, Clone)]
@@ -80,14 +82,29 @@ impl VistoraView {
 
     pub(crate) fn local_playback_subtitles(&self, media: &MediaRef) -> LocalPlaybackSubtitles {
         let sidecars = Self::playback_sidecars(media);
+        let delivery = if self
+            .player_ctl
+            .backend
+            .capabilities()
+            .supports(PlayerCapability::DirectSubtitleSources)
+        {
+            SubtitleDelivery::Direct
+        } else {
+            SubtitleDelivery::WebVtt
+        };
         match player_subtitle::prepare_local_sidecar(
             &sidecars,
             self.settings_ctl.settings.subtitle_lang.as_deref(),
+            delivery,
         ) {
             player_subtitle::LocalSidecarOutcome::None => LocalPlaybackSubtitles::default(),
-            player_subtitle::LocalSidecarOutcome::Ready { temp_path, lang } => {
+            player_subtitle::LocalSidecarOutcome::Ready {
+                playback_path,
+                temp_path,
+                lang,
+            } => {
                 let track = stream_format_service::SubtitleTrack::from_path(
-                    &temp_path,
+                    &playback_path,
                     lang.clone(),
                     self.settings_ctl.settings.subtitle_size,
                 );
@@ -95,7 +112,8 @@ impl VistoraView {
                     track: Some(track),
                     lang,
                     error: None,
-                    temp_path: Some(temp_path),
+                    temp_path,
+                    playback_path: Some(playback_path),
                 }
             }
             player_subtitle::LocalSidecarOutcome::Failed {
@@ -113,6 +131,7 @@ impl VistoraView {
                     lang,
                     error: Some(format!("{error}; playing without subtitles")),
                     temp_path: None,
+                    playback_path: None,
                 }
             }
         }
@@ -419,8 +438,8 @@ mod tests {
                 );
                 let subtitles = apply_local_progressive_subtitles(&mut ready.prepared, local);
                 assert_eq!(
-                    ready.prepared.copied_vtt, ready.prepared.local_subtitle_temp,
-                    "local progressive ready stores the temp in copied_vtt and local_subtitle_temp"
+                    ready.prepared.subtitle_source, ready.prepared.local_subtitle_temp,
+                    "local progressive ready stores the temp in subtitle_source and local_subtitle_temp"
                 );
                 assert_eq!(subtitles.lang.as_deref(), Some("fr"));
                 assert!(subtitles.error.is_none());
@@ -499,7 +518,7 @@ mod tests {
                 assert!(local.track.is_none());
                 assert!(local.temp_path.is_none());
                 let subtitles = apply_local_progressive_subtitles(&mut ready.prepared, local);
-                assert!(ready.prepared.copied_vtt.is_none());
+                assert!(ready.prepared.subtitle_source.is_none());
                 assert!(ready.prepared.local_subtitle_temp.is_none());
                 assert_eq!(subtitles.lang.as_deref(), Some("en"));
                 let error = subtitles.error.as_deref().expect("subtitle error carried");
@@ -562,7 +581,7 @@ mod tests {
         let copied =
             remux_service::copy_remux_subtitle(&placeholder, &source).expect("copy remux subtitle");
         ready.prepared.cleanup_path = Some(placeholder.clone());
-        ready.prepared.copied_vtt = Some(copied.clone());
+        ready.prepared.subtitle_source = Some(copied.clone());
         assert!(
             ready.prepared.local_subtitle_temp.is_none(),
             "served or remote progressive preparation owns no local subtitle temp"

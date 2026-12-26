@@ -393,6 +393,7 @@ fn configure_mpv(mpv: &Mpv, decode_mode: DecodeMode) -> Result<(), String> {
         ("pause", "yes"),
         ("audio-display", "no"),
         ("audio-client-name", "VISTORA"),
+        ("sub-auto", "no"),
         ("sub-visibility", "yes"),
         ("keep-open", "yes"),
     ] {

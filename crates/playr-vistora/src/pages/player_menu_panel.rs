@@ -14,8 +14,8 @@ use gpui_kit::{
 use crate::motion;
 use crate::pages::player::{PlayerHandler, PlayerPresentation};
 use crate::state::player_ui_state::{
-    PlayerCommand, PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, SUBTITLE_EARLIER_LABEL,
-    SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_STEP_SECS, format_clock,
+    PlayerCommand, PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, PlayerMenuSubtitleTrack,
+    SUBTITLE_EARLIER_LABEL, SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_STEP_SECS, format_clock,
 };
 
 mod style;
@@ -543,7 +543,7 @@ fn tracks_subtitle_rows(
     on_command: &PlayerHandler,
     cx: &App,
 ) -> Vec<AnyElement> {
-    if !model.subtitle_available {
+    if model.subtitle_tracks.is_empty() && !model.subtitle_available {
         let children = vec![
             menu_icon(IconName::CaptionsOff, cx.theme().muted_foreground),
             div()
@@ -554,22 +554,122 @@ fn tracks_subtitle_rows(
                 .child("No subtitles for this video.")
                 .into_any_element(),
         ];
-        return vec![static_row(
+        let mut rows = vec![static_row(
             "player-subtitles-unavailable",
             "No subtitles for this video.",
             children,
             cx,
         )];
+        if let Some(note) = model.subtitle_note.as_deref() {
+            rows.push(subtitle_note_row(note, cx));
+        }
+        return rows;
     }
-    let mut rows = vec![
-        subtitles_toggle_row(model, on_command, cx),
-        subtitle_delay_row(model, on_command, cx),
-        subtitle_size_row(model, on_command, cx),
-    ];
+    let mut rows = Vec::new();
+    if !model.subtitle_tracks.is_empty() {
+        rows.push(subtitle_off_row(model, on_command, cx));
+        for track in &model.subtitle_tracks {
+            rows.push(subtitle_track_row(track, model, on_command, cx));
+        }
+    }
+    rows.push(subtitles_toggle_row(model, on_command, cx));
+    rows.push(subtitle_delay_row(model, on_command, cx));
+    rows.push(subtitle_size_row(model, on_command, cx));
     if let Some(note) = model.subtitle_note.as_deref() {
         rows.push(subtitle_note_row(note, cx));
     }
     rows
+}
+
+fn subtitle_off_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {
+    let selected = model.subtitle_off_selected;
+    let icon_color = if selected {
+        cx.theme().primary
+    } else {
+        cx.theme().muted_foreground
+    };
+    let mut children = vec![
+        menu_icon(IconName::CaptionsOff, icon_color),
+        row_label_text("Off", selected, cx),
+    ];
+    if selected {
+        children.push(menu_icon(IconName::Check, cx.theme().primary));
+    }
+    action_row(
+        ActionRowSpec {
+            id: "player-subtitle-off".into(),
+            aria_label: "Subtitles off".to_string(),
+            command: PlayerCommand::SelectSubtitleTrack(None),
+            selected,
+            toggle: true,
+            enabled: model.can_embed,
+            on_command,
+        },
+        children,
+        cx,
+    )
+}
+
+fn subtitle_track_row(
+    track: &PlayerMenuSubtitleTrack,
+    model: &PlayerMenuModel,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> AnyElement {
+    let selected = track.selected;
+    let icon_color = if selected {
+        cx.theme().primary
+    } else {
+        cx.theme().muted_foreground
+    };
+    let aria_label = if track.detail.is_empty() {
+        track.label.clone()
+    } else {
+        format!("{} · {}", track.label, track.detail)
+    };
+    let mut children = vec![
+        menu_icon(IconName::Captions, icon_color),
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
+            .child(
+                div()
+                    .line_clamp(1)
+                    .text_color(if selected {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().foreground
+                    })
+                    .child(track.label.clone())
+                    .into_any_element(),
+            )
+            .child(
+                div()
+                    .line_clamp(1)
+                    .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(track.detail.clone())
+                    .into_any_element(),
+            )
+            .into_any_element(),
+    ];
+    if selected {
+        children.push(menu_icon(IconName::Check, cx.theme().primary));
+    }
+    action_row(
+        ActionRowSpec {
+            id: format!("player-subtitle-track-{}", track.id.0).into(),
+            aria_label,
+            command: PlayerCommand::SelectSubtitleTrack(Some(track.id)),
+            selected,
+            toggle: true,
+            enabled: model.can_embed,
+            on_command,
+        },
+        children,
+        cx,
+    )
 }
 
 fn subtitles_toggle_row(

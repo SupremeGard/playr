@@ -55,6 +55,7 @@ pub(crate) enum PlayerCapability {
     MediaInfo,
     SubtitleTrackSelection,
     SecondarySubtitleTrack,
+    DirectSubtitleSources,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -77,7 +78,8 @@ impl CapabilitySet {
                 | PlayerCapability::BackendChapters.bit()
                 | PlayerCapability::MediaInfo.bit()
                 | PlayerCapability::SubtitleTrackSelection.bit()
-                | PlayerCapability::SecondarySubtitleTrack.bit(),
+                | PlayerCapability::SecondarySubtitleTrack.bit()
+                | PlayerCapability::DirectSubtitleSources.bit(),
         )
     }
 
@@ -110,6 +112,15 @@ impl BackendCapabilities {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) const fn webview_with_direct_subtitles() -> Self {
+        Self {
+            surface: SurfaceKind::HtmlPage,
+            menu: MenuPresentation::WebViewHtml,
+            features: CapabilitySet(PlayerCapability::DirectSubtitleSources.bit()),
+        }
+    }
+
     #[cfg(any(test, feature = "native-player"))]
     pub(crate) const fn native() -> Self {
         Self {
@@ -119,13 +130,6 @@ impl BackendCapabilities {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "capability queries are consumed by player panels added in later PRs"
-        )
-    )]
     pub(crate) const fn supports(self, capability: PlayerCapability) -> bool {
         self.features.contains(capability)
     }
@@ -146,10 +150,6 @@ pub(crate) enum TrackSelection {
     Audio {
         index: usize,
     },
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "subtitle track selection is wired by PR-2")
-    )]
     Subtitle {
         track_id: Option<TrackId>,
     },
@@ -628,6 +628,8 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn test_install_ipc_commands(&mut self, commands: IpcCommands);
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_ipc_commands_present(&self) -> bool;
+    #[cfg(test)]
+    fn test_set_capabilities(&mut self, _capabilities: BackendCapabilities) {}
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_install_progressive_stream(&mut self, session: ProgressiveSession) {
         self.progressive_mut().install_stream(session);

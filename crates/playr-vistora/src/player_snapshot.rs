@@ -418,8 +418,29 @@ pub(crate) fn reconcile_player_snapshot_fields(
     rate: &mut f32,
     sync_prefs: bool,
 ) {
+    let snapshot_tracks_have_subtitles = snapshot
+        .tracks
+        .as_ref()
+        .is_some_and(|tracks| tracks.iter().any(|track| track.kind == TrackKind::Subtitle));
     if let Some(tracks) = &snapshot.tracks {
         state.tracks.clone_from(tracks);
+        let subtitle_tracks: Vec<&PlayerTrack> = tracks
+            .iter()
+            .filter(|track| track.kind == TrackKind::Subtitle)
+            .collect();
+        let active = subtitle_tracks
+            .iter()
+            .find(|track| track.selected)
+            .map(|track| track.id)
+            .or_else(|| {
+                snapshot
+                    .subtitle_active
+                    .and_then(|index| subtitle_tracks.get(index).map(|track| track.id))
+            });
+        state.selected_subtitle_track = active;
+        if !subtitle_tracks.is_empty() {
+            state.subtitle_available = true;
+        }
     }
     if let Some(chapters) = &snapshot.chapters {
         state.chapters.clone_from(chapters);
@@ -449,12 +470,23 @@ pub(crate) fn reconcile_player_snapshot_fields(
         if let Some(active) = snapshot.audio_active {
             state.audio_active = Some(active);
         }
-        if snapshot.subtitle_available == Some(true) {
+        if snapshot.tracks.is_none()
+            && let Some(index) = snapshot.subtitle_active
+        {
+            state.selected_subtitle_track = state
+                .tracks
+                .iter()
+                .filter(|track| track.kind == TrackKind::Subtitle)
+                .nth(index)
+                .map(|track| track.id);
+        }
+        if snapshot.subtitle_available == Some(true) || snapshot_tracks_have_subtitles {
             state.subtitle_available = true;
         }
         let subtitle_track_known = snapshot.subtitle_available == Some(true)
             || snapshot.subtitle_count.is_some_and(|count| count > 0)
-            || snapshot.subtitle_active.is_some();
+            || snapshot.subtitle_active.is_some()
+            || snapshot_tracks_have_subtitles;
         if subtitle_track_known && let Some(visible) = snapshot.subtitle_visible {
             state.subtitles_enabled = visible;
         }

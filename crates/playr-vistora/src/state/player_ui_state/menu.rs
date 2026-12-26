@@ -1,15 +1,23 @@
 use serde::Serialize;
 
 use super::{
-    ChapterUi, PlayerCommand, PlayerMenu, PlayerUiState, SUBTITLE_OFFSET_MAX_SECS,
-    SUBTITLE_OFFSET_STEP_SECS, current_chapter_index, format_audio_track_label_with_tracks,
-    format_clock, format_subtitle_offset, format_subtitle_size_percent,
+    ChapterUi, PlayerCommand, PlayerMenu, PlayerTrack, PlayerUiState, SUBTITLE_OFFSET_MAX_SECS,
+    SUBTITLE_OFFSET_STEP_SECS, TrackId, TrackKind, current_chapter_index,
+    format_audio_track_label_with_tracks, format_clock, format_subtitle_offset,
+    format_subtitle_size_percent,
 };
 
 pub(crate) fn parse_menu_action(action: &str) -> Option<PlayerCommand> {
     if let Some(seconds) = action.strip_prefix("chapter:") {
         let secs = seconds.parse::<f64>().ok()?;
         return (secs.is_finite() && secs >= 0.0).then_some(PlayerCommand::SeekTo(secs));
+    }
+    if let Some(selection) = action.strip_prefix("subtitle_track:") {
+        if selection == "off" {
+            return Some(PlayerCommand::SelectSubtitleTrack(None));
+        }
+        let track_id = selection.parse::<i64>().ok()?;
+        return Some(PlayerCommand::SelectSubtitleTrack(Some(TrackId(track_id))));
     }
     Some(match action {
         "close" => PlayerCommand::CloseMenu,
@@ -51,6 +59,14 @@ pub(crate) struct PlayerMenuChapter {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub(crate) struct PlayerMenuSubtitleTrack {
+    pub(crate) id: TrackId,
+    pub(crate) label: String,
+    pub(crate) detail: String,
+    pub(crate) selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent menu state flags (embed, subtitle availability/enabled, two offset limits) sent as a flat view model"
@@ -63,6 +79,9 @@ pub(crate) struct PlayerMenuModel {
     pub(crate) audio_label: Option<String>,
     pub(crate) subtitle_available: bool,
     pub(crate) subtitles_enabled: bool,
+    pub(crate) subtitle_tracks: Vec<PlayerMenuSubtitleTrack>,
+    pub(crate) subtitle_active: Option<TrackId>,
+    pub(crate) subtitle_off_selected: bool,
     pub(crate) subtitle_offset_secs: f64,
     pub(crate) subtitle_offset_label: String,
     pub(crate) subtitle_offset_earlier_disabled: bool,
@@ -90,6 +109,39 @@ impl PlayerMenuModel {
         let loop_a = usable_marker(state.loop_a);
         let loop_b = usable_marker(state.loop_b);
         let is_chapters = matches!(menu, PlayerMenu::Chapters);
+        let is_tracks = matches!(menu, PlayerMenu::Tracks);
+        let selected_subtitle_id = state.selected_subtitle_track.or_else(|| {
+            state
+                .tracks
+                .iter()
+                .find(|track| track.kind == TrackKind::Subtitle && track.selected)
+                .map(|track| track.id)
+        });
+        let subtitle_tracks: Vec<PlayerMenuSubtitleTrack> = if is_tracks {
+            state
+                .tracks
+                .iter()
+                .filter(|track| track.kind == TrackKind::Subtitle)
+                .enumerate()
+                .map(|(index, track)| {
+                    let (label, detail) = subtitle_track_descriptor(track, index);
+                    PlayerMenuSubtitleTrack {
+                        id: track.id,
+                        label,
+                        detail,
+                        selected: state.subtitles_enabled && selected_subtitle_id == Some(track.id),
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let subtitle_off_selected = !subtitle_tracks.is_empty()
+            && (!state.subtitles_enabled || selected_subtitle_id.is_none());
+        let subtitle_available = state.subtitle_available || !subtitle_tracks.is_empty();
+        let menu_subtitle_active = (!subtitle_tracks.is_empty())
+            .then_some(selected_subtitle_id)
+            .flatten();
         let chapters = if is_chapters {
             state
                 .chapters
@@ -115,8 +167,11 @@ impl PlayerMenuModel {
                 state.audio_track_count,
                 state.audio_active,
             ),
-            subtitle_available: state.subtitle_available,
+            subtitle_available,
             subtitles_enabled: state.subtitles_enabled,
+            subtitle_tracks,
+            subtitle_active: menu_subtitle_active,
+            subtitle_off_selected,
             subtitle_offset_secs: offset,
             subtitle_offset_label: format_subtitle_offset(state.subtitle_offset_secs),
             subtitle_offset_earlier_disabled: !subtitles_active
@@ -141,6 +196,48 @@ fn menu_chapter(chapter: &ChapterUi) -> PlayerMenuChapter {
         start_secs: chapter.start_secs,
         title: chapter.title.clone(),
     }
+}
+
+fn subtitle_track_descriptor(track: &PlayerTrack, index: usize) -> (String, String) {
+    let language = track
+        .language
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let title = track
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let mut label_parts: Vec<&str> = Vec::new();
+    if let Some(language) = language {
+        label_parts.push(language);
+    }
+    if let Some(title) = title
+        && !language.is_some_and(|language| language.eq_ignore_ascii_case(title))
+    {
+        label_parts.push(title);
+    }
+    let label = if label_parts.is_empty() {
+        format!("Subtitle {}", index + 1)
+    } else {
+        label_parts.join(" · ")
+    };
+    let mut detail_parts: Vec<&str> = Vec::new();
+    if let Some(codec) = track
+        .codec
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        detail_parts.push(codec);
+    }
+    detail_parts.push(if track.external_path.is_some() {
+        "External"
+    } else {
+        "Embedded"
+    });
+    (label, detail_parts.join(" · "))
 }
 
 fn usable_marker(marker: Option<f64>) -> Option<f64> {

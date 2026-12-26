@@ -534,6 +534,7 @@ fn backend_capabilities_default_to_webview_html() {
         PlayerCapability::MediaInfo,
         PlayerCapability::SubtitleTrackSelection,
         PlayerCapability::SecondarySubtitleTrack,
+        PlayerCapability::DirectSubtitleSources,
     ] {
         assert!(
             !capabilities.supports(capability),
@@ -576,12 +577,24 @@ fn native_capabilities_report_the_native_feature_set() {
         PlayerCapability::MediaInfo,
         PlayerCapability::SubtitleTrackSelection,
         PlayerCapability::SecondarySubtitleTrack,
+        PlayerCapability::DirectSubtitleSources,
     ] {
         assert!(
             capabilities.supports(capability),
             "native backend must report {capability:?} supported"
         );
     }
+}
+
+#[test]
+fn webview_test_capability_override_keeps_html_surface_and_subtitle_mode() {
+    let mut backend = WebViewBackend::new();
+    backend.test_set_capabilities(BackendCapabilities::webview_with_direct_subtitles());
+    let capabilities = backend.capabilities();
+    assert_eq!(capabilities.surface, SurfaceKind::HtmlPage);
+    assert_eq!(capabilities.menu, MenuPresentation::WebViewHtml);
+    assert!(capabilities.supports(PlayerCapability::DirectSubtitleSources));
+    assert!(!capabilities.supports(PlayerCapability::SubtitleTrackSelection));
 }
 
 #[test]

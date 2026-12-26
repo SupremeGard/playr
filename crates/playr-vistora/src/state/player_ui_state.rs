@@ -26,7 +26,9 @@ pub(crate) use media::{
 };
 #[cfg(test)]
 pub(crate) use menu::format_loop_status;
-pub(crate) use menu::{PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, parse_menu_action};
+pub(crate) use menu::{
+    PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, PlayerMenuSubtitleTrack, parse_menu_action,
+};
 pub(crate) use preferences::{PlayerPreferences, PlayerSessionOverrides};
 pub use seek::SeekDragState;
 #[cfg(test)]

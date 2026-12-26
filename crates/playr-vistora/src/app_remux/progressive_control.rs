@@ -19,7 +19,7 @@ pub(super) struct PreparedProgressive {
     pub(super) events: gpui_kit::base::async_util::Receiver<ProgressiveEvent>,
     pub(super) url: String,
     pub(super) cleanup_path: Option<std::path::PathBuf>,
-    pub(super) copied_vtt: Option<std::path::PathBuf>,
+    pub(super) subtitle_source: Option<std::path::PathBuf>,
     pub(super) local_subtitle_temp: Option<std::path::PathBuf>,
     pub(super) subtitle_error: Option<String>,
     pub(super) input: remux_service::RemuxInput,
@@ -33,8 +33,10 @@ pub(super) fn apply_local_progressive_subtitles(
     prepared: &mut PreparedProgressive,
     local: LocalPlaybackSubtitles,
 ) -> StreamRemuxSubtitles {
+    if let Some(playback_path) = local.playback_path {
+        prepared.subtitle_source = Some(playback_path);
+    }
     if let Some(temp_path) = local.temp_path {
-        prepared.copied_vtt = Some(temp_path.clone());
         prepared.local_subtitle_temp = Some(temp_path);
     }
     StreamRemuxSubtitles {
@@ -73,7 +75,7 @@ pub(super) fn scripted_progressive_ready(
             events,
             url,
             cleanup_path: None,
-            copied_vtt: None,
+            subtitle_source: None,
             local_subtitle_temp: None,
             subtitle_error: None,
             input,
@@ -114,7 +116,7 @@ impl VistoraView {
             events,
             url,
             cleanup_path,
-            copied_vtt,
+            subtitle_source,
             local_subtitle_temp,
             subtitle_error,
             input,
@@ -135,7 +137,7 @@ impl VistoraView {
             timeline.options.hdr
         );
         let subtitle_error = subtitle_error.or(subtitles.error);
-        let subtitle_track = copied_vtt.map(|path| {
+        let subtitle_track = subtitle_source.map(|path| {
             stream_format_service::SubtitleTrack::from_path(
                 &path,
                 subtitles.lang.clone(),

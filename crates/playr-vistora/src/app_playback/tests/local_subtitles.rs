@@ -1,8 +1,10 @@
 use gpui_kit::{AppContext as _, TestAppContext};
 
 use crate::app_profiles::test_support::open_shell;
+use crate::player_backend::BackendCapabilities;
 use crate::services::playback_decision::PlaybackMode;
 use crate::services::{MediaKind, MediaRef};
+use crate::state::player_ui_state::{PlayerCommand, PlayerTrack, TrackId, TrackKind};
 
 #[gpui_kit::test]
 fn local_direct_open_materializes_selected_sidecar_and_teardown_cleans_it(cx: &mut TestAppContext) {
@@ -76,6 +78,216 @@ fn local_direct_open_materializes_selected_sidecar_and_teardown_cleans_it(cx: &m
                 .player_ctl
                 .tracked_player_subtitle_path
                 .is_none()
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn direct_subtitle_capability_loads_original_asset_without_webvtt_temp(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let dir = tempfile::tempdir().expect("subtitle tempdir");
+    let styled = dir.path().join("movie.en.ass");
+    let content = "[Script Info]\nTitle: Styled\n\n[Events]\n\
+                   Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,{\\b1}Hello{\\b0}\n";
+    std::fs::write(&styled, content).expect("write ASS subtitle");
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.player_ctl
+                .backend
+                .test_set_capabilities(BackendCapabilities::webview_with_direct_subtitles());
+        });
+    });
+    cx.update(|cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.load_subtitle_path(&styled, cx));
+    });
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(view.player_ctl.ui.subtitle_available);
+        assert!(view.player_ctl.ui.subtitles_enabled);
+        assert_eq!(view.player_ctl.ui.subtitle_note, None);
+        assert!(
+            view.player_ctl.tracked_player_subtitle_path.is_none(),
+            "native direct loading creates no managed WebVTT temp"
+        );
+        let (url, enabled) = view
+            .player_ctl
+            .backend
+            .test_last_subtitle_source()
+            .expect("direct subtitle source reaches the backend");
+        assert!(enabled);
+        let url = url.expect("direct subtitle source URL");
+        assert!(
+            url.ends_with("/movie.en.ass"),
+            "direct subtitle URL points at the original ASS file: {url}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&styled).expect("original ASS stays readable"),
+            content
+        );
+    });
+
+    let unsupported = dir.path().join("notes.txt");
+    std::fs::write(&unsupported, "plain notes").expect("write unsupported file");
+    cx.update(|cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.load_subtitle_path(&unsupported, cx));
+    });
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        let note = view
+            .player_ctl
+            .ui
+            .subtitle_note
+            .as_deref()
+            .expect("unsupported direct subtitle sets a note");
+        assert!(
+            note.contains("not supported by the native player"),
+            "{note}"
+        );
+        let (url, enabled) = view
+            .player_ctl
+            .backend
+            .test_last_subtitle_source()
+            .expect("previous direct subtitle source stays attached");
+        assert!(enabled);
+        assert!(
+            url.is_some_and(|url| url.ends_with("/movie.en.ass")),
+            "failed direct load keeps the previous working subtitle"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn direct_subtitle_capability_auto_selects_original_sidecar(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let dir = tempfile::tempdir().expect("media tempdir");
+    let video = dir.path().join("local.mp4");
+    std::fs::write(&video, b"video fixture").expect("write video fixture");
+    let styled = dir.path().join("local.English.ass");
+    std::fs::write(
+        &styled,
+        "[Script Info]\n\n[Events]\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,Hello\n",
+    )
+    .expect("write ASS sidecar");
+    let media = MediaRef {
+        id: video.display().to_string(),
+        title: "Local Direct ASS".to_string(),
+        kind: MediaKind::Movie,
+        play_target: Some(video.display().to_string()),
+        subtitle_sidecars: vec![styled.clone()],
+        ..MediaRef::default()
+    };
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.player_ctl
+                .backend
+                .test_set_capabilities(BackendCapabilities::webview_with_direct_subtitles());
+            view.settings_ctl.settings.subtitle_lang = Some("en".to_string());
+            view.settings_ctl.settings.subtitle_size = 125;
+        });
+    });
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            let local = view.local_playback_subtitles(&media);
+            let track = local.track.expect("direct sidecar track");
+            assert!(
+                track.src.ends_with("/local.English.ass"),
+                "auto sidecar keeps the original ASS path: {}",
+                track.src
+            );
+            assert_eq!(track.lang.as_deref(), Some("en"));
+            assert_eq!(track.size_percent, 125);
+            assert_eq!(local.lang.as_deref(), Some("en"));
+            assert_eq!(local.playback_path.as_deref(), Some(styled.as_path()));
+            assert_eq!(local.temp_path, None, "no WebVTT temp is materialized");
+            assert_eq!(local.error, None);
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn select_subtitle_track_command_keeps_snapshot_and_toggle_state_consistent(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_shell(cx);
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.player_ctl.ui.tracks = vec![
+                PlayerTrack {
+                    id: TrackId(4),
+                    kind: TrackKind::Subtitle,
+                    language: Some("eng".to_string()),
+                    title: Some("English".to_string()),
+                    selected: true,
+                    ..PlayerTrack::default()
+                },
+                PlayerTrack {
+                    id: TrackId(7),
+                    kind: TrackKind::Subtitle,
+                    language: Some("fr".to_string()),
+                    title: Some("French".to_string()),
+                    selected: false,
+                    ..PlayerTrack::default()
+                },
+            ];
+            view.player_ctl.ui.subtitle_available = true;
+            view.player_ctl.ui.selected_subtitle_track = Some(TrackId(4));
+            view.player_ctl.ui.subtitles_enabled = true;
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.handle_player_command(
+                PlayerCommand::SelectSubtitleTrack(Some(TrackId(7))),
+                window,
+                cx,
+            );
+        });
+    })
+    .expect("select subtitle track command");
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(view.player_ctl.ui.subtitles_enabled);
+        assert_eq!(view.player_ctl.ui.selected_subtitle_track, Some(TrackId(7)));
+        assert!(view.player_ctl.ui.tracks[1].selected);
+        assert!(!view.player_ctl.ui.tracks[0].selected);
+        assert_eq!(view.player_ctl.player_subtitle_lang.as_deref(), Some("fr"));
+        assert!(view.player_ctl.player_subtitle_explicit);
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.handle_player_command(PlayerCommand::SelectSubtitleTrack(None), window, cx);
+        });
+    })
+    .expect("select subtitle off command");
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.player_ctl.ui.subtitles_enabled);
+        assert_eq!(view.player_ctl.ui.selected_subtitle_track, None);
+        assert!(
+            view.player_ctl
+                .ui
+                .tracks
+                .iter()
+                .all(|track| !track.selected)
+        );
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.handle_player_command(PlayerCommand::ToggleSubtitles, window, cx);
+        });
+    })
+    .expect("toggle subtitles after off");
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(view.player_ctl.ui.subtitles_enabled);
+        assert_eq!(
+            view.player_ctl.ui.selected_subtitle_track,
+            Some(TrackId(4)),
+            "re-enabling subtitles selects the first available track"
         );
     });
 }

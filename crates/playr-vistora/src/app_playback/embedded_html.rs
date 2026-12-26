@@ -7,7 +7,7 @@ use super::super::app_helpers::{is_same_play_request, seeded_player_ui};
 use super::super::app_remux::EmbeddedOpenArgs;
 use super::super::navigation::Page;
 use super::super::player_backend::{
-    SurfaceKind, SurfaceOpenOutcome, SurfaceOpenRequest, SurfaceSource,
+    PlayerCapability, SurfaceKind, SurfaceOpenOutcome, SurfaceOpenRequest, SurfaceSource,
 };
 use super::super::player_shell::serve_generation_is_current;
 use super::super::services::MediaRef;
@@ -486,8 +486,19 @@ impl VistoraView {
     }
 
     pub(crate) fn load_subtitle_path(&mut self, sidecar: &Path, cx: &mut Context<Self>) {
-        let temp_path = match player_subtitle::materialize_player_subtitle(sidecar) {
-            Ok(path) => path,
+        let direct = self
+            .player_ctl
+            .backend
+            .capabilities()
+            .supports(PlayerCapability::DirectSubtitleSources);
+        let loaded = if direct {
+            player_subtitle::validate_direct_subtitle(sidecar).map(|path| (path, None))
+        } else {
+            player_subtitle::materialize_player_subtitle(sidecar)
+                .map(|path| (path.clone(), Some(path)))
+        };
+        let (playback_path, temp_path) = match loaded {
+            Ok(loaded) => loaded,
             Err(error) => {
                 self.player_ctl.ui.subtitle_note = Some(format!("Couldn’t load subtitle: {error}"));
                 self.sync_player_menu(cx);
@@ -495,8 +506,8 @@ impl VistoraView {
                 return;
             }
         };
-        let url = file_url_for_path(&temp_path.to_string_lossy());
-        self.replace_tracked_player_subtitle(Some(temp_path), cx);
+        let url = file_url_for_path(&playback_path.to_string_lossy());
+        self.replace_tracked_player_subtitle(temp_path, cx);
         self.player_ctl.ui.subtitle_available = true;
         self.player_ctl.ui.subtitles_enabled = true;
         self.player_ctl.ui.subtitle_note = None;

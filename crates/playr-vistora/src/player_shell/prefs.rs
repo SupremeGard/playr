@@ -1,5 +1,5 @@
 use super::super::state::player_ui_state::{
-    next_audio_track, next_speed, next_subtitle_offset, next_subtitle_size,
+    TrackId, TrackKind, next_audio_track, next_speed, next_subtitle_offset, next_subtitle_size,
 };
 use super::PlayerShellState;
 
@@ -80,6 +80,51 @@ impl PlayerShellState {
         self.player_audio_track_seed_pending = false;
         Some(index)
     }
+
+    pub(crate) fn select_subtitle_track(&mut self, track_id: Option<TrackId>) -> bool {
+        let enabled = track_id.is_some();
+        self.ui.subtitles_enabled = enabled;
+        self.ui.selected_subtitle_track = track_id;
+        let mut selected_language = None;
+        for track in &mut self.ui.tracks {
+            if track.kind != TrackKind::Subtitle {
+                continue;
+            }
+            let selected = track_id == Some(track.id);
+            track.selected = selected;
+            if selected {
+                selected_language.clone_from(&track.language);
+            }
+        }
+        if let Some(language) = selected_language {
+            self.player_subtitle_lang = Some(language);
+        }
+        self.player_subtitle_explicit = true;
+        enabled
+    }
+
+    pub(crate) fn ensure_subtitle_track_selected(&mut self) -> Option<TrackId> {
+        if self.ui.selected_subtitle_track.is_some() {
+            return None;
+        }
+        let track = self
+            .ui
+            .tracks
+            .iter()
+            .find(|track| track.kind == TrackKind::Subtitle)?;
+        let track_id = track.id;
+        let language = track.language.clone();
+        for candidate in &mut self.ui.tracks {
+            if candidate.kind == TrackKind::Subtitle {
+                candidate.selected = candidate.id == track_id;
+            }
+        }
+        self.ui.selected_subtitle_track = Some(track_id);
+        if language.is_some() {
+            self.player_subtitle_lang = language;
+        }
+        Some(track_id)
+    }
 }
 
 #[cfg(test)]
@@ -139,6 +184,84 @@ mod tests {
         assert_eq!(next, 1.25);
         assert_eq!(ctl.ui.speed, next);
         assert_eq!(ctl.player_rate, next);
+    }
+
+    #[test]
+    fn player_ctl_select_subtitle_track_updates_active_state_and_language() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.ui = PlayerUiState {
+            subtitles_enabled: false,
+            tracks: vec![
+                crate::state::player_ui_state::PlayerTrack {
+                    id: TrackId(4),
+                    kind: TrackKind::Subtitle,
+                    language: Some("eng".to_string()),
+                    ..crate::state::player_ui_state::PlayerTrack::default()
+                },
+                crate::state::player_ui_state::PlayerTrack {
+                    id: TrackId(7),
+                    kind: TrackKind::Subtitle,
+                    language: Some("fr".to_string()),
+                    ..crate::state::player_ui_state::PlayerTrack::default()
+                },
+            ],
+            ..PlayerUiState::default()
+        };
+        assert!(ctl.select_subtitle_track(Some(TrackId(7))));
+        assert!(ctl.ui.subtitles_enabled);
+        assert_eq!(ctl.ui.selected_subtitle_track, Some(TrackId(7)));
+        assert_eq!(ctl.player_subtitle_lang.as_deref(), Some("fr"));
+        assert!(ctl.player_subtitle_explicit);
+        assert!(ctl.ui.tracks[1].selected);
+        assert!(!ctl.ui.tracks[0].selected);
+
+        assert!(!ctl.select_subtitle_track(None));
+        assert!(!ctl.ui.subtitles_enabled);
+        assert_eq!(ctl.ui.selected_subtitle_track, None);
+        assert!(ctl.ui.tracks.iter().all(|track| !track.selected));
+        assert_eq!(
+            ctl.player_subtitle_lang.as_deref(),
+            Some("fr"),
+            "turning subtitles off keeps the remembered track language"
+        );
+    }
+
+    #[test]
+    fn ensure_subtitle_track_selected_picks_first_when_no_active_track() {
+        let mut ctl = player_shell_state_fixture();
+        ctl.ui = PlayerUiState {
+            tracks: vec![
+                crate::state::player_ui_state::PlayerTrack {
+                    id: TrackId(4),
+                    kind: TrackKind::Subtitle,
+                    language: Some("eng".to_string()),
+                    ..crate::state::player_ui_state::PlayerTrack::default()
+                },
+                crate::state::player_ui_state::PlayerTrack {
+                    id: TrackId(7),
+                    kind: TrackKind::Subtitle,
+                    language: Some("fr".to_string()),
+                    ..crate::state::player_ui_state::PlayerTrack::default()
+                },
+            ],
+            ..PlayerUiState::default()
+        };
+        assert_eq!(ctl.ensure_subtitle_track_selected(), Some(TrackId(4)));
+        assert_eq!(ctl.ui.selected_subtitle_track, Some(TrackId(4)));
+        assert!(ctl.ui.tracks[0].selected);
+        assert!(!ctl.ui.tracks[1].selected);
+        assert_eq!(
+            ctl.ensure_subtitle_track_selected(),
+            None,
+            "existing active track is kept"
+        );
+
+        ctl.ui.selected_subtitle_track = Some(TrackId(9));
+        assert_eq!(
+            ctl.ensure_subtitle_track_selected(),
+            None,
+            "an explicit active id is not replaced even when absent from tracks"
+        );
     }
 
     #[test]

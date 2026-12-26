@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use super::{
-    convert_to_webvtt, explicit_subtitle_pref, select_local_sidecar, subtitle_lang_tag_for,
+    convert_to_webvtt, explicit_subtitle_pref, select_local_sidecar, sidecar_language_tag,
+    subtitle_lang_tag_for,
 };
 use playr::backend::history::SubtitlePref;
 
@@ -147,6 +148,62 @@ fn local_sidecar_selection_handles_empty_and_no_preference_in_input_order() {
     let choice = select_local_sidecar(&untagged, None).expect("first sidecar selected");
     assert_eq!(choice.path, PathBuf::from("/lib/A.srt"));
     assert_eq!(choice.lang, None);
+}
+
+#[test]
+fn sidecar_language_tag_handles_fuzzy_names_qualifiers_and_non_language_stems() {
+    for (name, expected) in [
+        ("Movie.English.srt", Some("en")),
+        ("Movie.en_US.srt", Some("en-US")),
+        ("Movie_en.srt", Some("en")),
+        ("Movie - French.srt", Some("fr")),
+        ("Movie.English.SDH.srt", Some("en")),
+        ("Movie.pt-BR.forced.ass", Some("pt-BR")),
+        ("Movie.SDH.srt", None),
+        ("Movie.cc.srt", None),
+        ("Movie.2017.srt", None),
+        ("It.2017.srt", None),
+        ("en.srt", None),
+        ("Movie.srt", None),
+        ("Other.srt", None),
+    ] {
+        assert_eq!(
+            sidecar_language_tag(name).as_deref(),
+            expected,
+            "language tag for {name}"
+        );
+    }
+}
+
+#[test]
+fn local_sidecar_selection_matches_fuzzy_language_names_and_regions() {
+    let choices = sidecars(&[
+        "/lib/Movie.fr.srt",
+        "/lib/Movie.English.sup",
+        "/lib/Movie.pt-BR.ass",
+    ]);
+    let english = select_local_sidecar(&choices, Some("en")).expect("English alias matches en");
+    assert_eq!(english.path, PathBuf::from("/lib/Movie.English.sup"));
+    assert_eq!(english.lang.as_deref(), Some("en"));
+    let eng = select_local_sidecar(&choices, Some("eng")).expect("ISO 639-2 code matches alias");
+    assert_eq!(eng.path, PathBuf::from("/lib/Movie.English.sup"));
+    let portuguese =
+        select_local_sidecar(&choices, Some("pt")).expect("base language matches region");
+    assert_eq!(portuguese.path, PathBuf::from("/lib/Movie.pt-BR.ass"));
+    assert_eq!(portuguese.lang.as_deref(), Some("pt-BR"));
+    assert_eq!(select_local_sidecar(&choices, Some("es")), None);
+
+    let regions = sidecars(&["/lib/Movie.en-GB.srt", "/lib/Movie.en-US.srt"]);
+    let exact = select_local_sidecar(&regions, Some("en-us")).expect("exact region wins");
+    assert_eq!(exact.path, PathBuf::from("/lib/Movie.en-US.srt"));
+    assert_eq!(exact.lang.as_deref(), Some("en-US"));
+
+    let fallback = sidecars(&["/lib/Movie.en-GB.srt", "/lib/Movie.en.srt"]);
+    let base = select_local_sidecar(&fallback, Some("en-US"))
+        .expect("specific preference falls back to the base language file");
+    assert_eq!(base.path, PathBuf::from("/lib/Movie.en.srt"));
+    let other_region = select_local_sidecar(&sidecars(&["/lib/Movie.en-GB.srt"]), Some("en-US"));
+    assert_eq!(other_region, None, "a conflicting region does not match");
 }
 
 #[test]
