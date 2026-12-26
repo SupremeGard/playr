@@ -470,3 +470,60 @@ state, default selection with no env override):
   cannot find `x86_64-w64-mingw32-gcc`; macOS targets are not installed.
   These stay runner-verified in CI, and X11-only live playback plus
   libmpv/FFmpeg release license sign-off remain open.
+
+### 2026-12-26 - Flick-borrow parity implementation (PR-1 through PR-8)
+
+Incremental local verification on branch `chore/maintainability-pass` using
+isolated `/tmp/opencode` HOME/XDG state and generated fixtures only (never real
+user media/config). Each PR was reviewed by comment-sicko before commit; full
+release UI suites, the complete feature matrix, and final perf runs remain for
+the end-of-series validation pass.
+
+- PR-1 `be3ca51` typed player preferences/observed snapshot: combined
+  `native-player,vistora-tests` library 1,581 passing, clippy/fmt clean; live
+  native run showed enriched audio track label (`Audio track 1/2 · eng · aac`).
+- PR-2 `361b2bd` direct native subtitle tracks/sidecars: 1,601 tests; live
+  embedded MOV_TEXT MP4 track switch rendered `Deuxieme cue francaise.`;
+  styled ASS sidecar rendered yellow/bold/italic and single External track.
+- PR-3 `229c10c` subtitle styling/second track: 1,619 tests; live dual
+  subtitle screenshot showed secondary French at top and primary English above
+  controls without overlap; style rows visible.
+- PR-4 `4b9f7cb` OpenSubtitles search/download: 1,643 tests; local mock server
+  `/tmp/opencode/os_mock.py` received GET/POST/download requests, UI search,
+  results, loaded and cue screenshots captured (`pr4-search-view.png`,
+  `pr4-results.png`, `pr4-loaded.png`, `pr4-cue.png`).
+- PR-5 `b9ed3ca` dynamic render targets/rotation/decode/freshness: 1,663 tests;
+  live Wayland GPU + VAAPI rendered the 270-degree phone fixture upright after
+  fixing mpv numeric rotation semantics (`video-rotate=0` lets mpv add
+  metadata once); software copy-back path rendered upright via
+  `transpose=cclock`; 4K and ultrawide fixtures fit correctly; GPU and
+  software fullscreen/restore produced resize target logs (`1739x978` to
+  `1616x909` on SW); `PLAYR_VISTORA_HWDEC=no` logged software fallback on both
+  paths (`pr5-rotated-final.png`, `pr5-rotated-sw.png`, `pr5-4k-gpu.png`,
+  `pr5-4k-sw-nohw.png`, `pr5-ultrawide.png`, `pr5-final.png`). The stale-frame
+  generation gating was unit-tested; a live destructive A-to-B same-session
+  transition was not scripted.
+- PR-6 `c83beb1` video adjustments panel: 1,694 tests; live panel open/scroll,
+  rotate 90 with metadata composition, horizontal flip, custom filters
+  (`vflip`, `hue=h=90`) with GPU copy-back switch `auto-safe` to `auto-copy`
+  and invalid filter fallback, interlaced fixture Yadif deinterlace, aspect
+  crop rows, reset restoring `auto-safe`/no filters, and software-path
+  rotate+flip all verified (`pr6-panel.png`, `pr6-rotate.png`, `pr6-flip.png`,
+  `pr6-custom-vflip2.png`, `pr6-custom-hue.png`, `pr6-deinterlace.png`,
+  `pr6-reset2.png`, `pr6-sw-rotate-flip.png`). A malformed known-filter option
+  caused an asynchronous mpv warning rather than property-set rejection; valid
+  custom filters applied, and rejection fallback was covered by tests.
+- PR-7 `d2f0fca` audio I/O/timing/levels: 1,720 tests; live Audio & subtitles
+  panel showed rich eng/fra rows, delay +0.10 s, volume ceiling 150%,
+  ReplayGain Track, channels Mono, passthrough AC3, and host output-device list
+  (selected `Built-in Audio Analog Stereo` persisted in isolated settings);
+  external `external.wav` loaded through the file chooser and mpv selected
+  `aid=3 ... [external]` (`pr7-audio-panel2.png`, `pr7-audio-changed.png`,
+  `pr7-device-picker.png`, `pr7-device-selected.png`, `pr7-external-loaded.png`).
+- PR-8 `f51a6d8` audio effects/equalizer/pitch: 1,749 tests; live Audio effects
+  panel toggled Equalizer + Rock preset (10-band `equalizer` chain logged),
+  pitch +2 st (`rubberband=pitch-scale=1.122462`), pitch correction off,
+  stereo mode cycle (`stereotools=mode=lr>l+r`), and Reset restored `af` empty
+  and pitch correction on (`pr8-panel.png`, `pr8-eq-rock.png`,
+  `pr8-pitch.png`, `pr8-reset.png`). PipeWire monitor spectral/RMS comparison
+  and final perf measurements remain for the final validation pass.
