@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::embedded::{TorrentDiscoveryConfig, VpnPolicy};
+use crate::embedded::TorrentDiscoveryConfig;
 
 use super::handle::{ShareProgress, ShareShared, ShareState};
 
@@ -18,8 +18,6 @@ pub(super) struct ShareWorkerParams {
     pub(super) total_bytes: u64,
     pub(super) torrent_bytes: Vec<u8>,
     pub(super) discovery: TorrentDiscoveryConfig,
-    pub(super) vpn_iface: Option<String>,
-    pub(super) vpn_policy: VpnPolicy,
     pub(super) initial_peers: Vec<SocketAddr>,
 }
 

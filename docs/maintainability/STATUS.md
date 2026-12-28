@@ -42,7 +42,7 @@ Last updated: 2026-12-28
 | 0 Audit | **DONE** | No code changes (only this record + user-requested AGENTS.md note). |
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
-| 2a / 2b / 2c CLI cleanup | IN PROGRESS (2a next) | Stage 1 verified and committed; proceeding automatically per START.md. |
+| 2a / 2b / 2c CLI cleanup | IN PROGRESS (2a DONE, 2b next) | Stage 2a help-text fix + dead-code cleanup verified and committed; evidence in Stage 2a section and `docs/maintainability/evidence/stage2a/`. |
 | 3a–3f VISTORA cleanup | NOT STARTED | |
 | 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
 | 4 Prove it works | NOT STARTED | |
@@ -81,6 +81,53 @@ changes. This resolves findings H7-H10 from the Stage 0 audit.
   Lua tests (`lua5.4` still absent), and `cargo install --git` against the remote URL
   (network/uncommitted tree; local path install and the updated `--package playr`
   hint were verified).
+
+## Stage 2a: CLI cleanup (DONE 2026-12-28)
+
+Scope was `crates/playr` only. No behavior, parsing, exit-code, runtime message, public API,
+dependency, vendor or unsafe/FFI changes; the only message change is the approved
+`--allow-adult` help text.
+
+- `--allow-adult` help (`crates/playr/src/cli.rs`): now states the enforced rule: adult titles
+  and sources pass moderation only when the operator has set `PLAYR_MODERATION_ADMIN=1`
+  (`effective_allow_adult = requested && admin_override`); otherwise moderation stays strict.
+  Behavior is unchanged. Updated `crates/playr/tests/snapshots/cli__help_output.snap` and added
+  a help predicate in `crates/playr/tests/cli/classify.rs`. `docs/REFERENCE.md` already
+  documented the same gate. `crates/playr/src/embedded/pick.rs` still consults
+  `admin_override()` only and ignores `--allow-adult` for torrent file selection; left
+  unchanged and recorded for approval (L9).
+- Unused dependencies: `cargo machete crates/playr` found none; no manifest changes.
+- Dead code removed (`crates/playr/src/download/share/{worker.rs,handle.rs}`):
+  `ShareWorkerParams.vpn_iface`/`vpn_policy` were only forwarded to `start_share_worker` for
+  the initial VPN gate and were never read by the worker after startup. Removed the two
+  startup-only fields and the two owned-string assignments; `start_share_worker` now receives
+  `options.vpn_iface`/`options.vpn_policy` directly from `ShareStartOptions`, preserving the
+  same initial `ensure_vpn` check, order, error text and public API. No VPN recheck was added
+  (H2 remains approval-gated).
+- Dead code kept with reason:
+  - `Engine::X1337` and `Error::NoMagnetOnPage`: public API (`pub mod error`,
+    `non_exhaustive`); kept for public API compatibility.
+  - `crates/playr/src/moderation_provider/frames.rs`: `#[cfg(test)]` module used by tests.
+  - `crates/playr/src/download.rs` `#![cfg_attr(not(feature = "frontend-api"), expect(dead_code,
+    unused_imports, ...))]`: kept. Inspected by temporarily removing the attribute and running
+    `cargo clippy -p playr --all-targets --locked` (default features): it surfaced 12 warnings
+    (2 unused-import groups plus 10 dead-code items) all on `pub` frontend-API items re-exported
+    through `playr::backend::download` (for example `DeletionPlan::files`,
+    `DeletionPlan::is_empty`, `ShareFile::source_path`, `ShareError::EngineDisabled`,
+    `TorrentSummary::piece_length`, `TorrentShareHandle` accessors, `share_trackers_for_mode`).
+    These are not private dead code; they are frontend/VISTORA public API or test-used
+    interfaces, so the attribute was restored unchanged.
+- Verification: see `docs/maintainability/evidence/stage2a/verification.md` and
+  `docs/maintainability/evidence/stage2a/help-output.txt` (actual `playr --help` output).
+  All required checks PASS: fmt; three `playr` clippy matrices; `INSTA_UPDATE=no cargo test
+  -p playr --locked` (661 lib + 110 CLI + 7 doc); frontend-api lib tests (661);
+  `cargo build -p playr --locked`; architecture guard (736 files, 0 violations); size-budget
+  (0/3 baseline, 836 files/5974 functions); notices check; `cargo machete`; `git diff --check`.
+- Not run in this stage: VISTORA tests/clippy/UI (scope is `crates/playr` only; no VISTORA
+  files touched), macOS/Windows, GitHub Actions; Stage 2b/2c untouched.
+- Waiting for user decision: the `pick.rs` torrent-file moderation inconsistency (L9).
+  Next per plan: **Stage 2b** downloads/file-deletion/security review (no behavior changes
+  without approval).
 
 ## Stage 0: Executive summary
 
@@ -473,12 +520,17 @@ None found.
 ### Dead code / unused dependencies / size
 
 - `Engine::X1337` and `Error::NoMagnetOnPage` only test-constructed
-  (`src/error.rs:18-40,185-195`) — check public API compatibility before removal.
-- `ShareWorkerParams.vpn_iface`/`vpn_policy` unread (`src/download/share/worker.rs:21-22`) tied to H2.
-- `src/moderation_provider/frames.rs` only `#[cfg(test)]` (`src/moderation_provider.rs:249-251`).
-- `src/download.rs:4-9` `#[expect(dead_code, unused_imports)]` can mask dead code.
-- `cargo machete`: no unused dependencies. `cargo deny`: advisories/bans/licenses/sources OK
-  (two documented dated advisory ignores).
+  (`src/error.rs:18-40,185-195`) — public API (`pub mod error`, `non_exhaustive`); **kept** in
+  Stage 2a for public API compatibility.
+- `ShareWorkerParams.vpn_iface`/`vpn_policy` unread (`src/download/share/worker.rs:21-22`) tied to H2 —
+  **removed** in Stage 2a (startup-only copy; initial `ensure_vpn` check preserved).
+- `src/moderation_provider/frames.rs` only `#[cfg(test)]` (`src/moderation_provider.rs:249-251`) —
+  **kept** in Stage 2a (used by tests).
+- `src/download.rs:4-9` `#[expect(dead_code, unused_imports)]` can mask dead code — inspected in
+  Stage 2a; removing it exposed only frontend-API `playr::backend::download` surface warnings in
+  non-frontend test builds; **kept**.
+- `cargo machete`: no unused dependencies (confirmed Stage 2a: `cargo machete crates/playr`).
+  `cargo deny`: advisories/bans/licenses/sources OK (two documented dated advisory ignores).
 - No direct unused dependency found; `sha1_smol` used via frontend-api/tests.
 - Oversized core files: `src/download/torrent.rs` 729, `src/download/share/validation.rs` 701,
   `src/backup.rs` 647, `src/download/share/handle.rs` 609, `src/torrent/trackers.rs` 591,
@@ -585,4 +637,7 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
 - Approve any proposed new dependency, extra crate, or GPUI-free service crate extraction.
 - Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
 - Stage 5 behavior/error-message changes.
-- Stage 1 is complete and verified (all Linux checks and UI suites pass). Starting **Stage 2a** automatically per START.md (correct `--allow-adult` help text; no behavior change).
+- Stage 2a is complete and verified (working tree uncommitted per brief); awaiting commit and
+  decision on L9 `pick.rs` torrent-file moderation (`--allow-adult` ignored there; uses
+  `admin_override()` only). Next per plan: **Stage 2b** downloads/file-deletion/security review
+  (no behavior changes without approval).

@@ -316,8 +316,10 @@ impl Drop for TorrentShareHandle {
 fn start_share_worker(
     params: ShareWorkerParams,
     shared: Arc<ShareShared>,
+    vpn_iface: Option<&str>,
+    vpn_policy: VpnPolicy,
 ) -> Result<TorrentShareHandle, ShareError> {
-    crate::embedded::ensure_vpn(params.vpn_iface.as_deref(), params.vpn_policy)
+    crate::embedded::ensure_vpn(vpn_iface, vpn_policy)
         .map_err(|error| ShareError::Engine(format!("VPN gate failed: {error}")))?;
     let worker_name = format!(
         "playr-torrent-share-{}",
@@ -385,13 +387,11 @@ pub fn start_share(
         total_bytes: plan.total_length,
         torrent_bytes: plan.torrent_bytes.clone(),
         discovery: options.discovery.clone(),
-        vpn_iface: options.vpn_iface.map(ToOwned::to_owned),
-        vpn_policy: options.vpn_policy,
         initial_peers: options
             .initial_peers
             .map_or_else(Vec::new, <[SocketAddr]>::to_vec),
     };
-    start_share_worker(params, shared)
+    start_share_worker(params, shared, options.vpn_iface, options.vpn_policy)
 }
 
 #[cfg(feature = "embedded-torrent")]
@@ -430,13 +430,11 @@ pub fn start_torrent_seed(
         total_bytes: summary.total_length,
         torrent_bytes: torrent_bytes.to_vec(),
         discovery: options.discovery.clone(),
-        vpn_iface: options.vpn_iface.map(ToOwned::to_owned),
-        vpn_policy: options.vpn_policy,
         initial_peers: options
             .initial_peers
             .map_or_else(Vec::new, <[SocketAddr]>::to_vec),
     };
-    start_share_worker(params, shared)
+    start_share_worker(params, shared, options.vpn_iface, options.vpn_policy)
 }
 
 #[cfg(not(feature = "embedded-torrent"))]

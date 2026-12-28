@@ -116,12 +116,15 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub no_torrent: bool,
 
-    /// Allow adult/pornographic titles in title-search results.
+    /// Allow adult/pornographic titles and sources past moderation only
+    /// when the operator has set `PLAYR_MODERATION_ADMIN=1`; otherwise
+    /// moderation stays strict.
     ///
     /// Title search applies a safe filter by default and drops hits
     /// advertising pornographic content (whole-word matches such as
-    /// `porn` or `xxx`). This flag disables that filter. The filter
-    /// applies even when the query itself names such a term.
+    /// `porn` or `xxx`). This flag disables that filter only when
+    /// `PLAYR_MODERATION_ADMIN=1` is also set. The filter applies even
+    /// when the query itself names such a term.
     #[arg(long, global = true)]
     pub allow_adult: bool,
 

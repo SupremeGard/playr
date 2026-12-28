@@ -13,6 +13,7 @@ fn help_documents_the_surface() {
         .success()
         .stdout(predicate::str::contains("URL_OR_FILE"))
         .stdout(predicate::str::contains("--player"))
+        .stdout(predicate::str::contains("PLAYR_MODERATION_ADMIN=1"))
         .stdout(predicate::str::contains("Only use this on content"));
 }
 

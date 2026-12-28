@@ -82,9 +82,9 @@ Options:
           Do not search the torrent engines (Knaben, which includes 1337x trackers, and YTS); search only the Internet Archive film collection
 
       --allow-adult
-          Allow adult/pornographic titles in title-search results.
+          Allow adult/pornographic titles and sources past moderation only when the operator has set `PLAYR_MODERATION_ADMIN=1`; otherwise moderation stays strict.
           
-          Title search applies a safe filter by default and drops hits advertising pornographic content (whole-word matches such as `porn` or `xxx`). This flag disables that filter. The filter applies even when the query itself names such a term.
+          Title search applies a safe filter by default and drops hits advertising pornographic content (whole-word matches such as `porn` or `xxx`). This flag disables that filter only when `PLAYR_MODERATION_ADMIN=1` is also set. The filter applies even when the query itself names such a term.
 
       --library <DIR>
           Search this directory for local films; repeat for several
