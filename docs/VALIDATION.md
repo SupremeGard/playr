@@ -95,7 +95,16 @@ CI gates:
 python3 scripts/make_playback_fixture.py --out-dir /tmp/vistora-fixtures
 python3 scripts/av_sync_probe.py --x 296 --y 300 --duration 8 --out probe.json
 python3 scripts/thread_sample.py --pid <app-pid> --duration 5 --out threads.json
+python3 scripts/verify_runtime.py --json verify.json --markdown verify.md
+python3 scripts/runtime_benchmark.py --runs 5 --json bench.json --markdown bench.md
 ```
+
+`verify_runtime.py` runs safe CLI probes with temporary HOME/XDG state, generated
+fixtures, and a loopback-only download server; `runtime_benchmark.py` measures
+startup, idle, playback, and download resource use, reporting BLOCKED/UNTESTED
+instead of fabricating values when prerequisites are missing. The complete
+cross-platform feature matrix and manual steps are in
+`docs/maintainability/verification-checklist.md`.
 
 `python3 scripts/test_playback_tools.py` unit-tests these helpers. See
 `docs/libmpv-gpui-spike.md` for methodology and historical measurements;

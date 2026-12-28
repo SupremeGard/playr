@@ -48,7 +48,7 @@ Last updated: 2026-12-28
 | 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
 | 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e **DONE**; 3f **DONE (audit + proposals only)** | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; 3e moved inline tests out of seven more oversized files, inspected dead-code allowances (none removed), and deferred boundary tightening; 3f re-verified H4/M5 and added PIN audit findings with no source changes; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, `stage3d/`, `stage3e/`, and `stage3f/`. |
 | 3.5 Rename to Visto | **PLAN WRITTEN — NOT CARRIED OUT (keeping `playr`)** | [rename-plan.md](rename-plan.md); [availability evidence](evidence/stage3.5/availability.txt); [grep inventory](evidence/stage3.5/inventory.txt). Availability not free everywhere (npm/GitHub users/domains) and alias/migration tests absent, so safe choice per `temp/START.md` is to keep `playr`. |
-| 4 Prove it works | NOT STARTED | |
+| 4 Prove it works | **DONE (Linux verified; macOS/Windows UNTESTED)** | Checklist `verification-checklist.md`; scripts `scripts/verify_runtime.py`, `scripts/runtime_benchmark.py`, `scripts/test_runtime_scripts.py`; Linux evidence `docs/maintainability/evidence/stage4/`; see Stage 4 section. |
 | 5 Make it easy to try | NOT STARTED | |
 
 ## Stage 1: Separate architecture (DONE 2026-12-28)
@@ -766,6 +766,78 @@ everywhere the project publishes and the alias and data migration tests pass.
   plan: **Stage 4** (prove it works: cross-platform verification checklist and benchmark
   scripts).
 
+## Stage 4: Prove it works (DONE 2026-12-28; Linux verified, macOS/Windows UNTESTED)
+
+Scope: new documentation, scripts and evidence only. No production source, tests, Cargo
+files, dependencies, `vendor/`, `unsafe`/`FFI`, or bug/security fixes were changed; no commits
+or pushes. Deliverables:
+
+- `docs/maintainability/verification-checklist.md`: reproducible feature matrix
+  (Playback, 4K playback, Subtitles, Seeking, Sleep/resume, Torrents, Downloads, Profiles,
+  Fullscreen) with prerequisites, exact steps/commands or UI actions, pass criteria, expected
+  evidence and Linux/macOS/Windows status rows; CLI/library, packaging/install and benchmark
+  method sections. Linux statuses reflect only this session's runs; macOS/Windows remain
+  UNTESTED with steps.
+- `scripts/verify_runtime.py`: safe CLI probe runner using temporary HOME/XDG, generated
+  ffmpeg fixtures and a loopback-only HTTP download server; `--help`/`--self-test`; 16 probes
+  (fixture generation, help/version/doctor/history, error/exit-code paths, VPN gate refusal,
+  local print-url/serve/dry-run/playback handoff/real mpv, profile scoping, backup roundtrip,
+  loopback download SHA-256).
+- `scripts/runtime_benchmark.py`: cross-platform benchmark harness (Linux `/proc`, macOS `ps`,
+  Windows PowerShell/CIM with `tasklist` fallback; bounded timeouts; JSON/markdown; explicit
+  BLOCKED when tools/window query/metrics are missing). Scenarios: CLI startup, VISTORA
+  startup/idle (window-ready detection via hyprctl/xdotool/wmctrl, osascript, Win32), mpv/VLC/
+  playr-mpv/playr-vlc decode comparison on one generated fixture with null/dummy outputs and
+  forced software decode, throttled loopback CLI download resource/SHA-256 check, and manual
+  `--attach-pid` sampling. `--help`/`--self-test`.
+- `scripts/test_runtime_scripts.py`: 15 unit tests for parsers/metrics/summary/isolated env.
+- Minimal pointers added to `docs/REFERENCE.md` and `docs/VALIDATION.md`.
+- Linux evidence in `docs/maintainability/evidence/stage4/`: `environment.txt`,
+  `benchmarks.md` + `benchmark-results.json` + attach reports, `features.md`, `matrix.md`,
+  `verify-runtime.{json,md}`, screenshots (`playback-subtitles.png`, `seeking.png`,
+  `fullscreen.png`, `4k.png`), logs, static checks and packaging/install outputs.
+
+Linux results (actual runs, 2026-12-28, Hyprland/Wayland, native libmpv + VAAPI, release
+binaries rebuilt from the working tree; see environment/evidence):
+
+- Feature matrix Linux: Playback PASS, 4K playback PASS, Subtitles PASS, Seeking PASS,
+  Sleep/resume PASS (app-level; OS suspend/resume BLOCKED, not attempted), Torrents PASS
+  (loopback engine/CLI tests; live VISTORA torrent UI/public DHT not exercised), Downloads
+  PASS (CLI loopback + tests; live GUI download not exercised), Profiles PASS (CLI/tests;
+  live picker/PIN click-through not driven), Fullscreen PASS. macOS/Windows UNTESTED.
+- Real-window: `Probe Film (2026).mp4` (1280x720/30 s) played via native libmpv with
+  `wayland-gpu`, `hardware decode: vaapi`, subtitle cue visible (`playback-subtitles.png`);
+  `Left`/`Right` seek measured via MPRIS 25.200 -> 15.200 -> 25.633 s (`seeking.png`), history
+  saved `position_secs: 10` and a relaunch resumed at 10.6 s; `f`/Escape fullscreen toggled
+  Hyprland fullscreen=2 -> 0 and restored geometry (`fullscreen.png`); 4K fixture played with
+  VAAPI/Wayland GPU (`4k.png`); display-sleep inhibit/release cookies logged; close left 0
+  processes. Audio output stream appeared on PipeWire sink input, but host sink volume 0.00
+  meant audible output was not verified.
+- Automated/verification: `verify_runtime.py` 16/16 PASS; `cargo test -p playr --locked --lib`
+  663 passed; `cargo test -p vistora --features native-player,vistora-tests --locked --lib`
+  1987 passed/3 ignored; `xvfb-run -a cargo test -p vistora --features vistora-tests --test
+  vistora_ui --locked --quiet` 1 passed (187.05 s); `test_runtime_scripts.py` 15 passed;
+  `test_packaging.py` 56, `test_installers.py` 19, notices check, architecture guard (744
+  files/0 violations), size budget (844 files/6009 functions; self-tests 40/27), `fmt` and
+  `git diff --check` PASS; py_compile PASS.
+- Benchmarks (5 runs unless noted; shared host load ~3.2-4.4 on 12 CPUs): CLI startup median
+  4.22 ms; VISTORA window startup median 1.603 s (1.564-1.655), idle CPU rounded 0.000 cores
+  (below 0.001 resolution), idle peak RSS 200.4 MiB; playback decode comparison (5 s synthetic
+  1280x720 fixture, null/dummy software decode): mpv 0.138 cores/122.5 MiB, VLC 0.091/101.4,
+  playr+mpv 0.137/130.4, playr+VLC 0.097/109.0 (interleaved; no winner claimed); loopback CLI
+  download 16 MiB at 8 MiB/s: wall 8.208 s, 0.745 cores, RSS 82.8 MiB, SHA-256 match 5/5;
+  real-window attach steady state 1080p 0.066 cores/299.4 MiB, 4K 0.037 cores/328.5 MiB
+  (startup transient 3.646 cores/724.6 MiB).
+- Packaging/install: Linux native archive `vistora-native-1.9.0-linux-x86_64.tar.gz` built,
+  archive verifier PASS, `.sha256` verified OK, `ldd` has 0 `libmpv` lines; `cargo install
+  --path crates/playr --locked --root <tmp>` installed and ran `playr 1.9.0`. WebView archive
+  build and macOS/Windows archives not run.
+- Not done / waiting on user: macOS and Windows checklist runs; audible audio on an unmuted
+  device; WebView real-window playback; OS suspend/resume; live VISTORA GUI
+  torrent/download/profile/PIN click-through with safe local fixtures; Linux `lua5.4` extension
+  tests remain BLOCKED. All earlier security/bug findings remain unimplemented and
+  approval-gated.
+
 ## Stage 0: Executive summary
 
 The repository is already in good shape: the root `playr` crate has no GUI dependencies,
@@ -1281,7 +1353,10 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
   lifecycle/cancellation/error review (docs-only, no fixes), Stage 3d rendering
   performance caching/measurement, Stage 3e dead-code review, test-module splits, and
   boundary notes, and Stage 3f PIN security audit (proposals only, no source changes) are
-  complete; all Stage 2b findings (including N1-N3), Stage 3c findings 3c-1 to 3c-4, Stage 3f
-  findings 3f-1 to 3f-4, and Stage 0 findings (H4, H5, H6, M4, M5, L12, L14 included) remain
-  unfixed per START.md and await approval. Next per plan: **Stage 3.5** (rename plan and
-  `visto` availability check; no rename without confirmation).
+  complete; Stage 4 verification checklist, benchmark/probe scripts and Linux evidence are
+  complete (macOS/Windows checks wait on the user; WebView live/audio/suspend/GUI torrent,
+  download and profile click-through remain manual). All Stage 2b findings (including N1-N3),
+  Stage 3c findings 3c-1 to 3c-4, Stage 3f findings 3f-1 to 3f-4, and Stage 0 findings (H4,
+  H5, H6, M4, M5, L12, L14 included) remain unfixed per START.md and await approval. Next per
+  plan: **Stage 5** (README, verified installation instructions and first-run review), after
+  the user runs the macOS/Windows checklist and decides the open approvals.

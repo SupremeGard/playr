@@ -1,0 +1,8 @@
+$ INSTA_UPDATE=no cargo test -p playr --locked --lib
+test result: ok. 663 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.21s
+
+$ INSTA_UPDATE=no cargo test -p vistora --features native-player,vistora-tests --locked --lib
+test result: ok. 1987 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 46.29s
+
+$ xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_ui --locked --quiet
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 187.05s

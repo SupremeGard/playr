@@ -1,0 +1,175 @@
+{
+  "schema_version": 1,
+  "script": "scripts/verify_runtime.py",
+  "generated_at": "2026-12-28T14:54:41Z",
+  "environment": {
+    "system": "Linux",
+    "release": "7.3.10-6-omarchy",
+    "machine": "x86_64",
+    "python": "3.14.10",
+    "cpu_count": 12,
+    "binaries": {
+      "playr": "target/release/playr",
+      "ffmpeg": "ffmpeg",
+      "ffprobe": "ffprobe",
+      "mpv": "mpv",
+      "yt_dlp": "yt-dlp"
+    }
+  },
+  "probes": [
+    {
+      "name": "fixture-generation",
+      "status": "PASS",
+      "method": "Generate short synthetic H.264/AAC fixtures with ffmpeg (testsrc2 + sine), write a sidecar SRT, and probe dimensions with ffprobe when available.",
+      "commands": [
+        "/usr/bin/ffmpeg -y -hide_banner -loglevel error -f lavfi -i testsrc2=size=640x360:rate=30:duration=2 -f lavfi -i sine=frequency=440:duration=2 -c:v libx264 -preset ultrafast -crf 32 -pix_fmt yuv420p -c:a aac -b:a 64k -shortest -movflags +faststart '<TMP>/fixtures/Probe Film (2026).mp4'",
+        "/usr/bin/ffmpeg -y -hide_banner -loglevel error -f lavfi -i testsrc2=size=3840x2160:rate=30:duration=1 -f lavfi -i sine=frequency=440:duration=1 -c:v libx264 -preset ultrafast -crf 32 -pix_fmt yuv420p -c:a aac -b:a 64k -shortest -movflags +faststart '<TMP>/fixtures/FourK Film (2026).mp4'"
+      ],
+      "detail": "fixtures generated and ffprobe dimensions match",
+      "fixture_bytes": 264331,
+      "fourk_bytes": 3950491,
+      "ffprobe": {
+        "fixture": {
+          "codec": "h264",
+          "width": 640,
+          "height": 360
+        },
+        "fourk": {
+          "codec": "h264",
+          "width": 3840,
+          "height": 2160
+        }
+      }
+    },
+    {
+      "name": "cli-help",
+      "status": "PASS",
+      "method": "Run `playr --help` and check the usage line and documented --allow-adult gate.",
+      "command": "<REPO>/target/release/playr --help",
+      "exit_code": 0,
+      "duration_ms": 4.1,
+      "detail": "usage=True allow_adult_gate=True"
+    },
+    {
+      "name": "cli-version",
+      "status": "PASS",
+      "method": "Run `playr --version` in an isolated environment.",
+      "command": "<REPO>/target/release/playr --version",
+      "exit_code": 0,
+      "duration_ms": 3.1,
+      "detail": "playr 1.9.0"
+    },
+    {
+      "name": "cli-doctor-json",
+      "status": "PASS",
+      "method": "Run `playr doctor --json` with isolated HOME/XDG and parse the JSON report.",
+      "command": "<REPO>/target/release/playr doctor --json",
+      "exit_code": 0,
+      "duration_ms": 1508.4,
+      "detail": "history_path_isolated=True"
+    },
+    {
+      "name": "cli-history-empty",
+      "status": "PASS",
+      "method": "Run `playr history --json` with isolated state and verify an empty list.",
+      "command": "<REPO>/target/release/playr history --json",
+      "exit_code": 0,
+      "duration_ms": 5.3,
+      "detail": "entries=[]"
+    },
+    {
+      "name": "cli-continue-empty",
+      "status": "PASS",
+      "method": "Run `playr --continue` with isolated empty state; expect the documented usage error.",
+      "command": "<REPO>/target/release/playr --continue",
+      "exit_code": 2,
+      "duration_ms": 25.3,
+      "detail": "exit=2 message_present=True"
+    },
+    {
+      "name": "cli-next-empty",
+      "status": "PASS",
+      "method": "Run `playr --next` with isolated empty state; expect the documented usage error.",
+      "command": "<REPO>/target/release/playr --next",
+      "exit_code": 2,
+      "duration_ms": 25.0,
+      "detail": "exit=2 message_present=True"
+    },
+    {
+      "name": "cli-torrent-vpn-gate",
+      "status": "PASS",
+      "method": "Run a synthetic magnet with a missing --vpn-iface; verify the fail-closed VPN refusal before any transfer.",
+      "command": "<REPO>/target/release/playr --vpn-iface verify-no-such-vpn0 magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+      "exit_code": 2,
+      "duration_ms": 25.6,
+      "detail": "exit=2 vpn_refusal=True"
+    },
+    {
+      "name": "cli-local-print-url",
+      "status": "PASS",
+      "method": "Run `playr --no-ytdlp --print-url <fixture>`; expect the local path on stdout without a player.",
+      "command": "<REPO>/target/release/playr --no-ytdlp --print-url '<TMP>/fixtures/Probe Film (2026).mp4'",
+      "exit_code": 0,
+      "duration_ms": 25.4,
+      "detail": "direct path printed"
+    },
+    {
+      "name": "cli-serve-direct",
+      "status": "PASS",
+      "method": "Run `playr --no-ytdlp --serve <fixture>`; direct targets print the path and PID and exit.",
+      "command": "<REPO>/target/release/playr --no-ytdlp --serve '<TMP>/fixtures/Probe Film (2026).mp4'",
+      "exit_code": 0,
+      "duration_ms": 25.5,
+      "detail": "lines=2 pid_line=True"
+    },
+    {
+      "name": "cli-download-dry-run",
+      "status": "PASS",
+      "method": "Run `playr --dry-run --download --to <absent-dir> https://example.com/video.mp4`; expect the yt-dlp plan and no destination.",
+      "command": "<REPO>/target/release/playr --dry-run --download --to <TMP>/dry-destination https://example.com/video.mp4",
+      "exit_code": 0,
+      "duration_ms": 24.9,
+      "detail": "dest_created=False"
+    },
+    {
+      "name": "cli-local-playback-handoff",
+      "status": "PASS",
+      "method": "Run `playr --no-ytdlp --player '<python> <stub>' <fixture>` with a stub player that records argv.",
+      "command": "<REPO>/target/release/playr --no-ytdlp --player '/usr/bin/python3 <TMP>/fixtures/verify_player.py' '<TMP>/fixtures/Probe Film (2026).mp4'",
+      "exit_code": 0,
+      "duration_ms": 74.7,
+      "detail": "args_reach_fixture=True"
+    },
+    {
+      "name": "cli-local-external-player",
+      "status": "PASS",
+      "method": "Run playr local playback handoff to real mpv with null audio/video for one second.",
+      "command": "<REPO>/target/release/playr --no-ytdlp --player '/usr/bin/mpv --no-config --really-quiet --no-terminal --vo=null --ao=null --length=1' '<TMP>/fixtures/Probe Film (2026).mp4'",
+      "exit_code": 0,
+      "duration_ms": 1266.7,
+      "detail": "external player exited 0"
+    },
+    {
+      "name": "cli-profile-scoping",
+      "status": "PASS",
+      "method": "Seed isolated history files for the default profile and profile `alpha`, then run `playr history --json` for default, alpha, and beta to verify profile scoping.",
+      "detail": "default=Probe Default; alpha=Probe Alpha; beta=empty"
+    },
+    {
+      "name": "cli-backup-roundtrip",
+      "status": "PASS",
+      "method": "Seed isolated history, export a v2 backup, import it into a fresh isolated state, and verify the restored history entry.",
+      "detail": "v2 backup exported and restored history entry"
+    },
+    {
+      "name": "cli-download-loopback",
+      "status": "PASS",
+      "method": "Serve the generated fixture from a loopback-only Python HTTP server and run `playr --download --to <tmp> http://127.0.0.1:<port>/...`; verify the downloaded file's SHA-256 matches the served fixture.",
+      "command": "<REPO>/target/release/playr --download --to <TMP>/download/out http://127.0.0.1:41757/Probe%20Film%20%282026%29.mp4",
+      "exit_code": 0,
+      "duration_ms": 6225.7,
+      "detail": "loopback download SHA-256 matches the served fixture",
+      "downloaded_bytes": 264331
+    }
+  ]
+}

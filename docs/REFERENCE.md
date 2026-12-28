@@ -316,7 +316,15 @@ Playback benchmark helpers:
 python3 scripts/make_playback_fixture.py --out-dir /tmp/vistora-fixtures
 python3 scripts/av_sync_probe.py --x 296 --y 300 --duration 8 --out probe.json
 python3 scripts/thread_sample.py --pid <app-pid> --duration 5 --out threads.json
+python3 scripts/verify_runtime.py --json verify.json --markdown verify.md
+python3 scripts/runtime_benchmark.py --runs 5 --json bench.json --markdown bench.md
 ```
+
+The runtime scripts are safe local evidence tools: `verify_runtime.py` uses temporary
+HOME/XDG state, generated fixtures, and a loopback-only download server;
+`runtime_benchmark.py` records startup, idle, playback, and download resource measurements
+with explicit BLOCKED/UNTESTED results when prerequisites are missing. The cross-platform
+manual and scripted matrix is in `docs/maintainability/verification-checklist.md`.
 
 ## Packaging and releases
 
