@@ -472,6 +472,27 @@ fn probe_and_formats_reject_oversized_stdout() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[test]
+fn probe_outdated_failure_surfaces_outdated_line() {
+    let (dir, bin) = fake_ytdlp(
+        "probe-outdated",
+        "echo 'WARNING: You are using an outdated version of yt-dlp' >&2\n\
+         echo 'ERROR: extractor unavailable' >&2\nexit 1\n",
+    );
+    let ytdlp = YtDlp::new(bin.to_string_lossy().into_owned(), Vec::new());
+
+    let error = ytdlp
+        .probe_with_selector("https://example.com/watch/1", "best")
+        .expect_err("outdated probe must fail");
+    assert!(
+        matches!(&error, Error::YtDlpFailed { detail } if detail.contains("outdated version")),
+        "{error:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn pump_keeps_bounded_tail_after_many_progress_segments() {
     let mut pump = StderrPump::default();

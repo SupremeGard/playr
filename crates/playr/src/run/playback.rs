@@ -67,10 +67,7 @@ pub(super) fn play_inner(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Op
     if cli.download {
         if !cli.dry_run {
             super::setup::ensure_ytdlp(cli, ytdlp)?;
-            super::moderation::gate_best_effort_probe(
-                cli,
-                ytdlp.probe_with_selector(target, &spec.merge()),
-            )?;
+            probe_and_gate(cli, ytdlp, target, &spec.merge())?;
         }
         let dir = cli.to.clone().unwrap_or_else(|| PathBuf::from("."));
         if !cli.dry_run {
@@ -83,7 +80,7 @@ pub(super) fn play_inner(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Op
             Ok(()) => Ok(None),
             Err(Error::YtDlpFailed { detail }) if crate::ytdlp::is_outdated(&detail) => {
                 if heal_outdated(cli, ytdlp, &detail)? {
-                    super::moderation::gate_best_effort_probe(
+                    super::moderation::gate_probe(
                         cli,
                         ytdlp.probe_with_selector(target, &spec.merge()),
                     )?;
@@ -143,6 +140,21 @@ pub(super) fn play_inner(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Op
         }
     }
 }
+fn probe_and_gate(cli: &Cli, ytdlp: &mut YtDlp, target: &str, selector: &str) -> Result<Probe> {
+    let probe = match ytdlp.probe_with_selector(target, selector) {
+        Ok(probe) => probe,
+        Err(Error::YtDlpFailed { detail }) if crate::ytdlp::is_outdated(&detail) => {
+            if heal_outdated(cli, ytdlp, &detail)? {
+                ytdlp.probe_with_selector(target, selector)?
+            } else {
+                return Err(Error::YtDlpFailed { detail });
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    super::moderation::ensure_probe_allowed(cli, &probe)?;
+    Ok(probe)
+}
 fn print_merge_play_plan(target: &str) {
     println!("play merged download of {target} (would fetch to a temp file and play it)");
 }
@@ -164,10 +176,7 @@ pub(super) fn decide(
     if cli.pipe && !cli.no_ytdlp && is_url(target) && !is_existing_path(target) {
         super::setup::ensure_ytdlp(cli, ytdlp)?;
         if !cli.dry_run {
-            super::moderation::gate_best_effort_probe(
-                cli,
-                ytdlp.probe_with_selector(target, &spec.merge()),
-            )?;
+            probe_and_gate(cli, ytdlp, target, &spec.merge())?;
         }
         return Ok(Source::Merge);
     }
@@ -185,20 +194,9 @@ pub(super) fn decide(
 
     super::setup::ensure_ytdlp(cli, ytdlp)?;
 
-    match ytdlp.probe(target, spec) {
-        Ok(Probe::Single(url)) => {
-            super::moderation::ensure_resolved_allowed(cli, &url, None)?;
-            Ok(Source::Direct(url))
-        }
-        Ok(Probe::Merge(urls)) => {
-            super::moderation::ensure_resolved_urls_allowed(cli, &urls)?;
-            Ok(Source::Merge)
-        }
-        Err(error @ Error::Unsupported { .. }) => Err(error),
-        Err(error) => {
-            debug!(%error, "no single URL; downloading and merging instead");
-            Ok(Source::Merge)
-        }
+    match probe_and_gate(cli, ytdlp, target, &spec.probe())? {
+        Probe::Single(url) => Ok(Source::Direct(url)),
+        Probe::Merge(_) => Ok(Source::Merge),
     }
 }
 pub(super) fn fetch_merged(
@@ -209,18 +207,15 @@ pub(super) fn fetch_merged(
     dir: &std::path::Path,
 ) -> Result<PathBuf> {
     if spec.merge() != spec.merge_unconstrained() {
-        super::moderation::gate_best_effort_probe(
-            cli,
-            ytdlp.probe_with_selector(target, &spec.merge_unconstrained()),
-        )?;
+        probe_and_gate(cli, ytdlp, target, &spec.merge_unconstrained())?;
     }
     match ytdlp.fetch(target, spec, dir) {
         Ok(path) => Ok(path),
         Err(Error::YtDlpFailed { detail }) if crate::ytdlp::is_outdated(&detail) => {
             if heal_outdated(cli, ytdlp, &detail)? {
-                super::moderation::gate_best_effort_probe(cli, ytdlp.probe(target, spec))?;
+                super::moderation::gate_probe(cli, ytdlp.probe(target, spec))?;
                 if spec.merge() != spec.merge_unconstrained() {
-                    super::moderation::gate_best_effort_probe(
+                    super::moderation::gate_probe(
                         cli,
                         ytdlp.probe_with_selector(target, &spec.merge_unconstrained()),
                     )?;

@@ -262,8 +262,8 @@ pub(super) fn ensure_probe_allowed(cli: &Cli, probe: &Probe) -> Result<()> {
         Probe::Merge(urls) => ensure_resolved_urls_allowed(cli, urls),
     }
 }
-pub(super) fn gate_best_effort_probe(cli: &Cli, probe: Result<Probe>) -> Result<()> {
-    probe.map_or(Ok(()), |probe| ensure_probe_allowed(cli, &probe))
+pub(super) fn gate_probe(cli: &Cli, probe: Result<Probe>) -> Result<()> {
+    ensure_probe_allowed(cli, &probe?)
 }
 pub(super) fn log_chosen_source(hit: &Hit, source: &crate::search::Source) {
     eprintln!(

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use tracing::debug;
 
-use super::moderation::gate_best_effort_probe;
+use super::moderation::gate_probe;
 use super::playback::PlayTarget;
 use super::setup::heal_outdated;
 use crate::cli::Cli;
@@ -45,7 +45,7 @@ pub(super) fn pipe(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Option<u
     {
         if heal_outdated(cli, ytdlp, segment)? {
             debug!("retrying --pipe once with a freshly provisioned yt-dlp");
-            gate_best_effort_probe(cli, ytdlp.probe_with_selector(target, &spec.merge()))?;
+            gate_probe(cli, ytdlp.probe_with_selector(target, &spec.merge()))?;
             let retry = pipe_attempt(ytdlp, input);
             return retry.result;
         }

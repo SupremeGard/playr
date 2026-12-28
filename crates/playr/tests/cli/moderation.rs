@@ -95,3 +95,125 @@ fn invalid_magnet_is_rejected_offline_with_a_structured_error() {
         .code(1)
         .stderr(predicate::str::contains("invalid magnet link"));
 }
+
+#[test]
+fn probe_failure_blocks_play_before_fetching_or_launching_player() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fetched = dir.path().join("fetch-called");
+    let player_log = dir.path().join("player.log");
+    let ytdlp = script(
+        dir.path(),
+        "fake-ytdlp",
+        &format!(
+            "for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'ERROR: probe failed' >&2; exit 1; fi; done\n\
+             prev=\"\"\n\
+             for a in \"$@\"; do if [ \"$prev\" = \"-o\" ]; then tmpl=\"$a\"; fi; prev=\"$a\"; done\n\
+             out=$(printf %s \"$tmpl\" | sed 's/%(ext)s/mkv/')\n\
+             printf x > \"$out\"\n\
+             touch '{}'\n\
+             printf %s \"$out\"",
+            fetched.display()
+        ),
+    );
+    let player = logging_player(dir.path());
+
+    playr()
+        .env("PLAYR_TEST_LOG", &player_log)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("https://example.com/watch/1")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("yt-dlp failed"))
+        .stderr(predicate::str::contains("probe failed"));
+
+    assert!(!fetched.exists(), "probe failure must block merge fetch");
+    assert!(
+        !player_log.exists(),
+        "probe failure must not launch the player"
+    );
+}
+
+#[test]
+fn download_probe_failure_blocks_before_downloading() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let marker = dir.path().join("download-ran");
+    let ytdlp = script(
+        dir.path(),
+        "fake-ytdlp",
+        &format!(
+            "for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'ERROR: probe failed' >&2; exit 1; fi; done\n\
+             touch '{}'\n\
+             echo 'downloaded-file.mp4'\n\
+             exit 0",
+            marker.display()
+        ),
+    );
+    let out = dir.path().join("out");
+
+    playr()
+        .env("XDG_DATA_HOME", dir.path().join("data"))
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--download")
+        .arg("--to")
+        .arg(&out)
+        .arg("https://example.com/watch/1")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("yt-dlp failed"))
+        .stderr(predicate::str::contains("probe failed"));
+
+    assert!(!marker.exists(), "probe failure must block the download");
+    assert!(
+        !out.exists(),
+        "probe failure must not create the download directory"
+    );
+}
+
+#[test]
+fn pipe_probe_failure_blocks_before_starting_player_or_producer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let producer_marker = dir.path().join("producer-ran");
+    let player_log = dir.path().join("player.log");
+    let ytdlp = script(
+        dir.path(),
+        "fake-ytdlp",
+        &format!(
+            "for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'ERROR: probe failed' >&2; exit 1; fi; done\n\
+             touch '{}'\n\
+             printf 'media-bytes\\n'\n\
+             exit 0",
+            producer_marker.display()
+        ),
+    );
+    let player = script(
+        dir.path(),
+        "fake-player",
+        "while read -r line; do printf '%s\\n' \"$line\" >> \"$PLAYR_TEST_LOG\"; done\nexit 0",
+    );
+
+    playr()
+        .env("PLAYR_TEST_LOG", &player_log)
+        .arg("--ytdlp-bin")
+        .arg(&ytdlp)
+        .arg("--player")
+        .arg(&player)
+        .arg("--pipe")
+        .arg("https://example.com/watch/1")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("yt-dlp failed"))
+        .stderr(predicate::str::contains("probe failed"));
+
+    assert!(
+        !producer_marker.exists(),
+        "probe failure must block the pipe producer"
+    );
+    assert!(
+        !player_log.exists(),
+        "probe failure must not launch the player"
+    );
+}

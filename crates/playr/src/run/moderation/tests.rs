@@ -184,7 +184,7 @@ fn merge_url_list_gates_every_url() {
 }
 
 #[test]
-fn best_effort_probe_gate_blocks_adult_and_swallows_probe_errors() {
+fn probe_gate_blocks_adult_and_propagates_probe_errors() {
     let cli = cli("https://example.com/watch/1");
     for probe in [
         Probe::Single("https://cdn.example.com/media/porn/clip.mp4".to_string()),
@@ -193,13 +193,12 @@ fn best_effort_probe_gate_blocks_adult_and_swallows_probe_errors() {
             "https://cdn.example.com/media/porn/audio.m4a".to_string(),
         ]),
     ] {
-        let error =
-            gate_best_effort_probe(&cli, Ok(probe)).expect_err("adult probed URL must hard-fail");
+        let error = gate_probe(&cli, Ok(probe)).expect_err("adult probed URL must hard-fail");
         assert!(matches!(error, Error::ModerationBlocked { .. }));
         assert!(!error.is_usage());
         assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
     }
-    gate_best_effort_probe(
+    gate_probe(
         &cli,
         Ok(Probe::Merge(vec![
             "https://cdn.example.com/films/Sintel-video.mp4".to_string(),
@@ -207,14 +206,24 @@ fn best_effort_probe_gate_blocks_adult_and_swallows_probe_errors() {
         ])),
     )
     .expect("benign probe passes");
-    gate_best_effort_probe(&cli, Err(Error::YtDlpNoUrl)).expect("probe failure must fall through");
-    gate_best_effort_probe(
+
+    let error =
+        gate_probe(&cli, Err(Error::YtDlpNoUrl)).expect_err("probe failure must fail closed");
+    assert!(matches!(error, Error::YtDlpNoUrl), "{error:?}");
+    assert_eq!(error.exit_code(), std::process::ExitCode::from(1));
+
+    let error = gate_probe(
         &cli,
         Err(Error::YtDlpFailed {
             detail: "outdated".to_string(),
         }),
     )
-    .expect("outdated probe failure must fall through to heal path");
+    .expect_err("probe failure must propagate its underlying error");
+    assert!(
+        matches!(&error, Error::YtDlpFailed { detail } if detail == "outdated"),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), std::process::ExitCode::from(1));
 }
 
 #[test]

@@ -47,7 +47,8 @@ fn download_generic_failure_keeps_generic_message_and_replays_stderr() {
     let ytdlp = script(
         dir.path(),
         "fake-ytdlp",
-        "echo 'ERROR: HTTP Error 403: Forbidden' >&2\nexit 1",
+        "for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'https://cdn.example.com/films/Sintel.mp4'; exit 0; fi; done\n\
+         echo 'ERROR: HTTP Error 403: Forbidden' >&2\nexit 1",
     );
 
     playr()

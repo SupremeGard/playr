@@ -120,10 +120,11 @@ impl YtDlp {
         )?;
 
         if !output.status.success() {
-            return Err(Self::classify(
-                target,
-                &String::from_utf8_lossy(&output.stderr),
-            ));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if let Some(line) = outdated_line(&stderr) {
+                return Err(Error::YtDlpFailed { detail: line });
+            }
+            return Err(Self::classify(target, &stderr));
         }
 
         let stdout = String::from_utf8_lossy(&output.stdout);

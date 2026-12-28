@@ -291,6 +291,147 @@ fn download_dry_run_does_not_create_to_dir_or_run_ytdlp() {
     assert!(!ran, "dry-run must not execute yt-dlp");
 }
 
+#[cfg(unix)]
+#[test]
+fn download_probe_failure_fails_closed_before_downloading() {
+    use clap::Parser;
+
+    let dir = std::env::temp_dir().join(format!("playr-dl-probe-fail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("case dir");
+    let marker = dir.join("download-ran");
+    let bin = dir.join("fake-ytdlp");
+    write_executable_script(
+        &bin,
+        &format!(
+            "#!/bin/sh\n\
+             for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'ERROR: probe failed' >&2; exit 1; fi; done\n\
+             touch '{}'\n\
+             echo 'downloaded-file.mp4'\n\
+             exit 0\n",
+            marker.display()
+        ),
+    );
+
+    let out = dir.join("out");
+    let cli = Cli::parse_from([
+        "playr",
+        "--download",
+        "--to",
+        out.to_string_lossy().as_ref(),
+        "https://example.com/watch/1",
+    ]);
+    let player = Player::parse("mpv").expect("player");
+    let mut ytdlp = YtDlp::new(bin.to_string_lossy().into_owned(), Vec::new());
+    let spec = FormatSpec::default();
+    let result = play_inner(
+        &mut ytdlp,
+        &PlayTarget {
+            cli: &cli,
+            player: &player,
+            spec: &spec,
+            target: "https://example.com/watch/1",
+            start_secs: None,
+        },
+    );
+    let downloaded = marker.exists();
+    let out_created = out.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let error = result.expect_err("probe failure must block the download branch");
+    assert!(
+        matches!(&error, Error::YtDlpFailed { detail } if detail.contains("probe failed")),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), std::process::ExitCode::from(1));
+    assert!(!downloaded, "download must not run after probe failure");
+    assert!(
+        !out_created,
+        "download directory must not be created after probe failure"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn decide_probe_failure_fails_closed_for_play_and_pipe() {
+    for pipe in [false, true] {
+        let dir = std::env::temp_dir().join(format!(
+            "playr-decide-probe-fail-{}-{pipe}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("case dir");
+        let bin = dir.join("fake-ytdlp");
+        write_executable_script(
+            &bin,
+            "#!/bin/sh\n\
+             for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'ERROR: probe failed' >&2; exit 1; fi; done\n\
+             exit 0\n",
+        );
+
+        let mut cli = cli("https://example.com/watch/1");
+        cli.pipe = pipe;
+        let mut ytdlp = YtDlp::new(bin.to_string_lossy().into_owned(), Vec::new());
+        let spec = FormatSpec::default();
+        let result = decide(&cli, &mut ytdlp, &spec, "https://example.com/watch/1");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let error = result.expect_err("probe failure must not become Source::Merge");
+        assert!(
+            matches!(&error, Error::YtDlpFailed { detail } if detail.contains("probe failed")),
+            "pipe={pipe}: {error:?}"
+        );
+        assert_eq!(
+            error.exit_code(),
+            std::process::ExitCode::from(1),
+            "pipe={pipe}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fetch_merged_probe_failure_fails_closed_before_fetching() {
+    let dir = std::env::temp_dir().join(format!("playr-fetch-probe-fail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("case dir");
+    let marker = dir.join("fetch-ran");
+    let bin = dir.join("fake-ytdlp");
+    write_executable_script(
+        &bin,
+        &format!(
+            "#!/bin/sh\n\
+             for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'ERROR: probe failed' >&2; exit 1; fi; done\n\
+             prev=\"\"\n\
+             for a in \"$@\"; do if [ \"$prev\" = \"-o\" ]; then tmpl=\"$a\"; fi; prev=\"$a\"; done\n\
+             out=$(printf %s \"$tmpl\" | sed 's/%(ext)s/mkv/')\n\
+             printf x > \"$out\"\n\
+             touch '{}'\n\
+             printf %s \"$out\"\n\
+             exit 0\n",
+            marker.display()
+        ),
+    );
+
+    let cli = cli("https://example.com/watch/1");
+    let spec = FormatSpec {
+        audio: false,
+        quality: Some(crate::media::Height::parse_cap("720").expect("quality")),
+    };
+    let mut ytdlp = YtDlp::new(bin.to_string_lossy().into_owned(), Vec::new());
+    let result = fetch_merged(&cli, &mut ytdlp, &spec, "https://example.com/watch/1", &dir);
+    let fetched = marker.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let error = result.expect_err("probe failure must block the merged fetch");
+    assert!(
+        matches!(&error, Error::YtDlpFailed { detail } if detail.contains("probe failed")),
+        "{error:?}"
+    );
+    assert_eq!(error.exit_code(), std::process::ExitCode::from(1));
+    assert!(!fetched, "merged fetch must not run after probe failure");
+}
+
 #[test]
 fn play_merged_dry_run_returns_before_creating_or_fetching() {
     use clap::Parser;

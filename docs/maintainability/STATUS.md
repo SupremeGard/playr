@@ -9,8 +9,9 @@ Last updated: 2026-12-28
 
 - Bug and security fixes, including Stage 0.5, are **not implemented**, except the explicitly
   approved H4 fix (implemented 2026-12-28; see Stage 3f H4 and
-  `docs/maintainability/evidence/h4/verification.md`). Every other finding below is recorded
-  with a proposed fix; none is an approved fix yet.
+  `docs/maintainability/evidence/h4/verification.md`) and approved H3 fix (implemented
+  2026-12-28; see High H3 and `docs/maintainability/evidence/h3/verification.md`). Every other
+  finding below is recorded with a proposed fix; none is an approved fix yet.
 - No new dependencies, extra crates, scope expansions, behavior/message/UI changes.
 - Stage 3.5 rename to `visto` is **plan only**; keeping `playr`. Availability is not confirmed
   free everywhere the project publishes/references (npm/GitHub users/domains taken or unclear),
@@ -191,6 +192,10 @@ Evidence: `docs/maintainability/evidence/stage2b/verification.md`, `verification
   passed — recorded as existing flaky test under filtered parallel load, not a code change.
   Manual CLI checks passed: backup export (v2 envelope), dry-run download (no destination
   created), empty history, dry-run serve.
+- Update 2026-12-28: the approved H3 fix was implemented separately in `crates/playr`
+  (moderation probe gates now fail closed; dry-run probe-skipping paths unchanged). H1, H2,
+  N1-N3 and all other Stage 2b findings remain unfixed. Evidence:
+  `docs/maintainability/evidence/h3/verification.md`.
 - Remaining: Stage 2c (duplication/structure/test gaps/docs) and approval decisions for all
   Stage 2b findings.
 
@@ -1042,7 +1047,15 @@ None found.
 - Recommendation: recheck on the download/serve interval, stop session and set
   `ShareState::Failed` on loss; add `VpnPolicy::Required` test.
 
-**H3. Moderation fails open when yt-dlp probing fails or is skipped.**
+**H3. Moderation fails open when yt-dlp probing fails or is skipped. — FIXED (2026-12-28)**
+- Status: approved fix implemented in `crates/playr/src/run/moderation.rs`,
+  `crates/playr/src/run/playback.rs`, `crates/playr/src/run/pipe.rs`, and
+  `crates/playr/src/ytdlp/commands.rs`. Probe failures now fail closed with the underlying
+  probe error (or `ModerationBlocked`) in `--download`, `--pipe`, normal play/serve merge
+  decisions, `fetch_merged`, and heal/retry rechecks; successful probes still moderate
+  resolved URLs as before. Dry-run paths that intentionally skip external probes
+  remain dry-run. H1, H2, N1-N3 and all other findings remain unfixed. Evidence:
+  `docs/maintainability/evidence/h3/verification.md`.
 - File: `src/run/moderation.rs:265-267`, `src/run/playback.rs:67-74,86-89,167-172,188-201,211-216`.
 - Problem: `gate_best_effort_probe` maps any probe error to `Ok(())`; `decide` maps non-
   `Unsupported` probe error to `Merge`; `--download` and `--pipe` rely on the same best-effort
