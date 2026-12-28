@@ -18,6 +18,13 @@ struct PollUpdate {
     completed_ids: Vec<String>,
 }
 
+impl PollUpdate {
+    const fn record_change_and_persist(&mut self) {
+        self.changed = true;
+        self.persist = true;
+    }
+}
+
 impl VistoraView {
     pub(super) fn ensure_download_poll(&mut self, cx: &mut Context<Self>) {
         if self
@@ -77,8 +84,7 @@ impl VistoraView {
             if let Some(bytes) = bytes
                 && self.store_entry_torrent(&id, bytes)
             {
-                poll.changed = true;
-                poll.persist = true;
+                poll.record_change_and_persist();
             }
         }
     }
@@ -91,86 +97,113 @@ impl VistoraView {
             .map(|(id, active)| (id.clone(), active.progress()))
             .collect();
         for (id, progress) in snapshots {
-            if progress.state == EngineDownloadState::Cancelled {
-                self.downloads_ctl.active.remove(&id);
-                if let Some(removed) = self.downloads_ctl.remove_entry(&id) {
-                    self.cleanup_entry_torrent_state(&removed);
-                    poll.cancelled_folders.push(removed.folder);
-                }
-                poll.changed = true;
-                poll.persist = true;
-                continue;
-            }
-            if progress.state == EngineDownloadState::Stopped {
-                self.downloads_ctl.active.remove(&id);
-                if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
-                    entry.status = DownloadStatus::Paused {
-                        progress_bytes: progress.progress_bytes,
-                        total_bytes: progress.total_bytes,
-                    };
-                }
-                poll.changed = true;
-                poll.persist = true;
-                continue;
-            }
-            let Some(entry_snapshot) = self.downloads_ctl.entry(&id).cloned() else {
-                self.downloads_ctl.active.remove(&id);
-                continue;
+            self.poll_active_download(id, progress, poll);
+        }
+    }
+
+    fn poll_active_download(
+        &mut self,
+        id: String,
+        progress: DownloadProgress,
+        poll: &mut PollUpdate,
+    ) {
+        if progress.state == EngineDownloadState::Cancelled {
+            self.handle_cancelled_active_download(&id, poll);
+            return;
+        }
+        if progress.state == EngineDownloadState::Stopped {
+            self.handle_stopped_active_download(&id, &progress, poll);
+            return;
+        }
+        self.apply_active_download_progress(&id, &progress, poll);
+    }
+
+    fn handle_cancelled_active_download(&mut self, id: &str, poll: &mut PollUpdate) {
+        self.downloads_ctl.active.remove(id);
+        if let Some(removed) = self.downloads_ctl.remove_entry(id) {
+            self.cleanup_entry_torrent_state(&removed);
+            poll.cancelled_folders.push(removed.folder);
+        }
+        poll.record_change_and_persist();
+    }
+
+    fn handle_stopped_active_download(
+        &mut self,
+        id: &str,
+        progress: &DownloadProgress,
+        poll: &mut PollUpdate,
+    ) {
+        self.downloads_ctl.active.remove(id);
+        if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+            entry.status = DownloadStatus::Paused {
+                progress_bytes: progress.progress_bytes,
+                total_bytes: progress.total_bytes,
             };
-            let expected_len = progress.file_len.or(entry_snapshot.session.file_len);
-            let Some(new_status) =
-                DownloadStatus::from_progress_with_expected(&progress, expected_len)
-            else {
-                continue;
-            };
-            let terminal = new_status.is_terminal();
-            let old_badge = entry_snapshot.status.badge_label();
-            let old_was_completed = matches!(
-                entry_snapshot.status,
-                DownloadStatus::Completed { .. } | DownloadStatus::Seeding { .. }
-            );
-            let old_was_completed_only =
-                matches!(entry_snapshot.status, DownloadStatus::Completed { .. });
-            let mut session_changed = false;
-            let mut status_changed = false;
-            let mut newly_completed = None;
-            if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
-                let old_session = entry.session.clone();
-                entry.session.apply_progress(&progress);
-                match &new_status {
-                    DownloadStatus::Completed { path } | DownloadStatus::Seeding { path, .. } => {
-                        entry.session.completed_path = Some(path.clone());
-                    }
-                    _ => {}
+        }
+        poll.record_change_and_persist();
+    }
+
+    fn apply_active_download_progress(
+        &mut self,
+        id: &str,
+        progress: &DownloadProgress,
+        poll: &mut PollUpdate,
+    ) {
+        let Some(entry_snapshot) = self.downloads_ctl.entry(id).cloned() else {
+            self.downloads_ctl.active.remove(id);
+            return;
+        };
+        let expected_len = progress.file_len.or(entry_snapshot.session.file_len);
+        let Some(new_status) = DownloadStatus::from_progress_with_expected(progress, expected_len)
+        else {
+            return;
+        };
+        let terminal = new_status.is_terminal();
+        let old_badge = entry_snapshot.status.badge_label();
+        let old_was_completed = matches!(
+            entry_snapshot.status,
+            DownloadStatus::Completed { .. } | DownloadStatus::Seeding { .. }
+        );
+        let old_was_completed_only =
+            matches!(entry_snapshot.status, DownloadStatus::Completed { .. });
+        let mut session_changed = false;
+        let mut status_changed = false;
+        let mut newly_completed = None;
+        if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+            let old_session = entry.session.clone();
+            entry.session.apply_progress(progress);
+            match &new_status {
+                DownloadStatus::Completed { path } | DownloadStatus::Seeding { path, .. } => {
+                    entry.session.completed_path = Some(path.clone());
                 }
-                session_changed = entry.session != old_session;
-                if entry.status != new_status {
-                    if matches!(new_status, DownloadStatus::Completed { .. })
-                        && !old_was_completed_only
-                        && entry_snapshot.kind == DownloadKind::Torrent
-                    {
-                        poll.completed_ids.push(id.clone());
-                    }
-                    entry.status = new_status.clone();
-                    status_changed = true;
-                    if matches!(new_status, DownloadStatus::Completed { .. }) && !old_was_completed
-                    {
-                        newly_completed = Some(entry.title.clone());
-                    }
+                _ => {}
+            }
+            session_changed = entry.session != old_session;
+            if entry.status != new_status {
+                if matches!(new_status, DownloadStatus::Completed { .. })
+                    && !old_was_completed_only
+                    && entry_snapshot.kind == DownloadKind::Torrent
+                {
+                    poll.completed_ids.push(id.to_string());
+                }
+                entry.status = new_status.clone();
+                status_changed = true;
+                if matches!(new_status, DownloadStatus::Completed { .. }) && !old_was_completed {
+                    newly_completed = Some(entry.title.clone());
                 }
             }
-            if session_changed || status_changed {
-                poll.changed = true;
-            }
-            if session_changed || old_badge != new_status.badge_label() {
-                poll.persist = true;
-            }
-            if terminal {
-                self.downloads_ctl.active.remove(&id);
-                poll.persist = true;
-                if let Some(title) = newly_completed {
-                    poll.completed_title = Some(title);
-                }
+        }
+        if session_changed || status_changed {
+            poll.changed = true;
+        }
+        if session_changed || old_badge != new_status.badge_label() {
+            poll.persist = true;
+        }
+        if terminal {
+            self.downloads_ctl.active.remove(id);
+            poll.persist = true;
+            if let Some(title) = newly_completed {
+                poll.completed_title = Some(title);
             }
         }
     }
@@ -179,8 +212,7 @@ impl VistoraView {
         let completed_ids = std::mem::take(&mut poll.completed_ids);
         for id in completed_ids {
             if self.handle_completed_torrent_seeding(&id, cx) {
-                poll.persist = true;
-                poll.changed = true;
+                poll.record_change_and_persist();
             }
         }
     }
@@ -193,41 +225,47 @@ impl VistoraView {
             .map(|(id, handle)| (id.clone(), handle.progress()))
             .collect();
         for (id, share_progress) in seed_snapshots {
-            let Some(entry_snapshot) = self.downloads_ctl.entry(&id).cloned() else {
-                if let Some(handle) = self.downloads_ctl.take_active_seed(&id) {
-                    handle.stop();
-                }
-                continue;
-            };
-            let Some(path) = entry_snapshot.session.completed_path.clone() else {
-                if let Some(handle) = self.downloads_ctl.take_active_seed(&id) {
-                    handle.stop();
-                }
-                continue;
-            };
-            let new_status = DownloadStatus::from_share_progress(&share_progress, &path);
-            let old_badge = entry_snapshot.status.badge_label();
-            let terminal_seed = matches!(
-                share_progress.state,
-                ShareState::Failed | ShareState::Stopped
-            );
-            if let Some(entry) = self.downloads_ctl.entry_mut(&id)
-                && entry.status != new_status
+            self.poll_active_seed(&id, share_progress, poll);
+        }
+    }
+
+    fn stop_active_seed(&mut self, id: &str) {
+        if let Some(handle) = self.downloads_ctl.take_active_seed(id) {
+            handle.stop();
+        }
+    }
+
+    fn poll_active_seed(&mut self, id: &str, share_progress: ShareProgress, poll: &mut PollUpdate) {
+        let Some(entry_snapshot) = self.downloads_ctl.entry(id).cloned() else {
+            self.stop_active_seed(id);
+            return;
+        };
+        let Some(path) = entry_snapshot.session.completed_path.clone() else {
+            self.stop_active_seed(id);
+            return;
+        };
+        let new_status = DownloadStatus::from_share_progress(&share_progress, &path);
+        let old_badge = entry_snapshot.status.badge_label();
+        let terminal_seed = matches!(
+            share_progress.state,
+            ShareState::Failed | ShareState::Stopped
+        );
+        if let Some(entry) = self.downloads_ctl.entry_mut(id)
+            && entry.status != new_status
+        {
+            entry.status = new_status.clone();
+            poll.changed = true;
+        }
+        if old_badge != new_status.badge_label() {
+            poll.persist = true;
+        }
+        if terminal_seed {
+            self.downloads_ctl.active_seeds.remove(id);
+            poll.persist = true;
+            if share_progress.state == ShareState::Failed
+                && let Some(error) = share_progress.error
             {
-                entry.status = new_status.clone();
-                poll.changed = true;
-            }
-            if old_badge != new_status.badge_label() {
-                poll.persist = true;
-            }
-            if terminal_seed {
-                self.downloads_ctl.active_seeds.remove(&id);
-                poll.persist = true;
-                if share_progress.state == ShareState::Failed
-                    && let Some(error) = share_progress.error
-                {
-                    tracing::debug!(%error, "downloads: stored-torrent seeding failed");
-                }
+                tracing::debug!(%error, "downloads: stored-torrent seeding failed");
             }
         }
     }

@@ -49,14 +49,7 @@ impl VistoraView {
         {
             tracing::debug!(%error, share = id, "downloads: could not remove share .torrent state");
         }
-        if self
-            .downloads_ctl
-            .export_dialog
-            .as_ref()
-            .is_some_and(|dialog| dialog.target == ExportTarget::Share(id.to_string()))
-        {
-            self.downloads_ctl.export_dialog = None;
-        }
+        self.close_export_dialog_for(ExportTarget::Share(id.to_string()));
         self.downloads_ctl.share_feedback = Some(format!("Stopped sharing {}", removed.name));
         cx.notify();
     }

@@ -96,6 +96,11 @@ fn upload_summary(uploaded_bytes: u64, upload_bps: u64, total_bytes: u64) -> Str
     }
 }
 
+fn peer_count_label(peers: usize) -> String {
+    let noun = if peers == 1 { "peer" } else { "peers" };
+    format!("{peers} {noun}")
+}
+
 #[must_use]
 pub(super) fn status_text(status: &DownloadStatus) -> String {
     match status {
@@ -132,8 +137,7 @@ pub(super) fn status_text(status: &DownloadStatus) -> String {
                 upload_summary(*uploaded_bytes, *upload_bps, *total_bytes),
             ];
             if let Some(peers) = peers {
-                let noun = if *peers == 1 { "peer" } else { "peers" };
-                parts.push(format!("{peers} {noun}"));
+                parts.push(peer_count_label(*peers));
             }
             if *total_bytes > 0 {
                 parts.push(format!(
@@ -165,8 +169,7 @@ pub(super) fn status_text(status: &DownloadStatus) -> String {
                 upload_summary(*uploaded_bytes, *upload_bps, *total_bytes),
             ];
             if let Some(peers) = peers {
-                let noun = if *peers == 1 { "peer" } else { "peers" };
-                parts.push(format!("{peers} {noun}"));
+                parts.push(peer_count_label(*peers));
             }
             parts.join(" · ")
         }
@@ -220,8 +223,7 @@ pub(super) fn share_status_text(progress: &ShareProgress) -> String {
                 ),
             ];
             if let Some(peers) = progress.peers {
-                let noun = if peers == 1 { "peer" } else { "peers" };
-                parts.push(format!("{peers} {noun}"));
+                parts.push(peer_count_label(peers));
             }
             parts.join(" · ")
         }

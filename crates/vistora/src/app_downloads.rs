@@ -10,7 +10,9 @@ use super::services::downloads_service::{
     TorrentSessionMeta,
 };
 use super::services::playback_service;
-use super::state::downloads_state::{DownloadEntry, DownloadKind, DownloadOrigin, DownloadStatus};
+use super::state::downloads_state::{
+    DownloadEntry, DownloadKind, DownloadOrigin, DownloadStatus, ExportTarget,
+};
 
 mod actions;
 mod poll;
@@ -147,35 +149,12 @@ impl VistoraView {
                 entry.session.was_seeding,
                 entry.seeding_prompt,
             );
-            let was_seeding = entry.session.was_seeding;
-            entry.session.was_seeding = false;
-            match action {
-                downloads_service::LoadedSeedingAction::None => {}
-                downloads_service::LoadedSeedingAction::Prompt => {
-                    if !entry.seeding_prompt {
-                        entry.seeding_prompt = true;
-                        seeding_changed = true;
-                    }
-                }
-                downloads_service::LoadedSeedingAction::ClearPrompt => {
-                    if entry.seeding_prompt {
-                        entry.seeding_prompt = false;
-                        seeding_changed = true;
-                    }
-                    if was_seeding {
-                        seeding_changed = true;
-                    }
-                }
-                downloads_service::LoadedSeedingAction::StartSeed => {
-                    if entry.seeding_prompt {
-                        entry.seeding_prompt = false;
-                        seeding_changed = true;
-                    }
-                    if was_seeding {
-                        seeding_changed = true;
-                    }
-                    auto_seed.push(id.clone());
-                }
+            let update = downloads_service::apply_loaded_seeding_action(&mut entry, action);
+            if update.changed {
+                seeding_changed = true;
+            }
+            if update.should_start {
+                auto_seed.push(id.clone());
             }
             if let Some(current) = self.downloads_ctl.entry_mut(&id) {
                 *current = entry;
@@ -428,13 +407,7 @@ impl VistoraView {
             .as_ref()
             .is_some_and(playback_service::ServeCancel::is_cancelled)
         {
-            if let Some(removed) = self.downloads_ctl.remove_entry(id) {
-                self.cleanup_entry_torrent_state(&removed);
-                Self::spawn_delete_download_folder(
-                    self.downloads_ctl.download_root.clone(),
-                    removed.folder,
-                    cx,
-                );
+            if self.discard_cancelled_entry(id, cx) {
                 self.persist_downloads(cx);
                 cx.notify();
             }
@@ -447,35 +420,44 @@ impl VistoraView {
             return;
         }
         match result {
-            Ok(source) => {
-                let Some((origin, kind)) = downloads_service::resolve_source_origin(&source) else {
-                    self.fail_title_resolution(
-                        id,
-                        format!("Unsupported download source: {source}"),
-                        cx,
-                    );
-                    return;
-                };
-                let infohash = match &origin {
-                    DownloadOrigin::Magnet { magnet } => {
-                        TorrentSessionMeta::infohash_from_magnet(magnet)
-                    }
-                    _ => None,
-                };
-                if let Some(entry) = self.downloads_ctl.entry_mut(id) {
-                    entry.origin = origin;
-                    entry.kind = kind;
-                    if infohash.is_some() {
-                        entry.session.infohash = infohash;
-                    }
-                }
-                self.start_download_engine(id, cx);
-                self.ensure_download_poll(cx);
-                self.persist_downloads(cx);
-                cx.notify();
-            }
+            Ok(source) => self.apply_resolved_title_source(id, source, cx),
             Err(message) => self.fail_title_resolution(id, message, cx),
         }
+    }
+
+    fn apply_resolved_title_source(&mut self, id: &str, source: String, cx: &mut Context<Self>) {
+        let Some((origin, kind)) = downloads_service::resolve_source_origin(&source) else {
+            self.fail_title_resolution(id, format!("Unsupported download source: {source}"), cx);
+            return;
+        };
+        let infohash = match &origin {
+            DownloadOrigin::Magnet { magnet } => TorrentSessionMeta::infohash_from_magnet(magnet),
+            _ => None,
+        };
+        if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+            entry.origin = origin;
+            entry.kind = kind;
+            if infohash.is_some() {
+                entry.session.infohash = infohash;
+            }
+        }
+        self.start_download_engine(id, cx);
+        self.ensure_download_poll(cx);
+        self.persist_downloads(cx);
+        cx.notify();
+    }
+
+    fn discard_cancelled_entry(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if let Some(removed) = self.downloads_ctl.remove_entry(id) {
+            self.cleanup_entry_torrent_state(&removed);
+            Self::spawn_delete_download_folder(
+                self.downloads_ctl.download_root.clone(),
+                removed.folder,
+                cx,
+            );
+            return true;
+        }
+        false
     }
 
     fn fail_title_resolution(&mut self, id: &str, message: String, cx: &mut Context<Self>) {
@@ -497,6 +479,17 @@ impl VistoraView {
             self.settings_ctl.settings.download_limit_bps,
             self.settings_ctl.settings.upload_limit_bps,
         )
+    }
+
+    pub(super) fn close_export_dialog_for(&mut self, target: ExportTarget) {
+        if self
+            .downloads_ctl
+            .export_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.target == target)
+        {
+            self.downloads_ctl.export_dialog = None;
+        }
     }
 
     pub(super) fn persist_downloads(&mut self, cx: &mut Context<Self>) {

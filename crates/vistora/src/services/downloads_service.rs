@@ -191,11 +191,7 @@ impl DownloadStatus {
                 |path| verified_completion_status(path, progress.file_len.or(expected_len)),
             )),
             EngineDownloadState::Failed => Some(Self::Failed {
-                message: progress
-                    .error
-                    .clone()
-                    .filter(|message| !message.trim().is_empty())
-                    .unwrap_or_else(|| "Download failed".to_string()),
+                message: non_empty_error_message(progress.error.as_deref(), "Download failed"),
             }),
             EngineDownloadState::Cancelled => None,
         }
@@ -220,17 +216,20 @@ impl DownloadStatus {
                 total_bytes: progress.total_bytes,
             },
             ShareState::Failed => Self::Failed {
-                message: progress
-                    .error
-                    .clone()
-                    .filter(|message| !message.trim().is_empty())
-                    .unwrap_or_else(|| "Seeding failed".to_string()),
+                message: non_empty_error_message(progress.error.as_deref(), "Seeding failed"),
             },
             ShareState::Stopped => Self::Completed {
                 path: path.to_path_buf(),
             },
         }
     }
+}
+
+fn non_empty_error_message(message: Option<&str>, fallback: &str) -> String {
+    message
+        .filter(|message| !message.trim().is_empty())
+        .unwrap_or(fallback)
+        .to_string()
 }
 
 #[must_use]
@@ -374,6 +373,49 @@ pub(crate) enum LoadedSeedingAction {
     Prompt,
     StartSeed,
     ClearPrompt,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LoadedSeedingUpdate {
+    pub(crate) changed: bool,
+    pub(crate) should_start: bool,
+}
+
+#[must_use]
+pub(crate) const fn apply_loaded_seeding_action(
+    entry: &mut DownloadEntry,
+    action: LoadedSeedingAction,
+) -> LoadedSeedingUpdate {
+    let was_seeding = entry.session.was_seeding;
+    entry.session.was_seeding = false;
+    let (changed, should_start) = match action {
+        LoadedSeedingAction::None => (false, false),
+        LoadedSeedingAction::Prompt => {
+            let changed = !entry.seeding_prompt;
+            if changed {
+                entry.seeding_prompt = true;
+            }
+            (changed, false)
+        }
+        LoadedSeedingAction::ClearPrompt => {
+            let prompt_changed = entry.seeding_prompt;
+            if prompt_changed {
+                entry.seeding_prompt = false;
+            }
+            (prompt_changed || was_seeding, false)
+        }
+        LoadedSeedingAction::StartSeed => {
+            let prompt_changed = entry.seeding_prompt;
+            if prompt_changed {
+                entry.seeding_prompt = false;
+            }
+            (prompt_changed || was_seeding, true)
+        }
+    };
+    LoadedSeedingUpdate {
+        changed,
+        should_start,
+    }
 }
 
 #[must_use]
@@ -543,7 +585,7 @@ pub(crate) struct SeedStartRequest<'a> {
     pub(crate) upload_limit_bps: u32,
 }
 
-const fn limit_option(bps: u32) -> Option<u32> {
+pub(crate) const fn limit_option(bps: u32) -> Option<u32> {
     if bps == 0 { None } else { Some(bps) }
 }
 
@@ -1502,6 +1544,44 @@ mod tests {
     }
 
     #[test]
+    fn blank_engine_errors_use_fallback_messages() {
+        let progress = DownloadProgress {
+            state: EngineDownloadState::Failed,
+            progress_bytes: 0,
+            total_bytes: 0,
+            download_bps: 0,
+            upload_bps: 0,
+            uploaded_bytes: 0,
+            peers: None,
+            file_index: None,
+            file_len: None,
+            file_path: None,
+            error: Some("   ".to_string()),
+        };
+        assert_eq!(
+            DownloadStatus::from_progress(&progress),
+            Some(DownloadStatus::Failed {
+                message: "Download failed".to_string(),
+            })
+        );
+        let share = ShareProgress {
+            state: ShareState::Failed,
+            total_bytes: 0,
+            verified_bytes: 0,
+            uploaded_bytes: 0,
+            upload_bps: 0,
+            peers: None,
+            error: Some(String::new()),
+        };
+        assert_eq!(
+            DownloadStatus::from_share_progress(&share, Path::new("/tmp/Movie.mkv")),
+            DownloadStatus::Failed {
+                message: "Seeding failed".to_string(),
+            }
+        );
+    }
+
+    #[test]
     fn persistence_round_trips_entries_and_load_normalizes_pending_status() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state_home = tempfile::tempdir().expect("state home");
@@ -2004,6 +2084,98 @@ mod tests {
         assert!(!should_prompt_after_completion(SeedingPolicy::Ask, false));
         assert!(!should_prompt_after_completion(SeedingPolicy::Seed, true));
         assert!(!should_prompt_after_completion(SeedingPolicy::Stop, true));
+    }
+
+    #[test]
+    fn apply_loaded_seeding_action_updates_entry_and_reports_changes() {
+        let completed = DownloadStatus::Completed {
+            path: PathBuf::from("/tmp/downloads/seed0001/Movie.mkv"),
+        };
+        let mut entry = sample_entry("seed0001", completed.clone());
+        entry.seeding_prompt = true;
+        entry.session.was_seeding = true;
+        let update = apply_loaded_seeding_action(&mut entry, LoadedSeedingAction::StartSeed);
+        assert_eq!(
+            update,
+            LoadedSeedingUpdate {
+                changed: true,
+                should_start: true,
+            }
+        );
+        assert!(!entry.seeding_prompt);
+        assert!(!entry.session.was_seeding);
+
+        let mut entry = sample_entry("prompt01", completed.clone());
+        let update = apply_loaded_seeding_action(&mut entry, LoadedSeedingAction::Prompt);
+        assert_eq!(
+            update,
+            LoadedSeedingUpdate {
+                changed: true,
+                should_start: false,
+            }
+        );
+        assert!(entry.seeding_prompt);
+        let update = apply_loaded_seeding_action(&mut entry, LoadedSeedingAction::Prompt);
+        assert_eq!(
+            update,
+            LoadedSeedingUpdate {
+                changed: false,
+                should_start: false,
+            }
+        );
+        assert!(entry.seeding_prompt);
+
+        let mut entry = sample_entry("prompt02", completed.clone());
+        entry.seeding_prompt = true;
+        let update = apply_loaded_seeding_action(&mut entry, LoadedSeedingAction::ClearPrompt);
+        assert_eq!(
+            update,
+            LoadedSeedingUpdate {
+                changed: true,
+                should_start: false,
+            }
+        );
+        assert!(!entry.seeding_prompt);
+        let update = apply_loaded_seeding_action(&mut entry, LoadedSeedingAction::ClearPrompt);
+        assert_eq!(
+            update,
+            LoadedSeedingUpdate {
+                changed: false,
+                should_start: false,
+            }
+        );
+
+        let mut entry = sample_entry("seed0002", completed.clone());
+        let update = apply_loaded_seeding_action(&mut entry, LoadedSeedingAction::StartSeed);
+        assert_eq!(
+            update,
+            LoadedSeedingUpdate {
+                changed: false,
+                should_start: true,
+            }
+        );
+        assert!(!entry.seeding_prompt);
+
+        let mut entry = sample_entry("skip0001", completed);
+        entry.seeding_prompt = true;
+        entry.session.was_seeding = true;
+        let update = apply_loaded_seeding_action(&mut entry, LoadedSeedingAction::None);
+        assert_eq!(
+            update,
+            LoadedSeedingUpdate {
+                changed: false,
+                should_start: false,
+            }
+        );
+        assert!(entry.seeding_prompt);
+        assert!(!entry.session.was_seeding);
+    }
+
+    #[test]
+    fn limit_option_treats_zero_as_unlimited() {
+        assert_eq!(limit_option(0), None);
+        assert_eq!(limit_option(1), Some(1));
+        assert_eq!(limit_option(u32::MAX), Some(u32::MAX));
     }
 
     #[test]

@@ -141,8 +141,8 @@ impl VistoraView {
                     file_hint: None,
                     vpn_iface: vpn_iface.as_deref(),
                     discovery,
-                    download_limit_bps: (download_limit_bps != 0).then_some(download_limit_bps),
-                    upload_limit_bps: (upload_limit_bps != 0).then_some(upload_limit_bps),
+                    download_limit_bps: downloads_service::limit_option(download_limit_bps),
+                    upload_limit_bps: downloads_service::limit_option(upload_limit_bps),
                     seed_after_complete,
                 })
                 .map(|handle| (ActiveDownload::Torrent(handle), DownloadKind::Torrent))
@@ -305,14 +305,7 @@ impl VistoraView {
         }
         if let Some(token) = self.downloads_ctl.take_pending(id) {
             token.cancel();
-            if let Some(removed) = self.downloads_ctl.remove_entry(id) {
-                self.cleanup_entry_torrent_state(&removed);
-                Self::spawn_delete_download_folder(
-                    self.downloads_ctl.download_root.clone(),
-                    removed.folder,
-                    cx,
-                );
-            }
+            self.discard_cancelled_entry(id, cx);
             self.persist_downloads(cx);
             cx.notify();
             return;
@@ -404,14 +397,7 @@ impl VistoraView {
             })
             .detach();
         }
-        if self
-            .downloads_ctl
-            .export_dialog
-            .as_ref()
-            .is_some_and(|dialog| dialog.target == ExportTarget::Entry(id.to_string()))
-        {
-            self.downloads_ctl.export_dialog = None;
-        }
+        self.close_export_dialog_for(ExportTarget::Entry(id.to_string()));
         self.persist_downloads(cx);
         self.set_status(format!("Removed {} from the list", removed.title), cx);
         cx.notify();
@@ -425,10 +411,7 @@ impl VistoraView {
             return;
         }
         if let Some(error) = confirm.error {
-            if let Some(current) = self.downloads_ctl.remove_confirm.as_mut() {
-                current.error = Some(error);
-            }
-            cx.notify();
+            self.set_remove_confirm_error(error, cx);
             return;
         }
         let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
@@ -446,10 +429,7 @@ impl VistoraView {
         ) {
             Ok(plan) => plan,
             Err(error) => {
-                if let Some(current) = self.downloads_ctl.remove_confirm.as_mut() {
-                    current.error = Some(error.to_string());
-                }
-                cx.notify();
+                self.set_remove_confirm_error(error.to_string(), cx);
                 return;
             }
         };
@@ -466,25 +446,22 @@ impl VistoraView {
                     self.cleanup_entry_torrent_state(&removed);
                 }
                 self.downloads_ctl.remove_confirm = None;
-                if self
-                    .downloads_ctl
-                    .export_dialog
-                    .as_ref()
-                    .is_some_and(|dialog| dialog.target == ExportTarget::Entry(id.to_string()))
-                {
-                    self.downloads_ctl.export_dialog = None;
-                }
+                self.close_export_dialog_for(ExportTarget::Entry(id.to_string()));
                 self.persist_downloads(cx);
                 self.set_status(format!("Deleted {count} file(s) from {}", entry.title), cx);
                 cx.notify();
             }
             Err(error) => {
-                if let Some(current) = self.downloads_ctl.remove_confirm.as_mut() {
-                    current.error = Some(error.to_string());
-                }
-                cx.notify();
+                self.set_remove_confirm_error(error.to_string(), cx);
             }
         }
+    }
+
+    fn set_remove_confirm_error(&mut self, message: String, cx: &mut Context<Self>) {
+        if let Some(current) = self.downloads_ctl.remove_confirm.as_mut() {
+            current.error = Some(message);
+        }
+        cx.notify();
     }
 
     fn play_download(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

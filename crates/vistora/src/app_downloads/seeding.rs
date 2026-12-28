@@ -164,6 +164,16 @@ impl VistoraView {
     }
 
     pub(super) fn resume_all_downloads(&mut self, cx: &mut Context<Self>) {
+        self.resume_active_torrents();
+        self.resume_active_seeds();
+        self.resume_paused_shares();
+        self.resume_paused_entries(cx);
+        self.persist_downloads(cx);
+        self.ensure_download_poll(cx);
+        cx.notify();
+    }
+
+    fn resume_active_torrents(&mut self) {
         let active_ids: Vec<String> = self.downloads_ctl.active.keys().cloned().collect();
         for id in active_ids {
             let Some(entry) = self.downloads_ctl.entry(&id).cloned() else {
@@ -200,6 +210,9 @@ impl VistoraView {
                 };
             }
         }
+    }
+
+    fn resume_active_seeds(&mut self) {
         let seed_ids: Vec<String> = self.downloads_ctl.active_seeds.keys().cloned().collect();
         for id in seed_ids {
             if let Some(handle) = self.downloads_ctl.active_seeds.get(&id) {
@@ -222,12 +235,18 @@ impl VistoraView {
                 }
             }
         }
+    }
+
+    fn resume_paused_shares(&mut self) {
         for share in &mut self.downloads_ctl.shares {
             if share.progress.state == ShareState::Paused {
                 share.handle.resume();
                 share.progress = share.handle.progress();
             }
         }
+    }
+
+    fn resume_paused_entries(&mut self, cx: &mut Context<Self>) {
         let paused_ids: Vec<String> = self
             .downloads_ctl
             .entries
@@ -242,9 +261,6 @@ impl VistoraView {
         for id in paused_ids {
             self.resume_download(&id, cx);
         }
-        self.persist_downloads(cx);
-        self.ensure_download_poll(cx);
-        cx.notify();
     }
 
     pub(super) fn cycle_seeding_policy(&mut self, cx: &mut Context<Self>) {
@@ -278,8 +294,8 @@ impl VistoraView {
 
     pub(crate) fn apply_transfer_limits(&self) {
         let (download_limit_bps, upload_limit_bps) = self.limit_options();
-        let download = (download_limit_bps != 0).then_some(download_limit_bps);
-        let upload = (upload_limit_bps != 0).then_some(upload_limit_bps);
+        let download = downloads_service::limit_option(download_limit_bps);
+        let upload = downloads_service::limit_option(upload_limit_bps);
         for active in self.downloads_ctl.active.values() {
             active.set_limits(download, upload);
         }
@@ -387,30 +403,18 @@ impl VistoraView {
         match policy.decision() {
             SeedingDecision::Prompt => {
                 let prompt = downloads_service::should_prompt_after_completion(policy, seedable);
-                if let Some(entry) = self.downloads_ctl.entry_mut(id) {
-                    let changed = entry.seeding_prompt != prompt;
-                    entry.seeding_prompt = prompt;
-                    changed
-                } else {
-                    false
-                }
+                self.set_seeding_prompt(id, prompt)
             }
-            SeedingDecision::Seed => {
-                if seedable {
-                    self.start_stored_seed(id, cx)
-                } else {
-                    false
-                }
-            }
-            SeedingDecision::Stop => {
-                if let Some(entry) = self.downloads_ctl.entry_mut(id) {
-                    let changed = entry.seeding_prompt;
-                    entry.seeding_prompt = false;
-                    changed
-                } else {
-                    false
-                }
-            }
+            SeedingDecision::Seed => seedable && self.start_stored_seed(id, cx),
+            SeedingDecision::Stop => self.set_seeding_prompt(id, false),
         }
+    }
+
+    fn set_seeding_prompt(&mut self, id: &str, prompt: bool) -> bool {
+        self.downloads_ctl.entry_mut(id).is_some_and(|entry| {
+            let changed = entry.seeding_prompt != prompt;
+            entry.seeding_prompt = prompt;
+            changed
+        })
     }
 }

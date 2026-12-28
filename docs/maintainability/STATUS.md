@@ -43,7 +43,7 @@ Last updated: 2026-12-28
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
 | 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
-| 3a–3f VISTORA cleanup | 3a **DONE**; 3b–3f NOT STARTED | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; evidence in `docs/maintainability/evidence/stage3a/`. |
+| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2–3f NOT STARTED | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; evidence in `docs/maintainability/evidence/stage3a/` and `stage3b-1/`. |
 | 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
 | 4 Prove it works | NOT STARTED | |
 | 5 Make it easy to try | NOT STARTED | |
@@ -261,6 +261,36 @@ changes. Evidence: `docs/maintainability/evidence/stage3a/verification.md`.
   VISTORA UI integration suites and real-window launch (test-only move, no production code
   change), macOS/Windows runners, GitHub Actions. No new bug or security findings. Next per
   plan: **Stage 3b** (reduce `VistoraView` complexity, starting with downloads).
+
+## Stage 3b-1: Downloads complexity extraction (DONE 2026-12-28)
+
+Scope `crates/vistora` downloads slice plus maintainability records. No UI, behavior, timing,
+message, dependency, vendor, or unsafe/FFI changes. Evidence:
+`docs/maintainability/evidence/stage3b-1/verification.md`.
+
+- Extracted pure helpers in `services/downloads_service.rs`: `non_empty_error_message` for
+  download and share failure fallbacks, `apply_loaded_seeding_action` with
+  `LoadedSeedingUpdate` for the loaded-seeding transition, and made `limit_option` `pub(crate)`
+  for reuse by the view. Added behavior tests for all three.
+- Split `app_downloads/poll.rs` poll logic into `poll_active_download`, cancelled and stopped
+  handlers, `apply_active_download_progress`, `poll_active_seed`, `stop_active_seed`, and
+  `PollUpdate::record_change_and_persist`.
+- Split `seeding.rs::resume_all_downloads` into ordered helpers and extracted
+  `set_seeding_prompt`. Extracted `app_downloads.rs` helpers for resolved title source,
+  cancelled entry discard, and export dialog close. Extracted `set_remove_confirm_error` and
+  reused shared helpers in `actions.rs`, `seeding.rs`, and `share.rs`. Extracted
+  `peer_count_label` in `pages/downloads/formatting.rs`.
+- No function exceeds the 100 line or 5 argument budgets; `size-budget.toml` is unchanged.
+- Verification (all PASS): fmt; clippy default and `vistora-tests`; default lib tests (1630
+  passed, 1 ignored); `vistora-tests` lib tests (1851 passed, 1 ignored); rustdoc `-D
+  warnings`; architecture guard (737 files, 0 violations); guard self-tests (40); size-budget
+  (0/3 baseline, 837 files/5994 functions); size-budget self-tests (27); `git diff --check`.
+- H5, H6, M1-M4, and all other Stage 0 findings remain unfixed per `temp/START.md`. Controller
+  follow-up verified UI integration suites (`vistora_ui` 1 passed 117.82 s,
+  `vistora_redesign_ui` 1 passed 441.29 s) and captured the real-window Downloads page in
+  `docs/maintainability/evidence/stage3b-1/downloads.png` with isolated HOME/XDG. Not run:
+  `vistora_player_fallback`/`vistora_embedded_open` (untouched paths), macOS/Windows runners,
+  GitHub Actions. Next per plan: **Stage 3b-2** (remaining `VistoraView` complexity).
 
 ## Stage 0: Executive summary
 
@@ -770,6 +800,7 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
 - Approve any proposed new dependency, extra crate, or GPUI-free service crate extraction.
 - Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
 - Stage 5 behavior/error-message changes.
-- Stage 2b review, Stage 2c cleanup, and Stage 3a player-test extraction are complete; all
-  Stage 2b findings (including N1-N3) remain unfixed per START.md and await approval. Next
-  per plan: **Stage 3b** (reduce `VistoraView` complexity, starting with downloads).
+- Stage 2b review, Stage 2c cleanup, Stage 3a player-test extraction, and Stage 3b-1
+  downloads extraction are complete; all Stage 2b findings (including N1-N3) and Stage 0
+  findings (H5, H6, and M4 included) remain unfixed per START.md and await approval. Next per
+  plan: **Stage 3b-2** (remaining `VistoraView` complexity).
