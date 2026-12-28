@@ -1,0 +1,309 @@
+Stage 5 first-run CLI probe transcript
+Date: 2026-12-28 15:27:23 UTC
+Host: Linux 7.3.10-6-omarchy x86_64
+Binary: target/release/playr (sha256 8ba6be64a83aecda9a29babd3bb97d81972a712ad8fd6b7249fc00b7c00c8058)
+Isolation: env -i HOME=/tmp/opencode/stage5/home XDG_STATE_HOME=/tmp/opencode/stage5/state XDG_CONFIG_HOME=/tmp/opencode/stage5/config XDG_CACHE_HOME=/tmp/opencode/stage5/cache XDG_DATA_HOME=/tmp/opencode/stage5/data
+
+===== 1. version =====
+$ iso_present target/release/playr --version
+exit=0
+--- stdout ---
+playr 1.9.0
+
+===== 2. help =====
+$ iso_present target/release/playr --help
+exit=0
+--- stdout ---
+Play a web page, stream URL, or media file in VLC (default) or any other player.
+
+Web pages are resolved to a real stream URL with yt-dlp first; direct media URLs and local files skip that step.
+
+Give a plain title instead of a URL and playr checks your local film folders first, then Knaben (which includes 1337x trackers) and YTS (the match is played from its magnet link by the embedded torrent engine), and finally the Internet Archive film collection, and plays the best match.
+
+A magnet: link is played by the embedded torrent engine, which requires a VPN interface unless --allow-no-vpn is given.
+
+Usage: playr [OPTIONS] [URL_OR_FILE] [-- <PLAYER_ARGS>...] [COMMAND]
+
+Commands:
+  find     Search Knaben (which includes 1337x trackers), YTS, then the Internet Archive, and play the best match
+  setup    Ensure a working yt-dlp is available, downloading a managed copy if needed
+  doctor   Print diagnostics for the player, yt-dlp, ffmpeg, VPN, and history path
+  history  Show watch history, most recent first
+  backup   Export or restore a backup of the watch history, watchlist, settings (without API keys), search recents, collections, ratings, command recents, and profile metadata (without PINs)
+  help     Print this message or the help of the given subcommand(s)
+
+Arguments:
+  [URL_OR_FILE]
+          URL, stream URL, media file, or title to search for
+
+  [PLAYER_ARGS]...
+          Extra arguments appended to the player command
+
+Options:
+  -p, --player <CMD>
+          Player command; may include arguments, e.g. "mpv --fs"
+          
+          [default: vlc]
+
+  -q, --quality <HEIGHT>
+          Cap the resolution, e.g. 720 or 1080 (default: best available)
+
+      --season <N>
+          Series season to search for
+
+      --episode <N>
+          Series episode to search for (requires --season)
+
+      --next
+          Continue the most recently watched series at its next verified episode (from TVMaze; fails instead of guessing when none is verified)
+
+      --continue
+          Resume the most recently watched title at its saved position
+
+  -a, --audio
+          Play only the audio track
+
+  -d, --download
+          Save the media instead of playing it
+
+      --to <DIR>
+          Directory for --download (default: current directory)
+
+      --print-url
+          Print the resolved stream URL and exit
+
+      --serve
+          Serve instead of launching the player (for external consumers such as the VLC Lua extension): print the playable URL or file path on line 1 and `PID <n>` on line 2, flush, then (when there is something to serve) block until SIGTERM/SIGINT and clean up (session/temp dir removed unless --keep). Direct targets print the two lines and exit immediately. Conflicts with --download, --print-url, --list-formats and --pipe
+
+  -F, --list-formats
+          Show yt-dlp's available formats for the target
+
+      --pipe
+          Stream the download into the player instead of resolving a URL
+
+      --no-ytdlp
+          Treat the target as a direct media URL; never call yt-dlp
+
+      --no-search
+          Treat a bare word as a file or URL instead of searching for it
+
+      --no-library
+          Do not search local film folders; go straight to the catalog
+
+      --no-torrent
+          Do not search the torrent engines (Knaben, which includes 1337x trackers, and YTS); search only the Internet Archive film collection
+
+      --allow-adult
+          Allow adult/pornographic titles and sources past moderation only when the operator has set `PLAYR_MODERATION_ADMIN=1`; otherwise moderation stays strict.
+          
+          Title search applies a safe filter by default and drops hits advertising pornographic content (whole-word matches such as `porn` or `xxx`). This flag disables that filter only when `PLAYR_MODERATION_ADMIN=1` is also set. The filter applies even when the query itself names such a term.
+
+      --library <DIR>
+          Search this directory for local films; repeat for several
+          
+          Default: `~/Videos`, `~/Movies`, `~/Downloads`, or the colon-separated paths in `PLAYR_LIBRARY`.
+
+      --keep
+          Keep the temporary merged file after playback
+
+  -n, --dry-run
+          Show the commands that would run, without running them
+
+  -v, --verbose...
+          Increase log verbosity; repeat for more detail
+
+      --ytdlp-arg <ARG>
+          Extra argument passed through to yt-dlp; repeat for each one
+          
+          Example: --ytdlp-arg=--cookies-from-browser --ytdlp-arg=chrome
+
+      --cookies <BROWSER>
+          Use cookies from this browser for sites that require a login
+          
+          Shortcut for `--ytdlp-arg=--cookies-from-browser --ytdlp-arg=<BROWSER>`.
+
+      --ytdlp-bin <YTDLP_BIN>
+          yt-dlp executable; override for a custom build or a test double
+          
+          [env: PLAYR_YTDLP]
+          [default: yt-dlp]
+
+      --vpn-iface <NAME>
+          VPN interface name or 3+ character case-insensitive prefix/suffix for magnet links (spaces and punctuation ignored); default matches numbered tun*/wg*, tailscale0, and known desktop VPN adapters, verified by active egress routes
+          
+          [env: PLAYR_VPN_IFACE]
+
+      --allow-no-vpn
+          Play magnet links without a VPN interface (bypasses the fail-closed VPN gate; your traffic is then not VPN-protected)
+
+      --torrent-file <TEXT>
+          In a torrent, play the file whose path contains this text (case-insensitive; the largest match wins)
+
+      --sub-lang <CODE>
+          Preferred subtitle language for torrent playback, e.g. `en` or `pt-BR` (case-insensitive)
+          
+          [env: PLAYR_SUB_LANG]
+
+      --sub-pick <N>
+          Play the Nth subtitle in a torrent (1 = best match, 0 = none); also the default choice in the interactive subtitle picker
+          
+          [env: PLAYR_SUB_PICK]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Only use this on content you have the right to watch.
+
+===== 3. doctor (tools present, isolated) =====
+$ iso_present target/release/playr doctor
+exit=0
+--- stdout ---
+player: vlc (found)
+yt-dlp: yt-dlp (system) 2026.12.14.235905
+ffmpeg: ffmpeg (system)
+vpn route: not present
+history: /tmp/opencode/stage5/state/playr/history.json
+
+===== 4. doctor --json (tools present, isolated) =====
+$ iso_present target/release/playr doctor --json
+exit=0
+--- stdout ---
+{"features":{"embedded_torrent":true},"ffmpeg":{"bin":"ffmpeg","found":true,"kind":"system","version":null},"history":{"exists":false,"path":"/tmp/opencode/stage5/state/playr/history.json"},"player":{"bin":"vlc","found":true,"version":null},"playr_version":"1.9.0","vpn":{"configured":null,"egress_interfaces":["wlp59s0"],"failure":"IPv4 route for 1.1.1.1 uses wlp59s0, which does not match a VPN interface","interface":null,"interfaces":["lo","wlp59s0"],"present":false,"probe_failed":false},"ytdlp":{"bin":"yt-dlp","found":true,"kind":"system","version":"2026.12.14.235905"}}
+
+===== 5. doctor (empty PATH, isolated) =====
+$ iso_missing target/release/playr doctor
+exit=0
+--- stdout ---
+player: vlc (not found)
+yt-dlp: MISSING (run `playr setup` to install one)
+ffmpeg: MISSING (run `playr setup` to install one)
+vpn route: not present
+history: /tmp/opencode/stage5/state/playr/history.json
+
+===== 6. doctor --json (empty PATH, isolated) =====
+$ iso_missing target/release/playr doctor --json
+exit=0
+--- stdout ---
+{"features":{"embedded_torrent":true},"ffmpeg":{"bin":null,"found":false,"kind":null,"version":null},"history":{"exists":false,"path":"/tmp/opencode/stage5/state/playr/history.json"},"player":{"bin":"vlc","found":false,"version":null},"playr_version":"1.9.0","vpn":{"configured":null,"egress_interfaces":["wlp59s0"],"failure":"IPv4 route for 1.1.1.1 uses wlp59s0, which does not match a VPN interface","interface":null,"interfaces":["lo","wlp59s0"],"present":false,"probe_failed":false},"ytdlp":{"bin":null,"found":false,"kind":null,"version":null}}
+
+===== 7. setup (tools present, isolated) =====
+$ iso_present target/release/playr setup
+exit=0
+--- stdout ---
+yt-dlp: yt-dlp (system) 2026.12.14.235905
+ffmpeg: ffmpeg (system)
+
+===== 8. setup (missing ffmpeg; fake yt-dlp in PATH; loopback URL override) =====
+$ env -i HOME=/tmp/opencode/stage5/home XDG_STATE_HOME=/tmp/opencode/stage5/state XDG_CONFIG_HOME=/tmp/opencode/stage5/config XDG_CACHE_HOME=/tmp/opencode/stage5/cache XDG_DATA_HOME=/tmp/opencode/stage5/data PATH=/tmp/opencode/stage5/fakebin PLAYR_FFMPEG_ARCHIVE_URL=http://127.0.0.1:9/ffmpeg.tar.xz target/release/playr setup
+exit=0
+--- stdout ---
+yt-dlp: yt-dlp (system) 2026.12.06
+ffmpeg: MISSING (could not provision a managed copy: failed to download ffmpeg: download of http://127.0.0.1:9/ffmpeg.tar.xz failed: io: Connection refused (os error 111); install ffmpeg manually for merging support)
+--- stderr ---
+playr: downloading ffmpeg …
+
+===== 9. setup (empty PATH; loopback yt-dlp URL override) =====
+$ env -i HOME=/tmp/opencode/stage5/home XDG_STATE_HOME=/tmp/opencode/stage5/state XDG_CONFIG_HOME=/tmp/opencode/stage5/config XDG_CACHE_HOME=/tmp/opencode/stage5/cache XDG_DATA_HOME=/tmp/opencode/stage5/data PATH=/tmp/opencode/stage5/emptybin PLAYR_YTDLP_URL=http://127.0.0.1:9/yt-dlp target/release/playr setup
+exit=1
+--- stderr ---
+playr: downloading yt-dlp …
+playr: failed to download yt-dlp: download of http://127.0.0.1:9/yt-dlp failed: io: Connection refused (os error 111)
+
+===== 10. setup with custom missing --ytdlp-bin =====
+$ iso_present target/release/playr --ytdlp-bin /nonexistent/yt-dlp setup
+exit=1
+--- stderr ---
+playr: yt-dlp is not installed; needed to resolve web pages (try --no-ytdlp for direct URLs)
+
+===== 11. missing yt-dlp for web URL (empty PATH, PLAYR_NO_AUTO_DOWNLOAD=1) =====
+$ env -i HOME=/tmp/opencode/stage5/home XDG_STATE_HOME=/tmp/opencode/stage5/state XDG_CONFIG_HOME=/tmp/opencode/stage5/config XDG_CACHE_HOME=/tmp/opencode/stage5/cache XDG_DATA_HOME=/tmp/opencode/stage5/data PATH=/tmp/opencode/stage5/emptybin PLAYR_NO_AUTO_DOWNLOAD=1 target/release/playr https://example.com/watch?v=1
+exit=1
+--- stderr ---
+playr: yt-dlp is not installed; needed to resolve web pages (try --no-ytdlp for direct URLs)
+
+===== 12. missing player (isolated, local file target) =====
+$ iso_present target/release/playr --player definitely-not-a-player-stage5 /home/playground/Projects/playr/README.md
+exit=1
+--- stderr ---
+playr: player not found: definitely-not-a-player-stage5 (try --player mpv)
+
+===== 13. no arguments =====
+$ iso_present target/release/playr
+exit=2
+--- stderr ---
+playr: nothing to play
+  give a URL, a file, or a title: playr "film title"
+
+===== 14. moderation block (URL path) =====
+$ iso_present target/release/playr https://example.com/porn/video.mp4
+exit=3
+--- stderr ---
+playr: blocked by adult-content filter: "porn video.mp4" from example.com
+  strict family-safe mode does not allow this title
+
+===== 15. moderation block (blocked source env) =====
+$ env -i HOME=/tmp/opencode/stage5/home XDG_STATE_HOME=/tmp/opencode/stage5/state XDG_CONFIG_HOME=/tmp/opencode/stage5/config XDG_CACHE_HOME=/tmp/opencode/stage5/cache XDG_DATA_HOME=/tmp/opencode/stage5/data PATH=/usr/local/bin:/usr/bin:/bin PLAYR_BLOCKED_SOURCES=blocked.example target/release/playr https://blocked.example/watch
+exit=3
+--- stderr ---
+playr: blocked by adult-content filter: source "blocked.example"
+  strict family-safe mode does not allow this title
+
+===== 16. --allow-adult without PLAYR_MODERATION_ADMIN=1 stays blocked =====
+$ iso_present target/release/playr --allow-adult https://example.com/porn/video.mp4
+exit=3
+--- stderr ---
+playr: blocked by adult-content filter: "porn video.mp4" from example.com
+  strict family-safe mode does not allow this title
+
+===== 17. VPN gate refusal (missing interface name) =====
+$ iso_present target/release/playr --vpn-iface definitely-not-a-vpn-stage5 magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567
+exit=2
+--- stderr ---
+playr: VPN is not connected: no definitely-not-a-vpn-stage5 interface found
+  connect your VPN, pass --vpn-iface <name>, or pass --allow-no-vpn to proceed without one
+
+===== 18. ffmpeg version probe flag check =====
+$ iso_present /usr/bin/ffmpeg --version
+exit=8
+--- stderr ---
+ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers
+  built with gcc 16 (GCC)
+  configuration: --prefix=/usr --disable-debug --disable-static --disable-stripping --enable-amf --enable-avisynth --enable-cuda-llvm --enable-lto --enable-fontconfig --enable-frei0r --enable-gmp --enable-gnutls --enable-gpl --enable-ladspa --enable-lcms2 --enable-libaom --enable-libass --enable-libbluray --enable-libbs2b --enable-libdav1d --enable-libdrm --enable-libdvdnav --enable-libdvdread --enable-libfreetype --enable-libfribidi --enable-libgsm --enable-libharfbuzz --enable-libiec61883 --enable-libjack --enable-libjxl --enable-libmodplug --enable-libmp3lame --enable-libopencore_amrnb --enable-libopencore_amrwb --enable-libopenjpeg --enable-libopenmpt --enable-libopus --enable-libplacebo --enable-libpulse --enable-librav1e --enable-librist --enable-librsvg --enable-librubberband --enable-libsnappy --enable-libsoxr --enable-libspeex --enable-libsrt --enable-libssh --enable-libsvtav1 --enable-libtheora --enable-libv4l2 --enable-libvidstab --enable-libvmaf --enable-libvorbis --enable-libvpl --enable-libvpx --enable-libwebp --enable-libx264 --enable-libx265 --enable-libxcb --enable-libxml2 --enable-libxvid --enable-libzimg --enable-libzmq --enable-nvdec --enable-nvenc --enable-opencl --enable-shared --enable-vapoursynth --enable-version3 --enable-vulkan --disable-decoder=magicyuv
+  libavutil      61. 19.100 / 61. 19.100
+  libavcodec     63. 24.100 / 63. 24.100
+  libavformat    63. 16.100 / 63. 16.100
+  libavdevice    63.  5.100 / 63.  5.100
+  libavfilter    12.  8.100 / 12.  8.100
+  libswscale     10.  5.100 / 10.  5.100
+  libswresample   7.  6.100 /  7.  6.100
+Unrecognized option '-version'.
+Error splitting the argument list: Option not found
+
+===== 19. ffmpeg supported version flag =====
+$ iso_present /usr/bin/ffmpeg -version
+exit=0
+--- stdout ---
+ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers
+built with gcc 16 (GCC)
+configuration: --prefix=/usr --disable-debug --disable-static --disable-stripping --enable-amf --enable-avisynth --enable-cuda-llvm --enable-lto --enable-fontconfig --enable-frei0r --enable-gmp --enable-gnutls --enable-gpl --enable-ladspa --enable-lcms2 --enable-libaom --enable-libass --enable-libbluray --enable-libbs2b --enable-libdav1d --enable-libdrm --enable-libdvdnav --enable-libdvdread --enable-libfreetype --enable-libfribidi --enable-libgsm --enable-libharfbuzz --enable-libiec61883 --enable-libjack --enable-libjxl --enable-libmodplug --enable-libmp3lame --enable-libopencore_amrnb --enable-libopencore_amrwb --enable-libopenjpeg --enable-libopenmpt --enable-libopus --enable-libplacebo --enable-libpulse --enable-librav1e --enable-librist --enable-librsvg --enable-librubberband --enable-libsnappy --enable-libsoxr --enable-libspeex --enable-libsrt --enable-libssh --enable-libsvtav1 --enable-libtheora --enable-libv4l2 --enable-libvidstab --enable-libvmaf --enable-libvorbis --enable-libvpl --enable-libvpx --enable-libwebp --enable-libx264 --enable-libx265 --enable-libxcb --enable-libxml2 --enable-libxvid --enable-libzimg --enable-libzmq --enable-nvdec --enable-nvenc --enable-opencl --enable-shared --enable-vapoursynth --enable-version3 --enable-vulkan --disable-decoder=magicyuv
+libavutil      61. 19.100 / 61. 19.100
+libavcodec     63. 24.100 / 63. 24.100
+libavformat    63. 16.100 / 63. 16.100
+libavdevice    63.  5.100 / 63.  5.100
+libavfilter    12.  8.100 / 12.  8.100
+libswscale     10.  5.100 / 10.  5.100
+libswresample   7.  6.100 /  7.  6.100
+
+Exiting with exit code 0
+
+
+===== 20. invalid PLAYR_PROFILE for history --json =====
+$ env -i HOME=/tmp/opencode/stage5/home XDG_STATE_HOME=/tmp/opencode/stage5/state XDG_CONFIG_HOME=/tmp/opencode/stage5/config XDG_CACHE_HOME=/tmp/opencode/stage5/cache XDG_DATA_HOME=/tmp/opencode/stage5/data PATH=/usr/local/bin:/usr/bin:/bin PLAYR_PROFILE='../bad slug' target/release/playr history --json
+exit=0
+--- stdout ---
+{"entries":[]}
+--- stderr ---
+(empty; invalid value ignored with debug-level log only)

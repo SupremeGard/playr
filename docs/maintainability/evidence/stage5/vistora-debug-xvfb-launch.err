@@ -1,0 +1,19 @@
+2026-12-28T15:25:54.593120Z  INFO XInput version: 2.4, gesture support: true
+2026-12-28T15:25:54.593570Z ERROR Found no xinput mouse pointers.
+2026-12-28T15:25:54.595058Z  INFO x11: compositor present: false, gtk_frame_extents_supported: false
+2026-12-28T15:25:54.604219Z  INFO Using scale factor from GDK_SCALE: 2
+2026-12-28T15:25:54.606673Z  INFO Try connect fcitx
+2026-12-28T15:25:54.625122Z  WARN failed to load font Font { family: "DejaVu Sans Mono", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+2026-12-28T15:25:54.625640Z  WARN failed to load font Font { family: "gpui-kit-font-that-is-not-installed", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+2026-12-28T15:25:54.632229Z  WARN Monospace font "DejaVu Sans Mono" is not installed, using "Noto Sans Mono" instead.
+2026-12-28T15:25:54.653590Z  INFO Using Visual { id: 64, colormap: 0, depth: 32 }
+2026-12-28T15:25:54.653650Z  INFO Creating colormap 2097154
+MESA-EGL: warning: DRI3 error: Could not get DRI3 device
+MESA-EGL: warning: Ensure your X server supports DRI3 to get accelerated rendering
+2026-12-28T15:25:55.175721Z  INFO Found 3 GPU adapter(s):
+2026-12-28T15:25:55.175814Z  INFO   - NVIDIA GeForce GTX 1650 (vendor=0x10de, device=0x1f91, backend=Vulkan, type=DiscreteGpu)
+2026-12-28T15:25:55.175876Z  INFO   - Intel(R) UHD Graphics 630 (CFL GT2) (vendor=0x8086, device=0x3e9b, backend=Vulkan, type=IntegratedGpu)
+2026-12-28T15:25:55.175978Z  INFO   - llvmpipe (LLVM 23.1.5, 256 bits) (vendor=0x10005, device=0x0000, backend=Gl, type=Cpu)
+2026-12-28T15:25:55.176050Z  INFO Testing adapter: NVIDIA GeForce GTX 1650 (Vulkan)...
+2026-12-28T15:25:55.546799Z  INFO Selected GPU (passed configuration test): NVIDIA GeForce GTX 1650 (Vulkan)
+2026-12-28T15:25:55.546972Z  INFO Selected GPU adapter: "NVIDIA GeForce GTX 1650" (Vulkan)

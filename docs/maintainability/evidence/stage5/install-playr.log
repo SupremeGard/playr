@@ -1,0 +1,12 @@
+  Installing playr v1.9.0 (/home/playground/Projects/playr/crates/playr)
+    Updating crates.io index
+warning: patch `gpui-fast-linux v0.1.22 (/home/playground/Projects/playr/vendor/gpui-fast-linux)` was not used in the crate graph
+warning: patch `zed-xim v0.4.0-zed (/home/playground/Projects/playr/vendor/zed-xim)` was not used in the crate graph
+help: Check that the patched package version and available features are compatible
+      with the dependency requirements. If the patch has a different version from
+      what is locked in the Cargo.lock file, run `cargo update` to use the new
+      version. This may also occur with an optional dependency that is not enabled.
+    Finished `release` profile [optimized] target(s) in 2.15s
+  Installing /tmp/opencode/stage5/install-root/bin/playr
+   Installed package `playr v1.9.0 (/home/playground/Projects/playr/crates/playr)` (executable `playr`)
+warning: be sure to add `/tmp/opencode/stage5/install-root/bin` to your PATH to be able to run the installed binaries

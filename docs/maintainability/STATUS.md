@@ -15,6 +15,9 @@ Last updated: 2026-12-28
   and no alias binary/shim, env alias layer, or state migration implementation/tests exist yet.
   Plan: `docs/maintainability/rename-plan.md`; availability evidence:
   `docs/maintainability/evidence/stage3.5/availability.txt`.
+- Stage 5 changes are documentation/evidence only (`README.md`, `docs/screenshots/` copies,
+  `docs/maintainability/evidence/stage5/`). No production source, behavior, error-message, UI,
+  dependency, vendor, or `temp/` changes. First-run proposals FR-1 to FR-11 are approval-gated.
 - No push, PR, history rewrite or user-data deletion.
 - User instruction (2026-12-28): operate as controller and delegate execution work to
   `poteto-agent` subagents by default. Recorded in both project and global `AGENTS.md`.
@@ -49,7 +52,7 @@ Last updated: 2026-12-28
 | 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e **DONE**; 3f **DONE (audit + proposals only)** | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; 3e moved inline tests out of seven more oversized files, inspected dead-code allowances (none removed), and deferred boundary tightening; 3f re-verified H4/M5 and added PIN audit findings with no source changes; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, `stage3d/`, `stage3e/`, and `stage3f/`. |
 | 3.5 Rename to Visto | **PLAN WRITTEN — NOT CARRIED OUT (keeping `playr`)** | [rename-plan.md](rename-plan.md); [availability evidence](evidence/stage3.5/availability.txt); [grep inventory](evidence/stage3.5/inventory.txt). Availability not free everywhere (npm/GitHub users/domains) and alias/migration tests absent, so safe choice per `temp/START.md` is to keep `playr`. |
 | 4 Prove it works | **DONE (Linux verified; macOS/Windows UNTESTED)** | Checklist `verification-checklist.md`; scripts `scripts/verify_runtime.py`, `scripts/runtime_benchmark.py`, `scripts/test_runtime_scripts.py`; Linux evidence `docs/maintainability/evidence/stage4/`; see Stage 4 section. |
-| 5 Make it easy to try | NOT STARTED | |
+| 5 Make it easy to try | **DONE (Linux verified; macOS/Windows UNTESTED; first-run message/behavior fixes approval-gated)** | `README.md` rewrite, clean screenshots in `docs/screenshots/`, per-OS installation guidance (Linux verified, macOS/Windows UNTESTED), first-run review with live probes; evidence in `docs/maintainability/evidence/stage5/`. Documentation/evidence only: no production source, message, dependency, vendor or `temp/` changes. |
 
 ## Stage 1: Separate architecture (DONE 2026-12-28)
 
@@ -838,6 +841,117 @@ binaries rebuilt from the working tree; see environment/evidence):
   tests remain BLOCKED. All earlier security/bug findings remain unimplemented and
   approval-gated.
 
+## Stage 5: Make it easy to try (DONE 2026-12-28; Linux verified, macOS/Windows UNTESTED; first-run fixes approval-gated)
+
+Scope: `README.md`, new `docs/screenshots/` image copies, Stage 5 evidence docs, and this
+STATUS record. No production source, tests, Cargo files, dependencies, `vendor/`, `unsafe`/FFI,
+`temp/`, or `docs/REFERENCE.md`/`docs/PACKAGING.md` changes were needed (installation commands
+checked and consistent); no commits or pushes.
+
+- **README** (`README.md`) rewritten: overview of `playr` CLI/core (`crates/playr`) and VISTORA
+  desktop (`crates/vistora`, binary `vistora`), real screenshots, features, requirements, quick
+  start, first-run notes, supported-platform matrix (Linux tested; macOS/Windows UNTESTED),
+  per-OS installation (Linux verified commands; macOS/Windows exact candidate commands marked
+  UNTESTED), CLI examples, VISTORA desktop instructions, architecture/workspace layout,
+  development/check commands, packaging limits, and documentation links. All local
+  links/images checked to exist.
+- **Screenshots**: copied five genuine clean captures byte-for-byte into `docs/screenshots/`:
+  `vistora-downloads.png` (Stage 3b-1 evidence), `vistora-playback-subtitles.png`,
+  `vistora-seeking.png`, `vistora-4k.png`, `vistora-fullscreen.png` (Stage 4 evidence).
+  Privacy review: synthetic test-pattern media, default `D` profile avatar, no file paths,
+  account details, PINs, notifications, or private titles; PNG chunks have no text/EXIF metadata
+  other than timestamps in the Downloads capture; sha256 matches originals. No screenshot was
+  edited, faked, or reused as evidence for a new test. `docs/maintainability/evidence/stage4/`
+  and `stage3b-1/` originals are untouched.
+- **Installation**: Linux verified by real commands: `cargo install --path crates/playr --locked
+  --root /tmp/opencode/stage5/install-root` -> `playr 1.9.0`; `cargo build --release -p vistora
+  --features native-player --locked` (binary sha256 matches Stage 4
+  `51b5e4874fa6b3d1effcf6d8518b2356948c5d1cca69468fbcfc4746ab324452`); debug
+  `cargo build -p vistora --bin vistora --locked`; release and debug binaries launched under
+  Xvfb with isolated HOME/XDG for 5 s (release logged `native libmpv player selected`, 0
+  leftover processes); Linux per-user desktop install copy steps exercised into
+  `/tmp/opencode/stage5/desktop-home`; `cargo install --path crates/vistora --locked --root
+  /tmp/opencode/stage5/vistora-install-root` was started to check the REFERENCE command and
+  cancelled after ~7 min in release LTO compile, so it is not claimed as verified
+  (`docs/maintainability/evidence/stage5/verification.md`). macOS/Windows installation steps
+  are documented only as UNTESTED candidates;
+  live GitHub release installer downloads were not tested. Release archive notes match
+  `docs/PACKAGING.md`; Stage 4 Linux native archive remains the only archive verified here.
+  `docs/REFERENCE.md` and `docs/PACKAGING.md` did not need edits.
+- **First-run review**: `docs/maintainability/evidence/stage5/first-run-review.md` and live probe
+  transcript `docs/maintainability/evidence/stage5/cli-first-run-probes.txt` (20 isolated
+  HOME/XDG probes: help/version, `doctor` text+JSON with tools present/empty PATH, `setup`
+  present/missing tools with loopback provisioning URLs, missing yt-dlp/player, moderation
+  blocks and `--allow-adult` gate, VPN refusal, ffmpeg version flags). No source or message
+  changes made. Findings, all **unimplemented and approval-gated**:
+  - **FR-1 (Medium):** `probe_version` always runs `--version`
+    (`crates/playr/src/tools/paths.rs:86-104`); ffmpeg 9.1 exits 8 for `--version` and 0 for
+    `-version`, so `playr doctor`/`playr setup` omit the ffmpeg version, `doctor --json` has
+    `ffmpeg.version:null` (`crates/playr/src/run/doctor.rs:89-103,160-172`,
+    `crates/playr/src/run/setup.rs:27-46`), and VISTORA Settings Diagnostics shows ffmpeg
+    `Not detected` when installed (`crates/vistora/src/services/system/diagnostics_service.rs:206`,
+    `crates/vistora/src/pages/settings/general.rs:74-78`). Proposed: tool-specific version
+    flag/fallback + tests.
+  - **FR-2 (Medium):** `playr setup` prints `ffmpeg: MISSING (...)` but exits 0 when ffmpeg
+    provisioning fails (`crates/playr/src/run/setup.rs:5-43`, `run.rs:43`). Proposed:
+    non-zero exit + test.
+  - **FR-3 (Medium):** VISTORA boot/state-lock errors are shown only as a 3 s auto-dismissing
+    status toast (`crates/vistora/src/app_boot.rs:166`, `app.rs:205-230`,
+    `app_helpers.rs:38`, `state/profiles_state/boot.rs:122-134`) while the shell opens
+    boot-blocked and empty (`app_boot.rs:95-105`, `app_render/overlays.rs:266-282`). Proposed:
+    persistent boot-error panel/overlay with recovery actions + UI test. H4/3f-3 remain
+    separate unfixed security items.
+  - **FR-4 (Medium):** Home/Explore/TV-shows/Local Library empty-state copy says add folders
+    under/in Local Library (`pages/home_sections.rs:231-241`, `pages/explore/local.rs:102-113`,
+    `pages/tv_shows/local.rs:257-264`, `pages/library.rs:84-95`), but folder editing is only in
+    Settings -> Library folders (`pages/settings/general.rs:95-120`,
+    `pages/settings/section.rs:342-353`); `MANAGE SOURCES` opens Settings without scrolling to
+    the folder row (`pages/library/highlights.rs:153-160`). Proposed: copy update + deep
+    link/scroll + tests.
+  - **FR-5 (Low):** `playr doctor` human output drops the VPN failure detail (`not present` even
+    when JSON has a route failure) and omits version/embedded feature; JSON omits
+    `interface_up` (`run/doctor.rs:53,140-242`, `:224-232`), hardcodes `player.version:null`
+    (`:210`), and neither doctor nor VISTORA diagnostics checks `ffprobe`/libmpv. Proposed:
+    output/schema updates + tests.
+  - **FR-6 (Low):** `list_interfaces` includes loopback `lo`
+    (`crates/playr/src/embedded/vpn.rs:187-201`; probe JSON `"interfaces":["lo","wlp59s0"]`),
+    so VISTORA diagnostics would list `lo` as an Up adapter (`pages/settings/general.rs:44-52`).
+    Proposed: filter loopback + test.
+  - **FR-7 (Low):** CLI hints leak into VISTORA errors: `PlayerMissing` `(try --player mpv)` and
+    `YtDlpMissing` `(try --no-ytdlp for direct URLs)` (`crates/playr/src/error.rs:135-143`) via
+    link-download failure (`services/downloads_service.rs:552-568`,
+    `app_downloads.rs:196-198`, `pages/downloads/formatting.rs:180`) and external playback
+    (`app_playback/external.rs:121-131` concatenates `... (try --player mpv) Install VLC or
+    choose mpv in Settings.`). Proposed: VISTORA-facing mapping/formatting + tests.
+  - **FR-8 (Low):** Storage cache rows show `Not created yet` for refused/unreadable roots
+    (`services/profile/storage_service.rs:51-74`, `pages/settings/storage.rs:41-55`). Proposed:
+    distinct missing/refused state + test.
+  - **FR-9 (Low):** Share dialog copy says `Playr hashes...`
+    (`crates/vistora/src/pages/downloads.rs:294`). Proposed: consistent naming + test.
+  - **FR-10 (Low):** Settings shows `Settings saved` before the queued write completes
+    (`crates/vistora/src/app_persistence.rs:474-487`); write failures surface later as a 3 s
+    toast (`app_persistence.rs:124-145`, `app.rs:212-229`, `app_helpers.rs:38`). Proposed:
+    confirm write result before success status or show persistent error; add failure test.
+  - **FR-11 (Low):** CLI silently ignores an invalid `PLAYR_PROFILE` (debug log only,
+    `crates/playr/src/history/paths.rs:8-18`; probe `PLAYR_PROFILE='../bad slug' playr history
+    --json` exited 0 using default state) while VISTORA rejects it
+    (`services/profile/settings_service/store.rs:70-75`). Proposed: stderr warning or usage
+    error in CLI + tests.
+  - Reviewed-clear items and existing first-run impacts (H5 UI-thread provisioning/blocking,
+    L14 corrupt downloads load, H4/M5/3f-1..3f-4 PIN items) are recorded in the review doc.
+- **Checks** (details in `docs/maintainability/evidence/stage5/verification.md`): `git diff
+  --check` PASS; README/stage5 local link and image check PASS; `cargo fmt --all -- --check`
+  PASS; `python3 scripts/test_installers.py` 19 PASS; `python3 scripts/test_packaging.py` 56
+  PASS; `python3 scripts/generate_third_party_notices.py --check` PASS; architecture guard (744
+  files, 0 violations) + 40 self-tests; size-budget (844 files/6009 functions) + 27 self-tests;
+  runtime script tests 15; playback tools 16; `sh -n` installers; screenshot sha256/privacy
+  checks; isolated CLI probes (20 cases); install/build/launch smokes.
+- **Not done / waiting on user**: macOS and Windows builds/runs and checklist results; live
+  GitHub release installer download test; WebView-channel archive build; live VISTORA clicking
+  of Settings diagnostics, boot-error state and permission-denied cases (code-inspected with
+  proposed tests above); no FR-1..FR-11 behavior/message fixes implemented. All prior
+  security/bug findings remain unfixed and approval-gated.
+
 ## Stage 0: Executive summary
 
 The repository is already in good shape: the root `playr` crate has no GUI dependencies,
@@ -1347,16 +1461,21 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
   zeroization feature/dependency change).
 - Approve any proposed new dependency, extra crate, or GPUI-free service crate extraction.
 - Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
-- Stage 5 behavior/error-message changes.
+- Stage 5 first-run proposals FR-1 to FR-11 (approval-gated): ffmpeg `--version` probe,
+  `playr setup` ffmpeg failure exit code, persistent VISTORA boot-error UI, library-folder
+  empty-state copy/deep link, doctor text/JSON gaps, loopback `lo` in VPN interface list,
+  VISTORA CLI-flag error hints/punctuation, storage refused-vs-missing text, "Playr" share copy,
+  optimistic "Settings saved" before write confirmation, CLI silent fallback for invalid
+  `PLAYR_PROFILE`.
 - Stage 2b review, Stage 2c cleanup, Stage 3a player-test extraction, Stage 3b-1 downloads
   extraction, Stage 3b-2 remux/storage complexity extraction, Stage 3c `.detach()` task
   lifecycle/cancellation/error review (docs-only, no fixes), Stage 3d rendering
   performance caching/measurement, Stage 3e dead-code review, test-module splits, and
-  boundary notes, and Stage 3f PIN security audit (proposals only, no source changes) are
-  complete; Stage 4 verification checklist, benchmark/probe scripts and Linux evidence are
-  complete (macOS/Windows checks wait on the user; WebView live/audio/suspend/GUI torrent,
-  download and profile click-through remain manual). All Stage 2b findings (including N1-N3),
-  Stage 3c findings 3c-1 to 3c-4, Stage 3f findings 3f-1 to 3f-4, and Stage 0 findings (H4,
-  H5, H6, M4, M5, L12, L14 included) remain unfixed per START.md and await approval. Next per
-  plan: **Stage 5** (README, verified installation instructions and first-run review), after
-  the user runs the macOS/Windows checklist and decides the open approvals.
+  boundary notes, Stage 3f PIN security audit (proposals only, no source changes), Stage 4
+  verification checklist/benchmark scripts/Linux evidence, and Stage 5 README/screenshots/
+  verified Linux install instructions/first-run review are complete (macOS/Windows checks
+  wait on the user; WebView live/audio/suspend/GUI torrent, download and profile click-through
+  remain manual). All Stage 2b findings (including N1-N3), Stage 3c findings 3c-1 to 3c-4,
+  Stage 3f findings 3f-1 to 3f-4, Stage 5 FR-1 to FR-11, and Stage 0 findings (H4, H5, H6, M4,
+  M5, L12, L14 included) remain unfixed per START.md and await approval. The stage plan ends
+  after Stage 5; remaining work is the open approvals and the macOS/Windows manual runs.
