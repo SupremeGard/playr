@@ -92,6 +92,7 @@ pub(crate) struct PlayerShortcutContext {
     pub(crate) palette_open: bool,
     pub(crate) sheet_open: bool,
     pub(crate) goto_time_open: bool,
+    pub(crate) root_focused: bool,
     pub(crate) text_input_focused: bool,
 }
 
@@ -102,6 +103,7 @@ pub(crate) const fn player_shortcuts_allowed(context: PlayerShortcutContext) -> 
         && !context.palette_open
         && !context.sheet_open
         && !context.goto_time_open
+        && context.root_focused
         && !context.text_input_focused
 }
 
@@ -377,13 +379,14 @@ mod tests {
     }
 
     #[test]
-    fn shortcut_guard_blocks_modals_palette_and_text_inputs() {
+    fn shortcut_guard_blocks_modals_palette_inputs_and_unfocused_root() {
         let allowed = PlayerShortcutContext {
             on_player: true,
             pin_locked: false,
             palette_open: false,
             sheet_open: false,
             goto_time_open: false,
+            root_focused: true,
             text_input_focused: false,
         };
         assert!(player_shortcuts_allowed(allowed));
@@ -406,6 +409,10 @@ mod tests {
             },
             PlayerShortcutContext {
                 goto_time_open: true,
+                ..allowed
+            },
+            PlayerShortcutContext {
+                root_focused: false,
                 ..allowed
             },
             PlayerShortcutContext {

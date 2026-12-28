@@ -55,6 +55,7 @@ impl VistoraView {
             palette_open: self.palette_ctl.palette.is_open(),
             sheet_open: window.has_active_sheet(cx),
             goto_time_open: self.player_ctl.ui.goto_time_open,
+            root_focused: matches!(window.focused(cx), Some(handle) if handle == self.focus),
             text_input_focused: window.has_focused_input(cx),
         };
         let key = event.keystroke.key.as_str();
@@ -73,7 +74,15 @@ impl VistoraView {
                 return;
             }
         }
-        if !player_shortcuts_allowed(context) {
+        let action = chord_from_keystroke(&event.keystroke)
+            .and_then(|chord| self.settings_ctl.settings.shortcuts.resolve(&chord));
+        let fullscreen_from_control = !context.root_focused
+            && action == Some(ShortcutAction::ToggleFullscreen)
+            && player_shortcuts_allowed(PlayerShortcutContext {
+                root_focused: true,
+                ..context
+            });
+        if !player_shortcuts_allowed(context) && !fullscreen_from_control {
             return;
         }
         if unmodified_escape {
@@ -81,10 +90,7 @@ impl VistoraView {
             cx.stop_propagation();
             return;
         }
-        let Some(chord) = chord_from_keystroke(&event.keystroke) else {
-            return;
-        };
-        let Some(action) = self.settings_ctl.settings.shortcuts.resolve(&chord) else {
+        let Some(action) = action else {
             return;
         };
 
