@@ -145,15 +145,24 @@ pub(super) const fn torrent_discovery_label(mode: DiscoveryMode) -> &'static str
     }
 }
 
-pub(super) fn network_panel(
-    effective_torrent_discovery: DiscoveryMode,
-    settings: &UserSettings,
-    ytdlp_input: &Entity<InputState>,
-    vpn_input: &Entity<InputState>,
-    on_toggle_torrent_discovery: SettingsHandler,
-    transfer: &super::TransferSettingsHandlers,
-    cx: &mut App,
-) -> impl IntoElement {
+pub(super) struct NetworkPanelInputs<'a> {
+    pub(super) effective_torrent_discovery: DiscoveryMode,
+    pub(super) settings: &'a UserSettings,
+    pub(super) ytdlp_input: &'a Entity<InputState>,
+    pub(super) vpn_input: &'a Entity<InputState>,
+    pub(super) on_toggle_torrent_discovery: SettingsHandler,
+    pub(super) transfer: &'a super::TransferSettingsHandlers,
+}
+
+pub(super) fn network_panel(inputs: NetworkPanelInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let NetworkPanelInputs {
+        effective_torrent_discovery,
+        settings,
+        ytdlp_input,
+        vpn_input,
+        on_toggle_torrent_discovery,
+        transfer,
+    } = inputs;
     section::retained_panel(cx)
         .child(section::section_header(
             section::SECTION_TITLES[5],
@@ -177,31 +186,43 @@ pub(super) fn network_panel(
             cx,
         ))
         .child(limit_row(
-            "settings-download-limit",
-            "Download limit",
-            settings.download_limit_bps,
-            transfer.download_down.clone(),
-            transfer.download_up.clone(),
+            LimitRowInputs {
+                id_prefix: "settings-download-limit",
+                label: "Download limit",
+                bps: settings.download_limit_bps,
+                on_down: transfer.download_down.clone(),
+                on_up: transfer.download_up.clone(),
+            },
             cx,
         ))
         .child(limit_row(
-            "settings-upload-limit",
-            "Upload limit",
-            settings.upload_limit_bps,
-            transfer.upload_down.clone(),
-            transfer.upload_up.clone(),
+            LimitRowInputs {
+                id_prefix: "settings-upload-limit",
+                label: "Upload limit",
+                bps: settings.upload_limit_bps,
+                on_down: transfer.upload_down.clone(),
+                on_up: transfer.upload_up.clone(),
+            },
             cx,
         ))
 }
 
-fn limit_row(
+struct LimitRowInputs {
     id_prefix: &'static str,
     label: &'static str,
     bps: u32,
     on_down: SettingsHandler,
     on_up: SettingsHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+}
+
+fn limit_row(inputs: LimitRowInputs, cx: &mut App) -> impl IntoElement {
+    let LimitRowInputs {
+        id_prefix,
+        label,
+        bps,
+        on_down,
+        on_up,
+    } = inputs;
     let value = crate::pages::downloads::format_rate_limit(bps);
     h_flex()
         .items_center()

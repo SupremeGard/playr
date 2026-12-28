@@ -77,125 +77,101 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) on_select_page: SelectHandler,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "settings page composes heading, profiles, playback, accessibility, shortcuts, library, storage, and diagnostics"
-)]
 pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
-    let settings = inputs.settings;
-    let player_input = inputs.player_input;
-    let subtitle_input = inputs.subtitle_input;
-    let library_input = inputs.library_input;
-    let ytdlp_input = inputs.ytdlp_input;
-    let tmdb_input = inputs.tmdb_input;
-    let opensubtitles_input = inputs.opensubtitles_input;
-    let screenshots_folder_input = inputs.screenshots_folder_input;
-    let recordings_folder_input = inputs.recordings_folder_input;
-    let vpn_input = inputs.vpn_input;
-    let diagnostics = inputs.diagnostics;
-    let profiles = inputs.profiles;
-    let storage = inputs.storage;
-    let on_save = inputs.on_save.clone();
-    let on_cycle_quality = inputs.on_cycle_quality.clone();
-    let on_cycle_playback = inputs.on_cycle_playback.clone();
-    let on_toggle_autoplay = inputs.on_toggle_autoplay.clone();
-    let on_cycle_autoplay_countdown = inputs.on_cycle_autoplay_countdown.clone();
-    let on_playback_settings = inputs.on_playback_settings.clone();
-    let on_toggle_hash_duplicates = inputs.on_toggle_hash_duplicates.clone();
-    let on_toggle_torrent_discovery = inputs.on_toggle_torrent_discovery.clone();
-    let on_cycle_subtitle_size = inputs.on_cycle_subtitle_size.clone();
-    let on_subtitle_delay_down = inputs.on_subtitle_delay_down.clone();
-    let on_subtitle_delay_up = inputs.on_subtitle_delay_up.clone();
-    let on_subtitle_style = inputs.on_subtitle_style.clone();
-    let on_audio_settings = inputs.on_audio_settings.clone();
-    let on_capture_settings = inputs.on_capture_settings.clone();
-    let on_transfer_settings = inputs.on_transfer_settings.clone();
-    let shortcut_editing = inputs.shortcut_editing;
-    let on_accessibility_settings = inputs.on_accessibility_settings.clone();
-    let on_shortcut_settings = inputs.on_shortcut_settings.clone();
     let page_scroll = inputs.page_scroll.clone();
-    let on_select_page = inputs.on_select_page.clone();
     let subtitle_anchor = ScrollAnchor::for_handle(page_scroll.clone());
     let library_anchor = ScrollAnchor::for_handle(page_scroll.clone());
     let tmdb_anchor = ScrollAnchor::for_handle(page_scroll.clone());
     let mut page = v_flex().gap_4().p_6();
     page = page.child(section::frame_heading_and_panels(
         section::FrameHeadingInputs {
-            settings,
-            on_cycle_quality,
+            settings: inputs.settings,
+            on_cycle_quality: inputs.on_cycle_quality.clone(),
             subtitle_anchor: subtitle_anchor.clone(),
-            subtitle_input: subtitle_input.clone(),
+            subtitle_input: inputs.subtitle_input.clone(),
             library_anchor: library_anchor.clone(),
-            library_input: library_input.clone(),
+            library_input: inputs.library_input.clone(),
             tmdb_anchor: tmdb_anchor.clone(),
-            tmdb_input: tmdb_input.clone(),
-            on_select_page,
+            tmdb_input: inputs.tmdb_input.clone(),
+            on_select_page: inputs.on_select_page.clone(),
         },
         cx,
     ));
-    page = page.child(profiles::render_profiles(profiles, cx));
-    page = page.child(playback::retained_playback_panel(
-        playback::RetainedPlaybackInputs {
-            settings,
-            player_input,
-            subtitle_input,
-            opensubtitles_input,
-            screenshots_folder_input,
-            recordings_folder_input,
-            subtitle_anchor,
-            on_cycle_playback,
-            on_toggle_autoplay,
-            on_cycle_autoplay_countdown,
-            on_playback_settings,
-            on_cycle_subtitle_size,
-            on_subtitle_delay_down,
-            on_subtitle_delay_up,
-            on_subtitle_style,
-            on_audio_settings,
-            on_capture_settings,
-        },
-        cx,
-    ));
+    page = page.child(profiles::render_profiles(inputs.profiles, cx));
+    page = page.child(playback_panel(inputs, subtitle_anchor, cx));
     page = page
         .child(accessibility::render_accessibility(
-            &settings.accessibility,
-            &on_accessibility_settings,
+            &inputs.settings.accessibility,
+            &inputs.on_accessibility_settings,
             cx,
         ))
         .child(shortcuts::render_shortcuts(
-            &settings.shortcuts,
-            shortcut_editing,
-            &on_shortcut_settings,
+            &inputs.settings.shortcuts,
+            inputs.shortcut_editing,
+            &inputs.on_shortcut_settings,
             cx,
         ));
     page = page
         .child(general::library_panel(
-            settings,
-            library_input,
+            inputs.settings,
+            inputs.library_input,
             library_anchor,
-            on_toggle_hash_duplicates,
+            inputs.on_toggle_hash_duplicates.clone(),
             cx,
         ))
-        .child(general::discovery_panel(tmdb_input, tmdb_anchor, cx))
+        .child(general::discovery_panel(inputs.tmdb_input, tmdb_anchor, cx))
         .child(general::network_panel(
-            inputs.effective_torrent_discovery,
-            settings,
-            ytdlp_input,
-            vpn_input,
-            on_toggle_torrent_discovery,
-            &on_transfer_settings,
+            general::NetworkPanelInputs {
+                effective_torrent_discovery: inputs.effective_torrent_discovery,
+                settings: inputs.settings,
+                ytdlp_input: inputs.ytdlp_input,
+                vpn_input: inputs.vpn_input,
+                on_toggle_torrent_discovery: inputs.on_toggle_torrent_discovery.clone(),
+                transfer: &inputs.on_transfer_settings,
+            },
             cx,
         ))
-        .child(general::save_button(on_save))
+        .child(general::save_button(inputs.on_save.clone()))
         .child(general::security_header(cx))
         .child(general::adult_blocking_row(cx));
-    if let Some(diag) = diagnostics {
+    if let Some(diag) = inputs.diagnostics {
         page = page.child(general::moderation_status_row(&diag.moderation_status, cx));
     }
-    page = page
-        .child(storage::render_storage_section(storage, diagnostics, cx))
-        .child(general::diagnostics_panel(diagnostics, cx));
-    page
+    page.child(storage::render_storage_section(
+        inputs.storage,
+        inputs.diagnostics,
+        cx,
+    ))
+    .child(general::diagnostics_panel(inputs.diagnostics, cx))
+}
+
+fn playback_panel(
+    inputs: &SettingsRenderInputs<'_>,
+    subtitle_anchor: ScrollAnchor,
+    cx: &mut App,
+) -> impl IntoElement {
+    playback::retained_playback_panel(
+        playback::RetainedPlaybackInputs {
+            settings: inputs.settings,
+            player_input: inputs.player_input,
+            subtitle_input: inputs.subtitle_input,
+            opensubtitles_input: inputs.opensubtitles_input,
+            screenshots_folder_input: inputs.screenshots_folder_input,
+            recordings_folder_input: inputs.recordings_folder_input,
+            subtitle_anchor,
+            on_cycle_playback: inputs.on_cycle_playback.clone(),
+            on_toggle_autoplay: inputs.on_toggle_autoplay.clone(),
+            on_cycle_autoplay_countdown: inputs.on_cycle_autoplay_countdown.clone(),
+            on_playback_settings: inputs.on_playback_settings.clone(),
+            on_cycle_subtitle_size: inputs.on_cycle_subtitle_size.clone(),
+            on_subtitle_delay_down: inputs.on_subtitle_delay_down.clone(),
+            on_subtitle_delay_up: inputs.on_subtitle_delay_up.clone(),
+            on_subtitle_style: inputs.on_subtitle_style.clone(),
+            on_audio_settings: inputs.on_audio_settings.clone(),
+            on_capture_settings: inputs.on_capture_settings.clone(),
+        },
+        cx,
+    )
 }
 
 #[cfg(test)]

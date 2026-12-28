@@ -1,21 +1,21 @@
 use std::collections::BTreeMap;
 
 use crate::services::playback::player_keymap::{
-    KeyChord, RebindOutcome, ShortcutAction, ShortcutGroup, ShortcutRejection, ShortcutSettings,
+    KeyChord, KeyModifiers, RebindOutcome, ShortcutAction, ShortcutGroup, ShortcutRejection,
+    ShortcutSettings,
 };
 
 use super::player_ui_state::{AudioEffectsCommand, FrameStepDirection, PlayerCommand};
 
 #[must_use]
 pub(crate) fn chord_from_keystroke(keystroke: &gpui_kit::Keystroke) -> Option<KeyChord> {
-    KeyChord::from_parts(
-        &keystroke.key,
-        keystroke.modifiers.control,
-        keystroke.modifiers.alt,
-        keystroke.modifiers.shift,
-        keystroke.modifiers.platform,
-        keystroke.modifiers.function,
-    )
+    let modifiers = KeyModifiers::NONE
+        .with(KeyModifiers::CTRL, keystroke.modifiers.control)
+        .with(KeyModifiers::ALT, keystroke.modifiers.alt)
+        .with(KeyModifiers::SHIFT, keystroke.modifiers.shift)
+        .with(KeyModifiers::PLATFORM, keystroke.modifiers.platform)
+        .with(KeyModifiers::FUNCTION, keystroke.modifiers.function);
+    KeyChord::from_parts(&keystroke.key, modifiers)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(hints.hint(ShortcutAction::TogglePlay), Some("T"));
 
         let mut raw = ShortcutSettings::default();
-        let reserved = KeyChord::from_parts("escape", false, false, false, false, false)
+        let reserved = KeyChord::from_parts("escape", KeyModifiers::NONE)
             .expect("escape normalizes before validation");
         raw.insert_raw_binding_for_test(ShortcutAction::TogglePlay, vec![reserved]);
         let hints = ShortcutHints::from_settings(&raw);
@@ -583,7 +583,7 @@ mod tests {
 
         editing.begin_capture(ShortcutAction::TogglePlay);
 
-        let reserved_tab = KeyChord::from_parts("tab", false, false, false, false, false)
+        let reserved_tab = KeyChord::from_parts("tab", KeyModifiers::NONE)
             .expect("tab normalizes before validation");
         editing.apply_chord(&mut settings, reserved_tab);
         assert!(

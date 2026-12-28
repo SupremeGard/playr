@@ -21,21 +21,28 @@ pub(crate) struct AccessibilitySettingsHandlers {
     pub(crate) cycle_reduce_motion: SettingsHandler,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "accessibility row builder takes its own id, copy, button metadata, and handler"
-)]
-fn accessibility_row(
+struct AccessibilityRowInputs {
     id: &'static str,
-    title: &str,
+    title: &'static str,
     detail: String,
     button_id: &'static str,
     button_label: String,
     accessibility_label: String,
     tooltip: &'static str,
     on_click: SettingsHandler,
-    cx: &mut App,
-) -> impl IntoElement {
+}
+
+fn accessibility_row(inputs: AccessibilityRowInputs, cx: &mut App) -> impl IntoElement {
+    let AccessibilityRowInputs {
+        id,
+        title,
+        detail,
+        button_id,
+        button_label,
+        accessibility_label,
+        tooltip,
+        on_click,
+    } = inputs;
     h_flex()
         .id(id)
         .test_support()
@@ -94,42 +101,51 @@ pub(super) fn render_accessibility(
             cx,
         ))
         .child(accessibility_row(
-            "settings-accessibility-text-scale",
-            "Text size",
-            format!("Scale text, controls, and spacing from 85% to 150% (currently {scale}%)."),
-            "settings-text-scale",
-            format!("{scale}%"),
-            format!("Text size {scale}%. Change text size"),
-            "Change text size",
-            handlers.cycle_text_scale.clone(),
+            AccessibilityRowInputs {
+                id: "settings-accessibility-text-scale",
+                title: "Text size",
+                detail: format!(
+                    "Scale text, controls, and spacing from 85% to 150% (currently {scale}%)."
+                ),
+                button_id: "settings-text-scale",
+                button_label: format!("{scale}%"),
+                accessibility_label: format!("Text size {scale}%. Change text size"),
+                tooltip: "Change text size",
+                on_click: handlers.cycle_text_scale.clone(),
+            },
             cx,
         ))
         .child(accessibility_row(
-            "settings-accessibility-high-contrast",
-            "High contrast",
-            "Stronger text, focus rings, and borders against darker surfaces.".to_string(),
-            "settings-high-contrast",
-            super::playback::on_off_label(settings.high_contrast).to_string(),
-            format!(
-                "High contrast {}. Toggle high contrast",
-                super::playback::on_off_label(settings.high_contrast)
-            ),
-            "Toggle high contrast",
-            handlers.toggle_high_contrast.clone(),
+            AccessibilityRowInputs {
+                id: "settings-accessibility-high-contrast",
+                title: "High contrast",
+                detail: "Stronger text, focus rings, and borders against darker surfaces."
+                    .to_string(),
+                button_id: "settings-high-contrast",
+                button_label: super::playback::on_off_label(settings.high_contrast).to_string(),
+                accessibility_label: format!(
+                    "High contrast {}. Toggle high contrast",
+                    super::playback::on_off_label(settings.high_contrast)
+                ),
+                tooltip: "Toggle high contrast",
+                on_click: handlers.toggle_high_contrast.clone(),
+            },
             cx,
         ))
         .child(accessibility_row(
-            "settings-accessibility-reduce-motion",
-            "Reduce motion",
-            format!("Currently {}.", reduce_motion.label()),
-            "settings-reduce-motion",
-            reduce_motion.label().to_string(),
-            format!(
-                "Reduce motion: {}. Change reduce motion setting",
-                reduce_motion.label()
-            ),
-            "Change reduce motion setting",
-            handlers.cycle_reduce_motion.clone(),
+            AccessibilityRowInputs {
+                id: "settings-accessibility-reduce-motion",
+                title: "Reduce motion",
+                detail: format!("Currently {}.", reduce_motion.label()),
+                button_id: "settings-reduce-motion",
+                button_label: reduce_motion.label().to_string(),
+                accessibility_label: format!(
+                    "Reduce motion: {}. Change reduce motion setting",
+                    reduce_motion.label()
+                ),
+                tooltip: "Change reduce motion setting",
+                on_click: handlers.cycle_reduce_motion.clone(),
+            },
             cx,
         ))
 }

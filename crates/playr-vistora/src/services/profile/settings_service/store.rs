@@ -236,10 +236,6 @@ fn resolve_player_preferences(
     clippy::cast_possible_truncation,
     reason = "speed/volume prefs are f32 by design; the f64 JSON number is clamped right after"
 )]
-#[expect(
-    clippy::too_many_lines,
-    reason = "settings JSON decode parses every persisted field in one boundary function"
-)]
 pub(crate) fn from_json_value(value: &Value) -> UserSettings {
     let Some(object) = value.as_object() else {
         return UserSettings::default();
@@ -265,11 +261,7 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .map_or_else(|| UserSettings::default().player, ToString::to_string),
-        quality_cap: object
-            .get("quality_cap")
-            .and_then(Value::as_u64)
-            .and_then(|pixels| u32::try_from(pixels).ok())
-            .and_then(valid_quality_cap),
+        quality_cap: parse_quality_cap(object),
         subtitle_lang: optional("subtitle_lang"),
         library_dirs: parse_library_dirs(object),
         ytdlp_bin: optional("ytdlp_bin"),
@@ -286,14 +278,7 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
             .get("autoplay_next_episode")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        autoplay_countdown_secs: object
-            .get("autoplay_countdown_secs")
-            .and_then(Value::as_u64)
-            .and_then(|secs| u32::try_from(secs).ok())
-            .map_or(
-                DEFAULT_AUTOPLAY_COUNTDOWN_SECS,
-                sanitize_autoplay_countdown_secs,
-            ),
+        autoplay_countdown_secs: parse_autoplay_countdown_secs(object),
         profile: history::parse_profile_value(string("profile")).unwrap_or_default(),
         playback_speed: object
             .get("playback_speed")
@@ -307,10 +292,7 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
             .get("player_muted")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        audio_track: object
-            .get("audio_track")
-            .and_then(Value::as_u64)
-            .and_then(|index| usize::try_from(index).ok()),
+        audio_track: parse_audio_track(object),
         subtitle_size,
         subtitle_delay_secs: object
             .get("subtitle_delay_secs")
@@ -329,14 +311,7 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
             .get("hash_duplicates")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        artwork_cache_cap_mib: object
-            .get("artwork_cache_cap_mib")
-            .and_then(Value::as_u64)
-            .and_then(|mib| u32::try_from(mib).ok())
-            .map_or(
-                DEFAULT_ARTWORK_CACHE_CAP_MIB,
-                sanitize_artwork_cache_cap_mib,
-            ),
+        artwork_cache_cap_mib: parse_artwork_cache_cap_mib(object),
         shortcuts: ShortcutSettings::from_json_value(object.get("shortcuts")),
         accessibility: AccessibilitySettings::from_json_value(object.get("accessibility")),
         torrent_discovery: parse_torrent_discovery(object),
@@ -344,6 +319,43 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
         download_limit_bps: parse_rate_limit(object, "download_limit_bps"),
         upload_limit_bps: parse_rate_limit(object, "upload_limit_bps"),
     }
+}
+
+fn parse_quality_cap(object: &serde_json::Map<String, Value>) -> Option<u32> {
+    object
+        .get("quality_cap")
+        .and_then(Value::as_u64)
+        .and_then(|pixels| u32::try_from(pixels).ok())
+        .and_then(valid_quality_cap)
+}
+
+fn parse_autoplay_countdown_secs(object: &serde_json::Map<String, Value>) -> u32 {
+    object
+        .get("autoplay_countdown_secs")
+        .and_then(Value::as_u64)
+        .and_then(|secs| u32::try_from(secs).ok())
+        .map_or(
+            DEFAULT_AUTOPLAY_COUNTDOWN_SECS,
+            sanitize_autoplay_countdown_secs,
+        )
+}
+
+fn parse_audio_track(object: &serde_json::Map<String, Value>) -> Option<usize> {
+    object
+        .get("audio_track")
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+}
+
+fn parse_artwork_cache_cap_mib(object: &serde_json::Map<String, Value>) -> u32 {
+    object
+        .get("artwork_cache_cap_mib")
+        .and_then(Value::as_u64)
+        .and_then(|mib| u32::try_from(mib).ok())
+        .map_or(
+            DEFAULT_ARTWORK_CACHE_CAP_MIB,
+            sanitize_artwork_cache_cap_mib,
+        )
 }
 
 fn parse_seeding_policy(object: &serde_json::Map<String, Value>) -> SeedingPolicy {

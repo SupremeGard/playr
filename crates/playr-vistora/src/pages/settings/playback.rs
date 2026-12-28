@@ -154,203 +154,223 @@ pub(super) struct RetainedPlaybackInputs<'a> {
     pub(super) on_capture_settings: CaptureSettingsHandlers,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "retained playback panel composes every persisted playback, subtitle, and audio row in order"
-)]
 pub(super) fn retained_playback_panel(
     inputs: RetainedPlaybackInputs<'_>,
     cx: &mut App,
 ) -> impl IntoElement {
-    let RetainedPlaybackInputs {
-        settings,
-        player_input,
-        subtitle_input,
-        opensubtitles_input,
-        screenshots_folder_input,
-        recordings_folder_input,
-        subtitle_anchor,
-        on_cycle_playback,
-        on_toggle_autoplay,
-        on_cycle_autoplay_countdown,
-        on_playback_settings,
-        on_cycle_subtitle_size,
-        on_subtitle_delay_down,
-        on_subtitle_delay_up,
-        on_subtitle_style,
-        on_audio_settings,
-        on_capture_settings,
-    } = inputs;
-    let subtitle_style = settings.player_preferences.subtitle_style.sanitized();
-    let audio_prefs = settings.player_preferences.audio.sanitized();
-    let capture_prefs = settings.player_preferences.capture.sanitized();
+    let mut panel = section::retained_panel(cx);
+    for row in playback_section_rows(&inputs, cx) {
+        panel = panel.child(row);
+    }
+    for row in subtitle_section_rows(&inputs, cx) {
+        panel = panel.child(row);
+    }
+    for row in audio_section_rows(&inputs, cx) {
+        panel = panel.child(row);
+    }
+    for row in capture_section_rows(&inputs, cx) {
+        panel = panel.child(row);
+    }
+    panel
+}
+
+fn playback_section_rows(inputs: &RetainedPlaybackInputs<'_>, cx: &mut App) -> Vec<AnyElement> {
+    let settings = inputs.settings;
     let playback_prefs = settings.player_preferences.playback.sanitized();
-    let mut panel = section::retained_panel(cx)
-        .child(section::section_header(
-            section::SECTION_TITLES[1],
-            PLAYBACK_HELP,
-            cx,
-        ))
-        .child(section::edit_row("Default player", player_input, cx))
-        .child(section::cycle_row(
+    vec![
+        section::section_header(section::SECTION_TITLES[1], PLAYBACK_HELP, cx).into_any_element(),
+        section::edit_row("Default player", inputs.player_input, cx).into_any_element(),
+        section::cycle_row(
             "settings-playback",
             "Playback",
             settings.playback_mode.label().to_string(),
-            on_cycle_playback,
+            inputs.on_cycle_playback.clone(),
             cx,
-        ))
-        .child(section::cycle_row(
+        )
+        .into_any_element(),
+        section::cycle_row(
             "settings-autoplay-next",
             "Autoplay next episode",
             autoplay_next_label(settings.autoplay_next_episode).to_string(),
-            on_toggle_autoplay,
+            inputs.on_toggle_autoplay.clone(),
             cx,
-        ))
-        .child(section::cycle_row(
+        )
+        .into_any_element(),
+        section::cycle_row(
             "settings-autoplay-countdown",
             "Autoplay countdown",
             autoplay_countdown_label(settings.autoplay_countdown_secs),
-            on_cycle_autoplay_countdown,
+            inputs.on_cycle_autoplay_countdown.clone(),
             cx,
-        ))
-        .child(section::cycle_row(
+        )
+        .into_any_element(),
+        section::cycle_row(
             "settings-repeat-file",
             "Repeat file",
             repeat_mode_label(playback_prefs.repeat).to_string(),
-            on_playback_settings.repeat_file.clone(),
+            inputs.on_playback_settings.repeat_file.clone(),
             cx,
-        ))
-        .child(section::cycle_row(
+        )
+        .into_any_element(),
+        section::cycle_row(
             "settings-exact-seek",
             "Seeking",
             exact_seek_label(playback_prefs.exact_seek).to_string(),
-            on_playback_settings.exact_seek.clone(),
+            inputs.on_playback_settings.exact_seek.clone(),
             cx,
-        ))
-        .child(section::cycle_row(
+        )
+        .into_any_element(),
+        section::cycle_row(
             "settings-seek-step",
             "Seek step",
             seek_step_label(playback_prefs.seek_step_secs),
-            on_playback_settings.seek_step.clone(),
+            inputs.on_playback_settings.seek_step.clone(),
             cx,
-        ))
-        .child(section::section_header(
-            section::SECTION_TITLES[2],
-            SUBTITLES_HELP,
-            cx,
-        ))
-        .child(section::anchored_row(
+        )
+        .into_any_element(),
+    ]
+}
+
+fn subtitle_section_rows(inputs: &RetainedPlaybackInputs<'_>, cx: &mut App) -> Vec<AnyElement> {
+    let settings = inputs.settings;
+    let subtitle_style = settings.player_preferences.subtitle_style.sanitized();
+    let mut rows = vec![
+        section::section_header(section::SECTION_TITLES[2], SUBTITLES_HELP, cx).into_any_element(),
+        section::anchored_row(
             "settings-row-subtitle-language",
-            subtitle_anchor,
-            section::edit_row("Subtitle language", subtitle_input, cx),
-        ))
-        .child(section::edit_row(
-            "OpenSubtitles API key",
-            opensubtitles_input,
-            cx,
-        ))
-        .child(section::cycle_row(
+            inputs.subtitle_anchor.clone(),
+            section::edit_row("Subtitle language", inputs.subtitle_input, cx),
+        )
+        .into_any_element(),
+        section::edit_row("OpenSubtitles API key", inputs.opensubtitles_input, cx)
+            .into_any_element(),
+        section::cycle_row(
             "settings-subtitle-size",
             SUBTITLE_SIZE_LABEL,
             subtitle_size_label(settings.subtitle_size),
-            on_cycle_subtitle_size,
+            inputs.on_cycle_subtitle_size.clone(),
             cx,
-        ))
-        .child(subtitle_delay_row(
+        )
+        .into_any_element(),
+        subtitle_delay_row(
             subtitle_delay_label(settings.subtitle_delay_secs),
-            on_subtitle_delay_down,
-            on_subtitle_delay_up,
+            inputs.on_subtitle_delay_down.clone(),
+            inputs.on_subtitle_delay_up.clone(),
             cx,
-        ));
-    for row in subtitle_style_settings_rows(&on_subtitle_style, &subtitle_style, cx) {
-        panel = panel.child(row);
-    }
-    panel = panel.child(section::section_header("Audio", AUDIO_HELP, cx));
-    panel = panel.child(section::cycle_row(
-        "settings-audio-output-device",
-        "Output device",
-        audio_output_device_label_for(&audio_prefs.output_device, None),
-        on_audio_settings.reset_output_device.clone(),
+        )
+        .into_any_element(),
+    ];
+    rows.extend(subtitle_style_settings_rows(
+        &inputs.on_subtitle_style,
+        &subtitle_style,
         cx,
     ));
-    panel = panel.child(section::cycle_row(
-        "settings-audio-volume-ceiling",
-        "Volume ceiling",
-        audio_volume_ceiling_label(audio_prefs.volume_ceiling_percent),
-        on_audio_settings.volume_ceiling.clone(),
-        cx,
-    ));
-    panel = panel.child(section::cycle_row(
-        "settings-audio-replay-gain",
-        "ReplayGain",
-        audio_replay_gain_label(audio_prefs.replay_gain),
-        on_audio_settings.replay_gain.clone(),
-        cx,
-    ));
-    panel = panel.child(section::cycle_row(
-        "settings-audio-channels",
-        "Channel layout",
-        audio_channel_label(audio_prefs.channel_layout),
-        on_audio_settings.channel_layout.clone(),
-        cx,
-    ));
-    panel = panel.child(section::cycle_row(
-        "settings-audio-passthrough",
-        "Passthrough",
-        audio_passthrough_mode_label(audio_prefs.passthrough),
-        on_audio_settings.passthrough.clone(),
-        cx,
-    ));
-    panel = panel.child(section::row(
-        "Audio delay",
-        "Per-video in the audio menu",
-        cx,
-    ));
-    panel = panel.child(section::row(
-        "Audio effects",
-        "Equalizer, effects, and pitch in the player",
-        cx,
-    ));
-    panel = panel.child(section::section_header("Capture", CAPTURE_HELP, cx));
-    panel = panel.child(section::cycle_row(
-        "settings-capture-format",
-        "Screenshot format",
-        capture_format_label(capture_prefs.format).to_string(),
-        on_capture_settings.format.clone(),
-        cx,
-    ));
-    panel = panel.child(section::cycle_row(
-        "settings-capture-subtitles",
-        "Include subtitles",
-        capture_include_subtitles_label(capture_prefs.include_subtitles).to_string(),
-        on_capture_settings.include_subtitles.clone(),
-        cx,
-    ));
-    panel = panel.child(section::cycle_row(
-        "settings-capture-buttons",
-        "Show capture buttons",
-        capture_buttons_label(capture_prefs.show_buttons).to_string(),
-        on_capture_settings.show_buttons.clone(),
-        cx,
-    ));
-    panel = panel.child(section::edit_row_with_id(
-        "Screenshots folder",
-        "settings-capture-screenshots-folder",
-        screenshots_folder_input,
-        cx,
-    ));
-    panel = panel.child(section::edit_row_with_id(
-        "Recordings folder",
-        "settings-capture-recordings-folder",
-        recordings_folder_input,
-        cx,
-    ));
-    panel = panel.child(section::row(
-        "Capture output",
-        "Native player only; WebView hides capture controls",
-        cx,
-    ));
-    panel
+    rows
+}
+
+fn audio_section_rows(inputs: &RetainedPlaybackInputs<'_>, cx: &mut App) -> Vec<AnyElement> {
+    let audio_prefs = inputs.settings.player_preferences.audio.sanitized();
+    vec![
+        section::section_header("Audio", AUDIO_HELP, cx).into_any_element(),
+        section::cycle_row(
+            "settings-audio-output-device",
+            "Output device",
+            audio_output_device_label_for(&audio_prefs.output_device, None),
+            inputs.on_audio_settings.reset_output_device.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::cycle_row(
+            "settings-audio-volume-ceiling",
+            "Volume ceiling",
+            audio_volume_ceiling_label(audio_prefs.volume_ceiling_percent),
+            inputs.on_audio_settings.volume_ceiling.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::cycle_row(
+            "settings-audio-replay-gain",
+            "ReplayGain",
+            audio_replay_gain_label(audio_prefs.replay_gain),
+            inputs.on_audio_settings.replay_gain.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::cycle_row(
+            "settings-audio-channels",
+            "Channel layout",
+            audio_channel_label(audio_prefs.channel_layout),
+            inputs.on_audio_settings.channel_layout.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::cycle_row(
+            "settings-audio-passthrough",
+            "Passthrough",
+            audio_passthrough_mode_label(audio_prefs.passthrough),
+            inputs.on_audio_settings.passthrough.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::row("Audio delay", "Per-video in the audio menu", cx).into_any_element(),
+        section::row(
+            "Audio effects",
+            "Equalizer, effects, and pitch in the player",
+            cx,
+        )
+        .into_any_element(),
+    ]
+}
+
+fn capture_section_rows(inputs: &RetainedPlaybackInputs<'_>, cx: &mut App) -> Vec<AnyElement> {
+    let capture_prefs = inputs.settings.player_preferences.capture.sanitized();
+    vec![
+        section::section_header("Capture", CAPTURE_HELP, cx).into_any_element(),
+        section::cycle_row(
+            "settings-capture-format",
+            "Screenshot format",
+            capture_format_label(capture_prefs.format).to_string(),
+            inputs.on_capture_settings.format.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::cycle_row(
+            "settings-capture-subtitles",
+            "Include subtitles",
+            capture_include_subtitles_label(capture_prefs.include_subtitles).to_string(),
+            inputs.on_capture_settings.include_subtitles.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::cycle_row(
+            "settings-capture-buttons",
+            "Show capture buttons",
+            capture_buttons_label(capture_prefs.show_buttons).to_string(),
+            inputs.on_capture_settings.show_buttons.clone(),
+            cx,
+        )
+        .into_any_element(),
+        section::edit_row_with_id(
+            "Screenshots folder",
+            "settings-capture-screenshots-folder",
+            inputs.screenshots_folder_input,
+            cx,
+        )
+        .into_any_element(),
+        section::edit_row_with_id(
+            "Recordings folder",
+            "settings-capture-recordings-folder",
+            inputs.recordings_folder_input,
+            cx,
+        )
+        .into_any_element(),
+        section::row(
+            "Capture output",
+            "Native player only; WebView hides capture controls",
+            cx,
+        )
+        .into_any_element(),
+    ]
 }
 
 #[must_use]

@@ -457,6 +457,32 @@ impl fmt::Display for ShortcutRejection {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct KeyModifiers(u8);
+
+impl KeyModifiers {
+    pub(crate) const NONE: Self = Self(0);
+    pub(crate) const CTRL: Self = Self(1);
+    pub(crate) const ALT: Self = Self(2);
+    pub(crate) const SHIFT: Self = Self(4);
+    pub(crate) const PLATFORM: Self = Self(8);
+    pub(crate) const FUNCTION: Self = Self(16);
+
+    #[must_use]
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[must_use]
+    pub(crate) const fn with(self, flag: Self, enabled: bool) -> Self {
+        if enabled { self.union(flag) } else { self }
+    }
+
+    const fn contains(self, flag: Self) -> bool {
+        self.0 & flag.0 != 0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[expect(
     clippy::struct_excessive_bools,
@@ -605,26 +631,15 @@ fn shifted_symbol(key: &str) -> Option<(&'static str, bool)> {
 
 impl KeyChord {
     #[must_use]
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "normalization receives the platform modifier flags directly"
-    )]
-    pub(crate) fn from_parts(
-        key: &str,
-        ctrl: bool,
-        alt: bool,
-        shift: bool,
-        platform: bool,
-        function: bool,
-    ) -> Option<Self> {
-        let mut shift = shift;
+    pub(crate) fn from_parts(key: &str, modifiers: KeyModifiers) -> Option<Self> {
+        let mut shift = modifiers.contains(KeyModifiers::SHIFT);
         let key = normalize_key(key, &mut shift)?;
         Some(Self {
-            ctrl,
-            alt,
+            ctrl: modifiers.contains(KeyModifiers::CTRL),
+            alt: modifiers.contains(KeyModifiers::ALT),
             shift,
-            platform,
-            function,
+            platform: modifiers.contains(KeyModifiers::PLATFORM),
+            function: modifiers.contains(KeyModifiers::FUNCTION),
             key,
         })
     }
@@ -634,29 +649,28 @@ impl KeyChord {
         if source.is_empty() {
             return Err(ShortcutRejection::Invalid);
         }
-        let (mut ctrl, mut alt, mut shift, mut platform, mut function) =
-            (false, false, false, false, false);
+        let mut modifiers = KeyModifiers::NONE;
         let mut rest = source;
         while let Some((prefix, after)) = rest.split_once('-') {
             let recognized = match prefix.to_ascii_lowercase().as_str() {
                 "ctrl" | "control" => {
-                    ctrl = true;
+                    modifiers = modifiers.union(KeyModifiers::CTRL);
                     true
                 }
                 "alt" | "option" => {
-                    alt = true;
+                    modifiers = modifiers.union(KeyModifiers::ALT);
                     true
                 }
                 "shift" => {
-                    shift = true;
+                    modifiers = modifiers.union(KeyModifiers::SHIFT);
                     true
                 }
                 "cmd" | "command" | "super" | "win" | "meta" | "platform" => {
-                    platform = true;
+                    modifiers = modifiers.union(KeyModifiers::PLATFORM);
                     true
                 }
                 "fn" | "function" => {
-                    function = true;
+                    modifiers = modifiers.union(KeyModifiers::FUNCTION);
                     true
                 }
                 _ => false,
@@ -666,8 +680,7 @@ impl KeyChord {
             }
             rest = after;
         }
-        let chord = Self::from_parts(rest, ctrl, alt, shift, platform, function)
-            .ok_or(ShortcutRejection::Invalid)?;
+        let chord = Self::from_parts(rest, modifiers).ok_or(ShortcutRejection::Invalid)?;
         chord.validate_for_binding()?;
         Ok(chord)
     }
@@ -1070,7 +1083,7 @@ mod tests {
         assert_eq!(chord(" ").canonical(), "space");
         assert_eq!(chord(" ").label(), "Space");
         assert_eq!(
-            KeyChord::from_parts(" ", false, false, false, false, false)
+            KeyChord::from_parts(" ", KeyModifiers::NONE)
                 .expect("literal space key normalizes")
                 .canonical(),
             "space"
@@ -1080,13 +1093,13 @@ mod tests {
         assert_eq!(chord("ctrl--").canonical(), "ctrl--");
         assert_eq!(chord("-").canonical(), "-");
         assert_eq!(
-            KeyChord::from_parts("B", false, false, true, false, false)
+            KeyChord::from_parts("B", KeyModifiers::SHIFT)
                 .expect("uppercase event key normalizes")
                 .canonical(),
             "shift-b"
         );
         assert_eq!(
-            KeyChord::from_parts(",", false, false, true, false, false)
+            KeyChord::from_parts(",", KeyModifiers::SHIFT)
                 .expect("shifted comma event key normalizes")
                 .canonical(),
             "shift-,"
@@ -1237,8 +1250,7 @@ mod tests {
                 Some(ShortcutAction::SeekPercent(digit))
             );
         }
-        let escape = KeyChord::from_parts("escape", false, false, false, false, false)
-            .expect("escape normalizes");
+        let escape = KeyChord::from_parts("escape", KeyModifiers::NONE).expect("escape normalizes");
         assert_eq!(settings.resolve(&escape), None);
         assert_eq!(settings.resolve(&chord("x")), None);
     }

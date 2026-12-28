@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 
 use crate::services::playback::player_keymap::{
-    KeyChord, ShortcutAction, ShortcutGroup, ShortcutSettings,
+    KeyChord, ShortcutAction, ShortcutGroup, ShortcutPreset, ShortcutSettings,
 };
 use crate::state::player_shortcuts::{
     ShortcutEditingState, ShortcutFeedback, ShortcutFeedbackKind,
@@ -211,10 +211,6 @@ fn action_row(
         .into_any_element()
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "shortcuts settings composes preset controls, feedback, capture banner, and grouped action rows"
-)]
 pub(crate) fn render_shortcuts(
     settings: &ShortcutSettings,
     editing: &ShortcutEditingState,
@@ -228,112 +224,15 @@ pub(crate) fn render_shortcuts(
         SHORTCUTS_HELP,
         cx,
     ));
-
-    let cycle_preset = Rc::clone(&handlers.cycle_preset);
-    let reset_all = Rc::clone(&handlers.reset_all);
-    panel = panel.child(
-        h_flex()
-            .id("settings-shortcut-preset-row")
-            .test_support()
-            .flex_wrap()
-            .items_center()
-            .gap_3()
-            .w_full()
-            .p_3()
-            .rounded_lg()
-            .bg(cx.theme().secondary)
-            .border_1()
-            .border_color(cx.theme().border)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w(rems(12.0))
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(cx.theme().foreground)
-                            .child("Preset"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "Current preset: {}. Preset changes replace every binding.",
-                                preset.label()
-                            )),
-                    ),
-            )
-            .child(window_button(
-                "settings-shortcut-preset",
-                preset.label().to_string(),
-                format!("Shortcut preset: {}. Change preset", preset.label()),
-                "Cycle the shortcut preset",
-                cycle_preset,
-            ))
-            .child(window_button(
-                "settings-shortcut-reset-all",
-                "Reset all".to_string(),
-                format!("Reset all shortcuts to {} defaults", preset.label()),
-                "Reset every shortcut to the current preset",
-                reset_all,
-            )),
-    );
-
+    panel = panel.child(preset_row(preset, handlers, cx));
     if let Some(feedback) = editing.feedback() {
         panel = panel.child(feedback_row(feedback, cx));
     }
     if let Some(action) = editing.capture_action() {
-        let cancel = Rc::clone(&handlers.cancel_capture);
-        panel = panel.child(
-            h_flex()
-                .id("settings-shortcut-capture")
-                .test_support()
-                .role(Role::Status)
-                .aria_label(format!(
-                    "Press a key for {}. Escape cancels capture.",
-                    action.label()
-                ))
-                .flex_wrap()
-                .items_center()
-                .gap_3()
-                .w_full()
-                .p_3()
-                .rounded_lg()
-                .bg(cx.theme().secondary)
-                .border_1()
-                .border_color(cx.theme().primary)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(rems(10.0))
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().primary)
-                        .child(format!("Press a key for {}…", action.label())),
-                )
-                .child(window_button(
-                    "settings-shortcut-capture-cancel",
-                    "Cancel".to_string(),
-                    "Cancel shortcut capture".to_string(),
-                    "Cancel shortcut capture (Esc)",
-                    cancel,
-                )),
-        );
+        panel = panel.child(capture_banner(action, handlers, cx));
     }
-
     for group in ShortcutGroup::ALL {
-        panel = panel.child(
-            div()
-                .id(format!("settings-shortcuts-group-{}", group.slug()))
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().primary)
-                .pt_2()
-                .child(group.title()),
-        );
+        panel = panel.child(group_heading(group, cx));
         for action in ShortcutAction::ALL
             .into_iter()
             .filter(|action| action.group() == group)
@@ -342,4 +241,112 @@ pub(crate) fn render_shortcuts(
         }
     }
     panel.into_any_element()
+}
+
+fn preset_row(
+    preset: ShortcutPreset,
+    handlers: &ShortcutSettingsHandlers,
+    cx: &mut App,
+) -> impl IntoElement {
+    let cycle_preset = Rc::clone(&handlers.cycle_preset);
+    let reset_all = Rc::clone(&handlers.reset_all);
+    h_flex()
+        .id("settings-shortcut-preset-row")
+        .test_support()
+        .flex_wrap()
+        .items_center()
+        .gap_3()
+        .w_full()
+        .p_3()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(rems(12.0))
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child("Preset"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "Current preset: {}. Preset changes replace every binding.",
+                            preset.label()
+                        )),
+                ),
+        )
+        .child(window_button(
+            "settings-shortcut-preset",
+            preset.label().to_string(),
+            format!("Shortcut preset: {}. Change preset", preset.label()),
+            "Cycle the shortcut preset",
+            cycle_preset,
+        ))
+        .child(window_button(
+            "settings-shortcut-reset-all",
+            "Reset all".to_string(),
+            format!("Reset all shortcuts to {} defaults", preset.label()),
+            "Reset every shortcut to the current preset",
+            reset_all,
+        ))
+}
+
+fn capture_banner(
+    action: ShortcutAction,
+    handlers: &ShortcutSettingsHandlers,
+    cx: &mut App,
+) -> impl IntoElement {
+    let cancel = Rc::clone(&handlers.cancel_capture);
+    h_flex()
+        .id("settings-shortcut-capture")
+        .test_support()
+        .role(Role::Status)
+        .aria_label(format!(
+            "Press a key for {}. Escape cancels capture.",
+            action.label()
+        ))
+        .flex_wrap()
+        .items_center()
+        .gap_3()
+        .w_full()
+        .p_3()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().primary)
+        .child(
+            div()
+                .flex_1()
+                .min_w(rems(10.0))
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().primary)
+                .child(format!("Press a key for {}…", action.label())),
+        )
+        .child(window_button(
+            "settings-shortcut-capture-cancel",
+            "Cancel".to_string(),
+            "Cancel shortcut capture".to_string(),
+            "Cancel shortcut capture (Esc)",
+            cancel,
+        ))
+}
+
+fn group_heading(group: ShortcutGroup, cx: &App) -> impl IntoElement {
+    div()
+        .id(format!("settings-shortcuts-group-{}", group.slug()))
+        .text_sm()
+        .font_semibold()
+        .text_color(cx.theme().primary)
+        .pt_2()
+        .child(group.title())
 }

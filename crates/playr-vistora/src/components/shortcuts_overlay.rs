@@ -70,10 +70,6 @@ fn entry_row(entry: &ShortcutOverlayEntry, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "overlay composes backdrop, focus-trapped panel, header, close control, and grouped shortcut rows in one builder"
-)]
 pub(crate) fn render(inputs: &ShortcutOverlayInputs<'_>, cx: &mut App) -> AnyElement {
     let ShortcutOverlayInputs {
         groups,
@@ -83,50 +79,9 @@ pub(crate) fn render(inputs: &ShortcutOverlayInputs<'_>, cx: &mut App) -> AnyEle
         on_close,
     } = inputs;
     let backdrop_close = Rc::clone(on_close);
-    let close_button_handler = Rc::clone(on_close);
     let max_height_px = (viewport_height * 0.82).max(200.0);
-
-    let mut body = v_flex()
-        .id("shortcuts-overlay-scroll")
-        .test_support()
-        .flex_1()
-        .min_h_0()
-        .gap_3()
-        .overflow_y_scroll()
-        .track_scroll(scroll);
-    if groups.is_empty() {
-        body = body.child(
-            div()
-                .id("shortcuts-overlay-empty")
-                .test_support()
-                .role(Role::Note)
-                .aria_label("No shortcuts are bound")
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("No shortcuts are bound. Reset the preset in Settings."),
-        );
-    } else {
-        for group in *groups {
-            let mut section = v_flex()
-                .id(format!("shortcuts-group-{}", group.group.slug()))
-                .gap_1()
-                .child(
-                    div()
-                        .id(format!("shortcuts-group-heading-{}", group.group.slug()))
-                        .role(Role::Heading)
-                        .aria_label(group.title.to_string())
-                        .pt_1()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().primary)
-                        .child(group.title.to_string()),
-                );
-            for entry in &group.entries {
-                section = section.child(entry_row(entry, cx));
-            }
-            body = body.child(section);
-        }
-    }
+    let body = overlay_body(groups, scroll, cx);
+    let header = overlay_header(Rc::clone(on_close), cx);
 
     let panel = v_flex()
         .id("shortcuts-overlay-content")
@@ -147,42 +102,7 @@ pub(crate) fn render(inputs: &ShortcutOverlayInputs<'_>, cx: &mut App) -> AnyEle
         .shadow_lg()
         .text_color(cx.theme().foreground)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .gap_3()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_lg()
-                                .font_semibold()
-                                .text_color(cx.theme().foreground)
-                                .child("Keyboard shortcuts"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("Press ? or Esc to close. Rebind keys in Settings."),
-                        ),
-                )
-                .child(
-                    Button::new("shortcuts-overlay-close")
-                        .ghost()
-                        .small()
-                        .icon(IconName::X)
-                        .w(px(HIT_TARGET_MIN_PX))
-                        .h(px(HIT_TARGET_MIN_PX))
-                        .accessibility_label("Close keyboard shortcuts")
-                        .tooltip("Close (Esc)")
-                        .on_click(move |_, window, cx| close_button_handler(window, cx)),
-                ),
-        )
+        .child(header)
         .child(body);
 
     div()
@@ -201,4 +121,94 @@ pub(crate) fn render(inputs: &ShortcutOverlayInputs<'_>, cx: &mut App) -> AnyEle
         })
         .child(panel)
         .into_any_element()
+}
+
+fn overlay_body(
+    groups: &[ShortcutOverlayGroup],
+    scroll: &ScrollHandle,
+    cx: &App,
+) -> impl IntoElement {
+    let mut body = v_flex()
+        .id("shortcuts-overlay-scroll")
+        .test_support()
+        .flex_1()
+        .min_h_0()
+        .gap_3()
+        .overflow_y_scroll()
+        .track_scroll(scroll);
+    if groups.is_empty() {
+        body = body.child(
+            div()
+                .id("shortcuts-overlay-empty")
+                .test_support()
+                .role(Role::Note)
+                .aria_label("No shortcuts are bound")
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("No shortcuts are bound. Reset the preset in Settings."),
+        );
+    } else {
+        for group in groups {
+            body = body.child(group_section(group, cx));
+        }
+    }
+    body
+}
+
+fn group_section(group: &ShortcutOverlayGroup, cx: &App) -> impl IntoElement {
+    let mut section = v_flex()
+        .id(format!("shortcuts-group-{}", group.group.slug()))
+        .gap_1()
+        .child(
+            div()
+                .id(format!("shortcuts-group-heading-{}", group.group.slug()))
+                .role(Role::Heading)
+                .aria_label(group.title.to_string())
+                .pt_1()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().primary)
+                .child(group.title.to_string()),
+        );
+    for entry in &group.entries {
+        section = section.child(entry_row(entry, cx));
+    }
+    section
+}
+
+fn overlay_header(on_close: ShortcutOverlayCloseHandler, cx: &App) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .items_center()
+        .gap_3()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child("Keyboard shortcuts"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Press ? or Esc to close. Rebind keys in Settings."),
+                ),
+        )
+        .child(
+            Button::new("shortcuts-overlay-close")
+                .ghost()
+                .small()
+                .icon(IconName::X)
+                .w(px(HIT_TARGET_MIN_PX))
+                .h(px(HIT_TARGET_MIN_PX))
+                .accessibility_label("Close keyboard shortcuts")
+                .tooltip("Close (Esc)")
+                .on_click(move |_, window, cx| on_close(window, cx)),
+        )
 }
