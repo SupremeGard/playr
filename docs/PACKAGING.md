@@ -6,8 +6,8 @@ This reference describes the VISTORA release channels, archive contents, verific
 
 VISTORA has two channels on Linux, macOS, and Windows. The WebView channel is the unchanged compatibility artifact. The native channel builds with the `native-player` feature and uses libmpv through runtime dynamic loading, with native GPUI controls and menus.
 
-- WebView archives are built with `cargo build --release -p playr-vistora --locked`. They do not compile or link libmpv and keep the WebView player.
-- Native archives are built with `cargo build --release -p playr-vistora --features native-player --locked`. In a `native-player` build, native playback is selected by default when a libmpv runtime library is found; set `PLAYR_VISTORA_NATIVE_PLAYER=0` to keep WebView fallback. If the library is missing or cannot be loaded, VISTORA warns once and falls back to WebView.
+- WebView archives are built with `cargo build --release -p vistora --locked`. They do not compile or link libmpv and keep the WebView player.
+- Native archives are built with `cargo build --release -p vistora --features native-player --locked`. In a `native-player` build, native playback is selected by default when a libmpv runtime library is found; set `PLAYR_VISTORA_NATIVE_PLAYER=0` to keep WebView fallback. If the library is missing or cannot be loaded, VISTORA warns once and falls back to WebView.
 
 Native builds use hand-written libmpv FFI loaded through `libloading`, so there is no compile-time libmpv link dependency. Runtime lookup order is:
 
@@ -64,7 +64,7 @@ Every archive ships `THIRD_PARTY_NOTICES.md` with the generated transitive crate
 Build a local native binary with:
 
 ```bash
-cargo build --release -p playr-vistora --features native-player --locked
+cargo build --release -p vistora --features native-player --locked
 ```
 
 `scripts/package-vistora.py` builds archives and `.sha256` sidecars. Native macOS and Windows archives need repeatable `--runtime-lib PATH` arguments:
@@ -164,10 +164,10 @@ This section records what each archive contains and what it links. It is not leg
 ### Project and direct components
 
 - The playr workspace and VISTORA use the MIT license. See `LICENSE`, Copyright (c) 2026 playr contributors.
-- `THIRD_PARTY_NOTICES.md` lists direct Rust dependencies for `playr` 1.9.0 and `playr-vistora` 1.9.0 with resolved versions and SPDX license identifiers from `cargo metadata --locked --all-features --format-version 1`. The table records MIT, Apache-2.0, and combinations such as `MIT OR Apache-2.0`, `Apache-2.0 OR MIT`, and `Apache-2.0 OR ISC OR MIT`. `librqbit` 9.0.1 and `gpui-fast-wgpu` 0.1.22 are Apache-2.0. `gpui-kit` 0.13.0 and `gpui-webview` 0.13.0 are Apache-2.0.
+- `THIRD_PARTY_NOTICES.md` lists direct Rust dependencies for `playr` 1.9.0 and `vistora` 1.9.0 with resolved versions and SPDX license identifiers from `cargo metadata --locked --all-features --format-version 1`. The table records MIT, Apache-2.0, and combinations such as `MIT OR Apache-2.0`, `Apache-2.0 OR MIT`, and `Apache-2.0 OR ISC OR MIT`. `librqbit` 9.0.1 and `gpui-fast-wgpu` 0.1.22 are Apache-2.0. `gpui-kit` 0.13.0 and `gpui-webview` 0.13.0 are Apache-2.0.
 - `THIRD_PARTY_NOTICES.md` also includes a generated table of every non-workspace crate in the resolved `Cargo.lock` graph, with crate name, version, and license identifier from `cargo metadata --locked --all-features --format-version 1`. `scripts/generate_third_party_notices.py` writes the table, and CI runs `python3 scripts/generate_third_party_notices.py --check` to detect drift. The table covers optional and platform-specific packages in the lock graph, so it is not a per-archive inventory.
-- Vendored hls.js 1.5.13 is Apache-2.0. The asset is `crates/playr-vistora/assets/vendor/hls/hls.min.js`. Its repository license text is `crates/playr-vistora/assets/vendor/hls/LICENSE`. Release archives ship it as `licenses/hls.js-LICENSE.txt` and ship the full Apache-2.0 text at `licenses/Apache-2.0.txt`. Provenance and checksums are in `crates/playr-vistora/assets/vendor/hls/PROVENANCE.md`. hls.js is embedded in the VISTORA binary as an asset.
-- Bundled fonts `crates/playr-vistora/assets/fonts/Fraunces.ttf` and `Manrope.ttf` use the SIL Open Font License 1.1 (`SIL OFL 1.1`). Their license texts are repository `licenses/Fraunces-OFL.txt` and `licenses/Manrope-OFL.txt`. Release archives ship both files under `licenses/`. They are embedded in the binary with `include_bytes!`.
+- Vendored hls.js 1.5.13 is Apache-2.0. The asset is `crates/vistora/assets/vendor/hls/hls.min.js`. Its repository license text is `crates/vistora/assets/vendor/hls/LICENSE`. Release archives ship it as `licenses/hls.js-LICENSE.txt` and ship the full Apache-2.0 text at `licenses/Apache-2.0.txt`. Provenance and checksums are in `crates/vistora/assets/vendor/hls/PROVENANCE.md`. hls.js is embedded in the VISTORA binary as an asset.
+- Bundled fonts `crates/vistora/assets/fonts/Fraunces.ttf` and `Manrope.ttf` use the SIL Open Font License 1.1 (`SIL OFL 1.1`). Their license texts are repository `licenses/Fraunces-OFL.txt` and `licenses/Manrope-OFL.txt`. Release archives ship both files under `licenses/`. They are embedded in the binary with `include_bytes!`.
 - Rust transitive dependency licenses are governed by the allow-list in `deny.toml`. `cargo deny --workspace --all-features check` permits MIT, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause, ISC, Unicode-3.0, Zlib, MPL-2.0, 0BSD, BSL-1.0, CC0-1.0, and CDLA-Permissive-2.0. Licenses outside the allow-list fail the gate.
 - Native-player builds load libmpv dynamically at runtime. mpv and libmpv are GPL-2.0-or-later or LGPL-2.1-or-later depending on build flags. libmpv can link FFmpeg under LGPL-2.1-or-later or GPL-2.0-or-later depending on the FFmpeg build. VISTORA does not link FFmpeg directly. Linux uses the system libmpv package; macOS and Windows native archives bundle libmpv and staged runtime libraries.
 
@@ -178,7 +178,7 @@ This section records what each archive contains and what it links. It is not leg
 | `vistora` binary | bundled | bundled | bundled | bundled | built from this workspace |
 | `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `licenses/` | bundled | bundled | bundled | bundled | repository root and `licenses/` |
 | desktop entry, metainfo, icon | bundled | bundled | not included | not included | `packaging/` |
-| hls.js and fonts | embedded in binary | embedded in binary | embedded in binary | embedded in binary | `crates/playr-vistora/assets/` |
+| hls.js and fonts | embedded in binary | embedded in binary | embedded in binary | embedded in binary | `crates/vistora/assets/` |
 | libmpv | not linked, not bundled | loaded dynamically from system library, not bundled | not compiled, not bundled | bundled runtime library (`Contents/Frameworks` on macOS, root next to `vistora.exe` on Windows) | `libmpv2`/`mpv-libs` package on Linux; staged runtime build on macOS/Windows |
 | FFmpeg | not linked, not bundled | loaded through system libmpv, not bundled | not compiled, not bundled | loaded through bundled libmpv; runtime dylibs/DLLs staged when required | package dependency of libmpv; staged runtime closure on macOS/Windows |
 

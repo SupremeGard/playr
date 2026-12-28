@@ -26,16 +26,16 @@ This plan does not copy Flick wholesale. It does not relax any playr policy.
 
 | Slice | Loop | Change | Depends on | Main files |
 | --- | --- | --- | --- | --- |
-| S105 | 20 | Finish native-player Wayland default launch and prove latency | none | `crates/playr-vistora/src/lib.rs`, `pages/settings/playback.rs`, `services/system/diagnostics_service.rs`, docs |
+| S105 | 20 | Finish native-player Wayland default launch and prove latency | none | `crates/vistora/src/lib.rs`, `pages/settings/playback.rs`, `services/system/diagnostics_service.rs`, docs |
 | S106 | 21 | Cut software-path copies, lock time, and redundant repaint work | S105 | `player_backend/native/{render,surface,mod}.rs` |
-| S107 | 21 | Prototype a GPU-written texture path without full-tree refresh | S106 | `player_backend/native/{surface,mod}.rs`, `crates/playr-vistora/Cargo.toml` |
+| S107 | 21 | Prototype a GPU-written texture path without full-tree refresh | S106 | `player_backend/native/{surface,mod}.rs`, `crates/vistora/Cargo.toml` |
 | S108 | 21 | Add hardware decode and a zero-copy Linux presentation path with software fallback | S107 | `player_backend/native/{ffi,session,render,surface}.rs`, new presentation modules |
 | S109 | 21 | Add playback benchmark gate and release-profile measurement | S106, S108 | `scripts/`, `.github/workflows/ci.yml`, `docs/libmpv-gpui-spike.md` |
 | S110 | 22 | Write native-player packaging and license records | S105 | `docs/PACKAGING.md`, `THIRD_PARTY_NOTICES.md`, `scripts/`, `.github/workflows/release.yml` |
 | S111 | 22 | Build and smoke-test Linux native packages without changing WebView archives | S110 | `scripts/`, `.github/workflows/vistora-package.yml`, `release.yml` |
-| S112 | 23 | Build the native backend on macOS and Windows | S105 | `crates/playr-vistora/Cargo.toml`, `player_backend/native/ffi.rs`, `mod.rs`, `.github/workflows/ci.yml` |
+| S112 | 23 | Build the native backend on macOS and Windows | S105 | `crates/vistora/Cargo.toml`, `player_backend/native/ffi.rs`, `mod.rs`, `.github/workflows/ci.yml` |
 | S113 | 23 | Prove native playback and add platform presentation paths | S108, S112 | `player_backend/native/`, platform modules, `docs/vistora-architecture.md` |
-| S114 | 24 | Add resumable transfers with pause, resume, seeding controls, and playr policy gates | S110 | `src/embedded/`, `src/run/`, `playr-vistora` transfer UI and services |
+| S114 | 24 | Add resumable transfers with pause, resume, seeding controls, and playr policy gates | S110 | `crates/playr/src/embedded/`, `crates/playr/src/run/`, `vistora` transfer UI and services |
 | S115 | 25 | Add embedded subtitle formats and selected player conveniences | S108 | `player_backend/native/`, `pages/player*`, `state/player_ui_state` |
 | S116 | 26 | Add Tailscale-only library sharing prototype with capability tokens and policy checks | S111 | new service and CLI modules, `docs/sync-design.md` |
 
@@ -52,7 +52,7 @@ Dependency graph in plain text:
 ### S105 - Native-player Wayland default launch
 
 - [x] Depends on: none. Code, tests, real-window proof, and docs are complete; final matrix reruns after comment cleanup.
-- [x] Files: `crates/playr-vistora/src/lib.rs`, `pages/settings/playback.rs`, `pages/settings.rs`, `services/system/diagnostics_service.rs`, its tests, `docs/vistora-architecture.md`, `docs/libmpv-gpui-spike.md`.
+- [x] Files: `crates/vistora/src/lib.rs`, `pages/settings/playback.rs`, `pages/settings.rs`, `services/system/diagnostics_service.rs`, its tests, `docs/vistora-architecture.md`, `docs/libmpv-gpui-spike.md`.
 - [x] Change: `launch_windowing` chooses platform-default windowing when the Linux `native-player` build receives a truthy `PLAYR_VISTORA_NATIVE_PLAYER` value. WebView keeps its X11 restriction. Update settings help and diagnostics text.
 - [x] Result: a native-player launch on a Wayland session opens a Wayland window without `PLAYR_VISTORA_WAYLAND=1`. A WebView launch still opens XWayland.
 - [x] Verification:
@@ -66,7 +66,7 @@ Dependency graph in plain text:
 ### S106 - Software path cost
 
 - [x] Depends on: S105.
-- [x] Files: `crates/playr-vistora/src/player_backend/native/render.rs`, `surface.rs`, `mod.rs`, `tests.rs`.
+- [x] Files: `crates/vistora/src/player_backend/native/render.rs`, `surface.rs`, `mod.rs`, `tests.rs`.
 - [x] Change: replace the single-lock mailbox handoff with a buffer handoff that does not hold the mailbox lock during GPU upload. Fuse the `bgr0` row copy and alpha fill into one pass. Remove the extra `cx.notify()` after `update_dynamic_texture`. Keep the newest frame and discard stale frames.
 - [x] Result: the render thread no longer waits for the foreground upload, and each frame touches fewer bytes.
 - [x] Verification:
@@ -77,7 +77,7 @@ Dependency graph in plain text:
 ### S107 - GPU-written dynamic texture path
 
 - [x] Depends on: S106.
-- [x] Files: `crates/playr-vistora/Cargo.toml`, `Cargo.lock`, `player_backend/native/{gpu_texture,surface,mod}.rs`, `docs/dependencies.md`.
+- [x] Files: `crates/vistora/Cargo.toml`, `Cargo.lock`, `player_backend/native/{gpu_texture,surface,mod}.rs`, `docs/dependencies.md`.
 - [x] Change: use the public `gpui_wgpu` path using `WgpuDynamicTexture`, `WgpuContext`, and `refresh_dynamic_texture` to avoid `update_dynamic_texture` forcing `window.refresh()`. The public `wgpu_context()` seam required no patch. Upload through a reusable staging texture and full-screen blit pipeline, paint through `WgpuDynamicTexture::paint`, and keep the CPU dynamic texture as creation fallback.
 - [x] Result: real Wayland and X11 windows log `gpu-written`; red/green orientation passes without flip or channel swap; main thread drops to 0.180/0.172 core at tiled/large; fullscreen and clean close pass.
 - [x] Verification:
@@ -100,7 +100,7 @@ Split during Loop 23 into S108a, which is complete, and S108b, which remains.
 #### S108b - Hardware decode and true GPU presentation
 
 - [x] Depends on: S108a.
-- [x] Files: `player_backend/native/{ffi,session,render,surface,wayland_video,egl_video}.rs`, `Cargo.toml`, `crates/playr-vistora/Cargo.toml`, `player_backend.rs`, `lib.rs`, `app_boot.rs`, `theme.rs`, `pages/player*.rs`, `app.rs`, `app_render/*`.
+- [x] Files: `player_backend/native/{ffi,session,render,surface,wayland_video,egl_video}.rs`, `Cargo.toml`, `crates/vistora/Cargo.toml`, `player_backend.rs`, `lib.rs`, `app_boot.rs`, `theme.rs`, `pages/player*.rs`, `app.rs`, `app_render/*`.
 - [x] Change: Wayland libmpv OpenGL + EGL presentation into a desynchronized sub-surface below GPUI, `hwdec=auto-safe` with `no` fallback, Root underlay transparency fix, SW/failed-X11 fallback, and `PLAYR_VISTORA_PRESENTATION=auto|software|gpu`.
 - [x] Result: release Wayland GPU playback measured 0.060/0.064 cores at 1080p60 and 0.046/0.048 cores with 358-386 MB RSS at 4K30, meeting all S108b targets; orientation/layout/fullscreen/overlays/mini-player/forced-software/X11 fallback passed. Missing-EGL setup fallback not simulated live; X11 true shared textures remain open.
 - [x] Verification:
@@ -148,7 +148,7 @@ Split during Loop 23 into S108a, which is complete, and S108b, which remains.
 ### S112 - Cross-platform native backend build
 
 - [ ] Depends on: S105.
-- [ ] Files: `crates/playr-vistora/Cargo.toml`, `player_backend/native/{ffi,mod,session}.rs`, `.github/workflows/ci.yml`, `docs/vistora-architecture.md`.
+- [ ] Files: `crates/vistora/Cargo.toml`, `player_backend/native/{ffi,mod,session}.rs`, `.github/workflows/ci.yml`, `docs/vistora-architecture.md`.
 - [ ] Change: replace compile-time libmpv linking where needed with runtime loading and a clear missing-library error. Gate platform-specific code with typed modules. Build the native backend on macOS and Windows with software fallback first. Keep WebView as the default until S113 proves playback.
 - [ ] Result: CI compiles clippy-clean native-player targets on all three operating systems.
 - [ ] Verification:
@@ -172,7 +172,7 @@ Split during Loop 23 into S108a, which is complete, and S108b, which remains.
 ### S114 - Persistent transfers
 
 - [ ] Depends on: S110.
-- [ ] Files: `src/embedded/`, `src/run/`, new transfer modules, `crates/playr-vistora/src/services/`, UI pages and tests.
+- [ ] Files: `crates/playr/src/embedded/`, `crates/playr/src/run/`, new transfer modules, `crates/vistora/src/services/`, UI pages and tests.
 - [ ] Change: add resumable watch-while-download, pause and resume, seeding preferences, torrent export, and disk-space preflight. Reuse Flick's safe placement rules: `O_NOFOLLOW`, atomic placement, refused symlinks and special files, verified resumed pieces, and bounded reads. Keep the VPN active-route gate, 30 GiB cap, and moderation checks on every session and every recheck.
 - [ ] Result: downloads survive restarts and remain under the same safety rules as live torrent playback.
 - [ ] Verification:

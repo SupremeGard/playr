@@ -4,25 +4,25 @@ VISTORA is the GPUI desktop front-end for `playr` ("Your movies. Your streams.
 One player."). This document is the Phase 1 deliverable: what exists, what is
 reused unchanged, how the GPUI app is layered on top, and what to watch.
 
-## Current architecture (root playr core + playr-vistora member)
+## Current architecture (playr core crate + vistora member)
 
-Flat capability modules in the root `src/` behind a thin `lib.rs` seam. The
-root `playr` crate exposes only `cli`, `error`, `media`, `player`, `util`,
+Flat capability modules in `crates/playr/src/` behind a thin `lib.rs` seam.
+The `playr` crate exposes only `cli`, `error`, `media`, `player`, `util`,
 `backend`, the `run`/`Error`/`Result` re-exports; every engine module
 (including `backup` and `embedded`) is `pub(crate)`. The documented
 `playr::backend` facade exposes core APIs to external frontends; the
 non-GUI `frontend-api` feature gates the facade APIs used by the workspace
 member and adds no dependencies.
 
-`VISTORA` is the `crates/playr-vistora` workspace member (package
-`playr-vistora`, library crate `playr_vistora`, binary `vistora`). Its
-`crates/playr-vistora/src/lib.rs` exposes `playr_vistora::run` plus a
-`#[doc(hidden)]` `playr_vistora::test_api` module, only under the member's
+`VISTORA` is the `crates/vistora` workspace member (package
+`vistora`, library crate `vistora`, binary `vistora`). Its
+`crates/vistora/src/lib.rs` exposes `vistora::run` plus a
+`#[doc(hidden)]` `vistora::test_api` module, only under the member's
 `vistora-tests` feature; all other modules are private and use crate-local
 `crate::...` paths. Services call the root core through `playr::backend`. The
 root core library never calls `process::exit` and never installs a `tracing`
-subscriber (`src/main.rs` owns that; the member's binary shim delegates to
-`playr_vistora::run`, which owns VISTORA logging/TLS startup). Errors are one
+subscriber (`crates/playr/src/main.rs` owns that; the member's binary shim delegates to
+`vistora::run`, which owns VISTORA logging/TLS startup). Errors are one
 `thiserror` enum with documented exit codes. Core operations block the caller:
 network (ureq), process spawning (yt-dlp/player/ffmpeg), and filesystem walks
 are synchronous APIs. The embedded torrent session contains a small set of
@@ -42,7 +42,7 @@ executor.
 | `ytdlp.rs` / `tools.rs` | yt-dlp probe/fetch/download; managed checksum-verified tool copies | process+network |
 | `run.rs` + `run/` submodules | CLI orchestration (`run(cli)` dispatch in `run.rs`; setup/doctor/history/find/serve/record/moderation/playback/pipe/temp in `run/` submodules), the only sanctioned playback path today | everything |
 
-The VPN gate lives in `src/embedded/vpn.rs` (`vpn_gate_status`, `ensure_vpn`).
+The VPN gate lives in `crates/playr/src/embedded/vpn.rs` (`vpn_gate_status`, `ensure_vpn`).
 It verifies active egress routes rather than interface presence alone:
 `vpn_present` is diagnostic name matching only, while
 `VpnGateStatus::connected` requires every evaluated active IPv4/IPv6 egress
@@ -67,7 +67,7 @@ fails `TorrentVpnNotRouted`.
 
 Embedded preflight enforces the gate. Engine-backed `play_magnet`,
 `serve_magnet`, and `serve_magnet_subtitled` all enter `start_embedded`
-(`src/embedded/session/start.rs`), where `ensure_preflight` (`start/setup.rs`)
+(`crates/playr/src/embedded/session/start.rs`), where `ensure_preflight` (`start/setup.rs`)
 calls `ensure_vpn` before creating the runtime or adding any torrent; that
 preflight is the single VPN gate owner for those paths, including root
 `run::serve::magnet` engine builds and VISTORA's `start_served_magnet` via the
@@ -104,7 +104,7 @@ or deprecating.
 frozen egui `playr-gui` (`src/bin/playr-gui.rs`, feature `gui`, pinned
 `eframe =0.32.0`, shelling out to the `playr` CLI) and VISTORA
 (then `src/vistora/**` under feature `vistora`, now the
-`crates/playr-vistora` member, GPUI via gpui-kit), the active front-end.
+`crates/vistora` member, GPUI via gpui-kit), the active front-end.
 Keeping both split dependency, CI, packaging, and
 documentation cost across two user interfaces doing the same job, and
 the egui binary was explicitly frozen — no owner, no new features —
@@ -142,21 +142,21 @@ in-VLC Lua extension are unchanged.
 
 ## Proposed GPUI architecture (as implemented)
 
-The VISTORA member lives in `crates/playr-vistora`; its sources are under
-`crates/playr-vistora/src/`, and the binary is a three-line shim
-(`crates/playr-vistora/src/main.rs` → `playr_vistora::run()`). Its only public
+The VISTORA member lives in `crates/vistora`; its sources are under
+`crates/vistora/src/`, and the binary is a three-line shim
+(`crates/vistora/src/main.rs` → `vistora::run()`). Its only public
 surface is `run` plus the feature-gated `test_api`. No global
 `models/`/`views/` tree: each capability owns its model, view and service
 slice. From the workspace root, check it with
-`cargo check -p playr-vistora --all-targets --locked` (also run by the
+`cargo check -p vistora --all-targets --locked` (also run by the
 `msrv` job at the 1.100 MSRV), run clippy both with default features
-(`cargo clippy -p playr-vistora --all-targets --locked -- -D warnings`) and
+(`cargo clippy -p vistora --all-targets --locked -- -D warnings`) and
 with `vistora-tests`
-(`cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings`),
-build docs with `cargo doc -p playr-vistora --no-deps --locked` under
+(`cargo clippy -p vistora --features vistora-tests --all-targets --locked -- -D warnings`),
+build docs with `cargo doc -p vistora --no-deps --locked` under
 `RUSTDOCFLAGS="-D warnings"`, run the feature-off library tests
-`cargo test -p playr-vistora --locked --lib` and the feature-gated library
-tests `cargo test -p playr-vistora --features vistora-tests --lib --locked`
+`cargo test -p vistora --locked --lib` and the feature-gated library
+tests `cargo test -p vistora --features vistora-tests --lib --locked`
 under `xvfb-run -a` on Linux, and run the four headless UI suites there
 too: `vistora_ui`, `vistora_redesign_ui`, `vistora_player_fallback`, and
 `vistora_embedded_open` (`--features vistora-tests`).
@@ -180,9 +180,9 @@ layout and limitations (unsigned artifacts; macOS native app bundle is not
 notarized; no distribution signing, `.dmg`, or Windows installer/MSIX).
 
 ```
-crates/playr-vistora/src/
+crates/vistora/src/
 ├── lib.rs            bootstrap: application(), init, theme, keybindings, window; run/test_api
-├── main.rs           binary shim -> playr_vistora::run()
+├── main.rs           binary shim -> vistora::run()
 ├── theme.rs          design tokens + bundled Fraunces/Manrope -> Theme::update (the only raw rgb() site)
 ├── navigation.rs     Page enum, actions!, key contexts
 ├── app.rs            VistoraView (shell fields + extracted `*_ctl` cluster states), PageHandlers and root Render
@@ -299,7 +299,7 @@ Rules enforced by construction:
   `InvalidProfile`, `IncorrectPin`, `NotFound`, `Validation`, `External`); the
   pure decision/filter services (catalog, playback decision, query
   translation, recommender, statistics) do no I/O and return plain values.
-- Cross-process state locking (`src/state_lock.rs`, exposed through
+- Cross-process state locking (`crates/playr/src/state_lock.rs`, exposed through
   `playr::backend::state_lock`) uses one dedicated lock file at
   `<state root>/playr/playr-state.lock` (created `0600` on Unix and never
   unlinked) with non-blocking OS file locking, so acquisition never blocks
@@ -316,7 +316,7 @@ Rules enforced by construction:
   acquisitions for the same state root are reentrant through a process-global
   registry, with the OS lock released only when the last guard drops;
   different OS processes still conflict.
-- Backup (`src/backup.rs`, VISTORA Settings Storage actions): export writes
+- Backup (`crates/playr/src/backup.rs`, VISTORA Settings Storage actions): export writes
   envelope version 2 with history, watchlist, settings (without `tmdb_api_key`
   or `pin_phc`), search recents, collections, ratings, command recents, and
   allowlisted profile metadata (`display_name`, `avatar`, `created_at`; all
@@ -381,10 +381,11 @@ Rules enforced by construction:
   `scripts/size-budget.py`; both scan the workspace layout) enforces the
   boundaries through a shared token/path scanner on sanitized sources with
   exact line numbers, so grouped `use` brace trees, relative `super::` chains,
-  whitespace-split `::`, and bare module prefixes cannot bypass them. Root
-  core modules (`src/**`) never reference `crate::vistora` or `playr_vistora`
-  (including whitespace-split `crate :: vistora`). Production files under
-  `crates/playr-vistora/src/`
+  whitespace-split `::`, and bare module prefixes cannot bypass them. Core
+  modules (`crates/playr/src/**`) never reference the VISTORA crate
+  (`crate::vistora`, `vistora`, or legacy `playr_vistora`), including
+  whitespace-split paths. Production files under
+  `crates/vistora/src/`
   outside `services/` only reference internal `crate::...` paths or the exact
   `playr::backend::normalize` path (grouped imports that expand only to that
   leaf pass; any other cross-crate `playr::...` leaf, or an alias of that
@@ -398,14 +399,14 @@ Rules enforced by construction:
   `player_snapshot`, `persistence`, `accessors`, or `app`/`app_*` by crate,
   relative, grouped, or bare module path, and only depend on state, services,
   and external crates. Production files under `components/` never reference
-  `pages`. Non-service UI production files (`crates/playr-vistora/src/`
+  `pages`. Non-service UI production files (`crates/vistora/src/`
   outside `services/`) never call `std::env`, except the boot boundary
   (`lib.rs` and `app_boot.rs`); never call `std::fs`, `std::net`, `ureq`,
   `std::process`, or `std::io`, except `std::io` in `lib.rs` startup logging;
   never call `std::thread::sleep` or `thread::sleep` (other thread APIs such
   as `std::thread::panicking` stay allowed); and never call Path probe methods
   `.exists(`, `.is_file(`, or `.metadata(`. Raw color literals exist only in
-  `crates/playr-vistora/src/theme.rs`: the guard checks the sanitized token
+  `crates/vistora/src/theme.rs`: the guard checks the sanitized token
   stream for `rgb`/`rgba`/`hsl`/`hsla` calls whose top-level arguments start
   with a numeric literal and for `Rgba`/`Hsla` struct literals with numeric
   field values, case-insensitively, while allowing identifier expressions,
@@ -737,7 +738,7 @@ are untouched.
   hover alphas, and rem breakpoints/padding. Tokens are mapped onto the
   gpui-kit `Theme` semantic fields (`background`, `popover`, `primary`,
   `button_primary*`, `ring`, `border`, `font_family`, `radius*`).
-  `crates/playr-vistora/assets/fonts/Fraunces.ttf` and `Manrope.ttf` are bundled via
+  `crates/vistora/assets/fonts/Fraunces.ttf` and `Manrope.ttf` are bundled via
   `include_bytes!` and registered at startup; `FONT_DISPLAY` (Fraunces) is
   used for headings/titles and `FONT_UI` (Manrope) for UI text. If font
   registration fails, a warning is logged and GPUI falls back to system fonts.
@@ -934,7 +935,7 @@ are untouched.
   styling and remain reachable via header nav, avatar menu and command
   palette; prototype-only metrics/features (CPU/RAM/streams/logs/users/
   network-only admin) were not added.
-- **Verification.** `crates/playr-vistora/tests/vistora_redesign_ui/` covers shell nav/avatar
+- **Verification.** `crates/vistora/tests/vistora_redesign_ui/` covers shell nav/avatar
   menu/notifications/inline search/legacy search/palette/responsive resize/
   phone search, overlay layout-bound stability, status-toast auto-dismiss and
   restart, vertical/horizontal rail-vs-page wheel behavior, local/top search
@@ -952,7 +953,7 @@ are untouched.
   rails, Movies with genre filter, TV shows, Watchlist tab, Continue
   Watching, History via inline search, legacy Search results, nested
   Details → Details, Collection → Details → Collection and Home/Library
-  Collection Back); `crates/playr-vistora/tests/vistora_ui/main.rs` covers the
+  Collection Back); `crates/vistora/tests/vistora_ui/main.rs` covers the
   existing shell/pages/PIN/palette/settings/player flows through the new
   shell. Native screenshots at 1440/820/390 are in
   `reference/shots/app-home-*.png`, `reference/shots/app-movies-*.png`,
@@ -974,7 +975,7 @@ rename or merge.
 
 ## Required dependencies
 
-- The `crates/playr-vistora` member manifest owns the GUI stack:
+- The `crates/vistora` member manifest owns the GUI stack:
   `gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "web-threads"] }`
   (the single GUI framework; `use gpui_kit::*;`, `gpui_kit::component`,
   `::assets`),
@@ -986,9 +987,9 @@ rename or merge.
   features select the GPUI Fast 0.1.22 engine and leave no upstream
   `gpui-pre` engine in the resolved graph; `gpui-pre-*` utility and macro
   crates remain through the `gpui-kit` facade and shared crates. It
-  depends on the root crate as
-  `playr = { version = "1.9.0", path = "../..", features = ["frontend-api"] }`;
-  the root `playr` manifest has no GPUI/WebView/PIN dependencies.
+  depends on the core crate as
+  `playr = { version = "1.9.0", path = "../playr", features = ["frontend-api"] }`;
+  the `crates/playr` manifest has no GPUI/WebView/PIN dependencies.
   `[patch.crates-io]` maps `zed-xim 0.4.0-zed` (MIT, the XIM client used by
   GPUI Fast) to `vendor/zed-xim`, which differs by masking the XCB
   `send_event` bit in `ForwardEvent` deserialization (plus its unit test)
@@ -1014,7 +1015,7 @@ rename or merge.
 1. **MSRV is now 1.100** (raised from 1.85 solely for gpui-kit 0.13,
    which needs Rust 1.100+; `gpui-pre-macros`, still pulled in through the
    `gpui-kit` facade, uses post-1.85 std APIs and crates.io declares no
-   `rust_version`). The `playr-vistora` member stays
+   `rust_version`). The `vistora` member stays
    opt-in and **never** part of root default/release builds — the GUI stack
    is large and platform-specific — while the dedicated `vistora-package`
    workflow builds VISTORA release archives; root `cargo check/test --locked`
@@ -1045,7 +1046,7 @@ rename or merge.
    that the default `embedded-torrent` build also links `aws-lc-sys` via
    `librqbit-sha1-wrapper` for SHA-1, so the binary contains both ring and
    `aws-lc-sys`. Re-audit `cargo tree -d` for a
-   `cargo ... -p playr-vistora` build; root musl release targets must
+   `cargo ... -p vistora` build; root musl release targets must
    never gain the GUI (glibc/X11/Wayland/fontconfig assumptions).
 
 ## Embedded playback (Phase 9, in progress)
@@ -1878,7 +1879,7 @@ driven by the host `WebViewBackend` via JS evaluation:
    WebView opt-out; WebView remains the fallback.
 8. ✅ Settings: editable preferences (persisted JSON) + live diagnostics
    (`diagnostics_service`). UI integration test
-   (`crates/playr-vistora/tests/vistora_ui/main.rs`, feature `vistora-tests`).
+   (`crates/vistora/tests/vistora_ui/main.rs`, feature `vistora-tests`).
    Screenshots/driver: gpui-kit 0.13.0 has no
    `driver` feature and its headless renderer is macOS/Linux-only (Linux CI
    runs under Xvfb, macOS natively), so Windows CI compiles the interaction

@@ -6,7 +6,7 @@ This file records the project license, direct and transitive Rust dependencies, 
 
 ## Direct Rust dependencies
 
-### playr-vistora 1.9.0
+### vistora 1.9.0
 
 | Component | Version | License | Notes |
 | --- | --- | --- | --- |
@@ -29,7 +29,7 @@ This file records the project license, direct and transitive Rust dependencies, 
 | wayland-protocols | 0.32.12 | MIT | optional, enabled by `native-player` |
 | wry | 0.57.4 | Apache-2.0 OR MIT | |
 
-The `playr-vistora` crate also depends on the workspace crate `playr` 1.9.0 under MIT.
+The `vistora` crate also depends on the workspace crate `playr` 1.9.0 under MIT.
 
 ### playr 1.9.0
 
@@ -54,8 +54,8 @@ Dev-dependencies are not shipped in release binaries and are omitted from this d
 
 ## Vendored frontend assets
 
-- hls.js 1.5.13 is licensed under Apache-2.0. The minified asset is `crates/playr-vistora/assets/vendor/hls/hls.min.js`. The repository license text is `crates/playr-vistora/assets/vendor/hls/LICENSE`. Release archives ship that file as `licenses/hls.js-LICENSE.txt` and ship the full Apache-2.0 text as `licenses/Apache-2.0.txt` from repository `licenses/Apache-2.0.txt`. Provenance and checksums are in `crates/playr-vistora/assets/vendor/hls/PROVENANCE.md`.
-- The bundled UI fonts are Fraunces (`crates/playr-vistora/assets/fonts/Fraunces.ttf`) and Manrope (`crates/playr-vistora/assets/fonts/Manrope.ttf`). Both are licensed under the SIL Open Font License 1.1 (`SIL OFL 1.1`). Their license texts are repository `licenses/Fraunces-OFL.txt` and `licenses/Manrope-OFL.txt`. Release archives ship both files under `licenses/`.
+- hls.js 1.5.13 is licensed under Apache-2.0. The minified asset is `crates/vistora/assets/vendor/hls/hls.min.js`. The repository license text is `crates/vistora/assets/vendor/hls/LICENSE`. Release archives ship that file as `licenses/hls.js-LICENSE.txt` and ship the full Apache-2.0 text as `licenses/Apache-2.0.txt` from repository `licenses/Apache-2.0.txt`. Provenance and checksums are in `crates/vistora/assets/vendor/hls/PROVENANCE.md`.
+- The bundled UI fonts are Fraunces (`crates/vistora/assets/fonts/Fraunces.ttf`) and Manrope (`crates/vistora/assets/fonts/Manrope.ttf`). Both are licensed under the SIL Open Font License 1.1 (`SIL OFL 1.1`). Their license texts are repository `licenses/Fraunces-OFL.txt` and `licenses/Manrope-OFL.txt`. Release archives ship both files under `licenses/`.
 
 ## Optional native-player library
 

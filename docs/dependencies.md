@@ -4,10 +4,10 @@ Playr is a workspace with a committed `Cargo.lock`. Every dependency costs
 compile time, binary size, and supply-chain exposure, so the graph is
 gated rather than convenient (issue #108). This page summarises the
 policy in `deny.toml`, the exact pins and version rationale documented
-inline in the root `Cargo.toml` (shared dependencies in
-`[workspace.dependencies]`, direct pins in `[dependencies]`, shared
-package metadata in `[workspace.package]`) and in
-`crates/playr-vistora/Cargo.toml`, and how to propose a change.
+inline in the workspace `Cargo.toml` (shared dependencies in
+`[workspace.dependencies]`, shared package metadata in
+`[workspace.package]`) and in `crates/playr/Cargo.toml` and
+`crates/vistora/Cargo.toml`, and how to propose a change.
 
 ## Gates
 
@@ -47,7 +47,7 @@ policy in `deny.toml`:
   side of an `OR` (Unlicense, MIT-0, LGPL, GPL) are not allowed.
 - **Bans**: wildcard (`*`) versions denied. Duplicate versions warn
   rather than deny, matching the `multiple_crate_versions = "allow"`
-  rationale in `Cargo.toml`: `cargo tree --duplicates` shows duplicates
+  rationale in the workspace `Cargo.toml`: `cargo tree --duplicates` shows duplicates
   from transitive pins, proc-macros, dev-dependencies, and platform
   stacks, not direct dependencies. At root default the families include
   `base64`, `getrandom`/`rand`, `generic-array`/`cpufeatures`,
@@ -62,10 +62,10 @@ policy in `deny.toml`:
 
 ## Why some versions are pinned exactly
 
-Details live next to each entry in the root `Cargo.toml` (shared
-dependencies in `[workspace.dependencies]`, exact pins in `[dependencies]`,
-shared package metadata in `[workspace.package]`) and in
-`crates/playr-vistora/Cargo.toml`; in short:
+Details live next to each entry in the workspace `Cargo.toml` (shared
+dependencies in `[workspace.dependencies]`, shared package metadata in
+`[workspace.package]`) and in `crates/playr/Cargo.toml` and
+`crates/vistora/Cargo.toml`; in short:
 
 - `librqbit = "=9.0.1"` — upgraded from 8.1.1 for public discovery and
   session lifecycle APIs (persistent DHT config, TCP+uTP listener mode,
@@ -79,10 +79,10 @@ shared package metadata in `[workspace.package]`) and in
   on ring. `url` remains 2.5.9 (RUSTSEC-2026-0592, issue #118).
 - `gpui-kit = "=0.13.0"`, `gpui-webview = "=0.13.0"`, and
   `wry = "=0.57.4"` — pre-release GPUI/WebView stack in the
-  `playr-vistora` member manifest; the GPUI pair stays version-aligned
+  `vistora` member manifest; the GPUI pair stays version-aligned
   with matched `default-features = false` and `gpui-fast` feature pins,
   and `wry` is the exact-pinned WebView backend.
-- `native-player` (optional `playr-vistora` feature, Linux/macOS/Windows) —
+- `native-player` (optional `vistora` feature, Linux/macOS/Windows) —
   enables the optional direct dependencies `gpui-fast-wgpu = "=0.1.22"` and
   `libloading = "=0.8.9"`, plus Linux-only `wayland-client = "=0.31.15"`,
   `wayland-backend = "=0.3.17"` (with `client_system` and `dlopen`),
@@ -121,7 +121,7 @@ shared package metadata in `[workspace.package]`) and in
 - `argon2 = "=0.6.0"` — Argon2id profile PIN hashing; verified on MSRV
   1.100 before adoption.
 - `signal-hook = "=0.4.6"` — newer releases declare higher
-  rust-versions; this pin stays as chosen (see `Cargo.toml`).
+  rust-versions; this pin stays as chosen (see `crates/playr/Cargo.toml`).
 
 Exact pins are revisited deliberately, one at a time, never by a broad
 `cargo update`.
@@ -130,17 +130,17 @@ Exact pins are revisited deliberately, one at a time, never by a broad
 
 1. **One dependency per PR.** Read the changelog/migration notes for
    the bump; note the license and the `cargo tree` effect.
-2. **Prove MSRV 1.100**: `cargo check --locked` plus the relevant
-   workspace-member build (`cargo check -p playr-vistora --locked` or
-   `cargo test -p playr-vistora --features vistora-tests --lib --locked`) that
+2. **Prove MSRV 1.100**: `cargo check -p playr --locked` plus the relevant
+   workspace-member build (`cargo check -p vistora --locked` or
+   `cargo test -p vistora --features vistora-tests --lib --locked`) that
    pulls the crate in.
 3. **Targeted update only**: `cargo update -p <crate>` (add `-p` for
    each transitive pin that must move with it). Review the
    `Cargo.lock` diff as part of the PR; never hand-edit it, never run
    a broad `cargo update`.
 4. **Pass every gate**: `cargo fmt --all -- --check`, clippy with
-   `-D warnings` for root and `-p playr-vistora`, `cargo test --locked` and
-   member feature tests, `cargo deny --workspace --all-features check`,
+   `-D warnings` for `-p playr` and `-p vistora`, `cargo test -p playr --locked`
+   and member feature tests, `cargo deny --workspace --all-features check`,
    `cargo machete`, `python3 scripts/size-budget.py`.
 5. **Advisory exception?** If the current baseline cannot reach the
    fix, add a narrow `deny.toml` ignore with the advisory id, a

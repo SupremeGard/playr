@@ -79,7 +79,7 @@ CANONICAL_LICENSE_PATHS = {
     "licenses/hls.js-LICENSE.txt": (
         REPO_ROOT
         / "crates"
-        / "playr-vistora"
+        / "vistora"
         / "assets"
         / "vendor"
         / "hls"
@@ -878,7 +878,7 @@ class PackagingVerifierTests(unittest.TestCase):
                 "Manrope",
                 "The Manrope Project Authors",
             ),
-            "crates/playr-vistora/assets/vendor/hls/LICENSE": (
+            "crates/vistora/assets/vendor/hls/LICENSE": (
                 "Dailymotion",
                 "Apache",
             ),
@@ -1046,9 +1046,9 @@ class PackageVistoraTests(unittest.TestCase):
             "licenses/Manrope-OFL.txt": REPO_ROOT
             / "licenses"
             / "Manrope-OFL.txt",
-            "crates/playr-vistora/assets/vendor/hls/LICENSE": REPO_ROOT
+            "crates/vistora/assets/vendor/hls/LICENSE": REPO_ROOT
             / "crates"
-            / "playr-vistora"
+            / "vistora"
             / "assets"
             / "vendor"
             / "hls"
@@ -1167,7 +1167,7 @@ class PackageVistoraTests(unittest.TestCase):
             "licenses/Fraunces-OFL.txt": "licenses/Fraunces-OFL.txt",
             "licenses/Manrope-OFL.txt": "licenses/Manrope-OFL.txt",
             "licenses/hls.js-LICENSE.txt": (
-                "crates/playr-vistora/assets/vendor/hls/LICENSE"
+                "crates/vistora/assets/vendor/hls/LICENSE"
             ),
         }
         docs = {
@@ -1900,7 +1900,7 @@ class PackageVistoraTests(unittest.TestCase):
             "licenses/Apache-2.0.txt",
             "licenses/Fraunces-OFL.txt",
             "licenses/Manrope-OFL.txt",
-            "crates/playr-vistora/assets/vendor/hls/LICENSE",
+            "crates/vistora/assets/vendor/hls/LICENSE",
             "packaging/vistora.desktop",
             "packaging/vistora.metainfo.xml",
             "packaging/playr.svg",
@@ -1938,10 +1938,10 @@ class RootPackageContentsTests(unittest.TestCase):
                 "cargo",
                 "package",
                 "--list",
+                "-p",
+                "playr",
                 "--locked",
                 "--allow-dirty",
-                "--manifest-path",
-                str(REPO_ROOT / "Cargo.toml"),
             ],
             cwd=REPO_ROOT,
             capture_output=True,

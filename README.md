@@ -11,7 +11,7 @@ $ playr ~/Videos/film.mkv
 $ playr "night of the living dead"
 $ playr "magnet:?xt=urn:btih:..."
 
-$ cargo run -p playr-vistora --bin vistora
+$ cargo run -p vistora --bin vistora
 ```
 
 Version 1.9.0 · Rust 2024 (MSRV 1.100) · MIT licensed
@@ -27,7 +27,7 @@ You need Rust 1.100+, `yt-dlp`, `ffmpeg`/`ffprobe`, and `vlc` (default) or
 **CLI and library**
 
 ```bash
-cargo install --path .
+cargo install --path crates/playr
 # or the release installer (Linux musl, macOS arm64):
 curl -fsSL https://github.com/SupremeGard/playr/releases/latest/download/install.sh | sh
 ```
@@ -35,14 +35,14 @@ curl -fsSL https://github.com/SupremeGard/playr/releases/latest/download/install
 **VISTORA**
 
 ```bash
-cargo run -p playr-vistora --bin vistora
-cargo install --path crates/playr-vistora
+cargo run -p vistora --bin vistora
+cargo install --path crates/vistora
 ```
 
 Native libmpv player (Linux/macOS/Windows):
 
 ```bash
-cargo build --release -p playr-vistora --features native-player --locked
+cargo build --release -p vistora --features native-player --locked
 target/release/vistora
 ```
 
@@ -89,10 +89,10 @@ variables.
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --quiet
-cargo clippy -p playr-vistora --locked --all-targets -- -D warnings
-cargo test -p playr-vistora --locked --lib --quiet
+cargo clippy -p playr --locked --all-targets -- -D warnings
+cargo test -p playr --locked --quiet
+cargo clippy -p vistora --locked --all-targets -- -D warnings
+cargo test -p vistora --locked --lib --quiet
 python3 scripts/check_architecture.py
 python3 scripts/size-budget.py
 ```

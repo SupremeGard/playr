@@ -35,7 +35,7 @@ LICENSE_SOURCES = (
     ("licenses/Fraunces-OFL.txt", "licenses/Fraunces-OFL.txt"),
     ("licenses/Manrope-OFL.txt", "licenses/Manrope-OFL.txt"),
     (
-        "crates/playr-vistora/assets/vendor/hls/LICENSE",
+        "crates/vistora/assets/vendor/hls/LICENSE",
         "licenses/hls.js-LICENSE.txt",
     ),
 )

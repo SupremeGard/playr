@@ -2,7 +2,7 @@
 
 ## VISTORA (GPUI desktop app)
 
-`VISTORA` is the GPUI desktop front-end (`crates/playr-vistora`, binary
+`VISTORA` is the GPUI desktop front-end (`crates/vistora`, binary
 `vistora`) built on the same `playr` engine: browse and play direct media,
 local library files, and VPN-gated titles in the integrated VISTORA player,
 with VLC or mpv available for external playback and fallback.
@@ -17,7 +17,7 @@ see <https://gpui-kit.com/docs/installation.md>. From the repository
 root:
 
 ```bash
-cargo build --release -p playr-vistora --locked
+cargo build --release -p vistora --locked
 ```
 
 This produces a single binary named `vistora`
@@ -25,7 +25,7 @@ This produces a single binary named `vistora`
 To install the binary with Cargo:
 
 ```bash
-cargo install --path crates/playr-vistora
+cargo install --path crates/vistora
 ```
 
 Linux install (per-user); the desktop entry reuses the existing
@@ -69,7 +69,7 @@ through runtime dynamic loading and is available on Linux, macOS, and
 Windows:
 
 ```bash
-cargo build --release -p playr-vistora --features native-player --locked
+cargo build --release -p vistora --features native-player --locked
 target/release/vistora
 ```
 
@@ -92,7 +92,7 @@ license notes.
 `.github/workflows/vistora-package.yml` runs on a `v*` tag push or manual
 `workflow_dispatch` (an optional `version` input overrides the tag; manual
 runs otherwise fall back to the `Cargo.toml` version). It builds the default
-WebView archives with `cargo build --release -p playr-vistora --locked` on
+WebView archives with `cargo build --release -p vistora --locked` on
 each native runner and uploads one workflow artifact per platform and
 channel containing a versioned archive plus a `.sha256` sidecar. It does not
 create a GitHub Release. Separate `native-linux-x86_64`,
@@ -105,7 +105,7 @@ archives.
   `vistora.desktop`, `vistora.metainfo.xml`, `playr.svg`. The binary uses
   WebView and loads no libmpv.
 - `vistora-native-<version>-linux-x86_64.tar.gz`: the same Linux members
-  built with `cargo build --release -p playr-vistora --features native-player
+  built with `cargo build --release -p vistora --features native-player
   --locked`. It requires system libmpv at runtime and does not bundle libmpv
   or FFmpeg libraries.
 - `vistora-<version>-macos-aarch64.tar.gz`: `vistora`, `LICENSE`,

@@ -178,7 +178,7 @@ end-user API. See the source and tests for those names.
 
 | Requirement | Used for |
 | --- | --- |
-| Rust 1.100+ | Building `playr` and `playr-vistora`. |
+| Rust 1.100+ | Building `playr` and `vistora`. |
 | `yt-dlp` | Resolving web pages. `playr setup` can provision a pinned, checksum-verified copy when allowed. |
 | `ffmpeg` and `ffprobe` | Merging streams, probes, VISTORA remux/progressive streaming, fixture tests. `playr setup` can provision a managed copy where supported. |
 | `vlc` (default) or `mpv` | External playback. VLC position capture uses VLC 3 oldrc; mpv uses IPC. |
@@ -196,9 +196,9 @@ build with Cargo. See `scripts/install.sh` for `PLAYR_VERSION`,
 VISTORA build options:
 
 ```bash
-cargo run -p playr-vistora --bin vistora
-cargo install --path crates/playr-vistora
-cargo build --release -p playr-vistora --locked
+cargo run -p vistora --bin vistora
+cargo install --path crates/vistora
+cargo build --release -p vistora --locked
 ```
 
 Linux per-user install:
@@ -216,7 +216,7 @@ cp packaging/playr.svg ~/.local/share/icons/hicolor/scalable/apps/playr.svg
 Native-player build (Linux/macOS/Windows; native is selected by default when libmpv is available):
 
 ```bash
-cargo build --release -p playr-vistora --features native-player --locked
+cargo build --release -p vistora --features native-player --locked
 PLAYR_VISTORA_NATIVE_PLAYER=0 target/release/vistora
 ```
 
@@ -225,20 +225,23 @@ system package names, and license notes.
 
 ## Architecture and repository layout
 
-`playr` is the default root package. It exposes a narrow library surface
-(`cli`, `error`, `media`, `player`, `util`, `backend`, `run`) and keeps engine
-modules private under `src/`. `playr-vistora` is an opt-in workspace member
-that links the root library in-process through `playr::backend` and owns all
-GPUI, WebView, and profile UI code under `crates/playr-vistora/src/`.
+`playr` is the default workspace member (`crates/playr`). It exposes a narrow
+library surface (`cli`, `error`, `media`, `player`, `util`, `backend`, `run`)
+and keeps engine modules private under `crates/playr/src/`. `vistora` is an
+opt-in workspace member (`crates/vistora`) that links the `playr` library
+in-process through `playr::backend` and owns all GPUI, WebView, and profile UI
+code under `crates/vistora/src/`.
 
 ```text
-src/                         root playr library and CLI
-  embedded/                  torrent sessions, range serving, VPN gate, subtitles
-  run/                       command orchestration, record, find, serve, playback
-  search/                    Knaben, YTS, Archive, HTTP helpers
-  moderation*.rs             strict content moderation and provider
-  history/, state_lock.rs    watch history and cross-process state lock
-crates/playr-vistora/        VISTORA GPUI application
+crates/playr/               playr library and CLI
+  src/                       engine modules, library surface, and CLI
+    embedded/                torrent sessions, range serving, VPN gate, subtitles
+    run/                     command orchestration, record, find, serve, playback
+    search/                  Knaben, YTS, Archive, HTTP helpers
+    moderation*.rs           strict content moderation and provider
+    history/, state_lock.rs  watch history and cross-process state lock
+  tests/                     CLI integration suites and snapshots
+crates/vistora/              VISTORA GPUI application
   src/player_backend/        WebView and native libmpv backends (Linux/macOS/Windows)
   src/services/              library, metadata, playback, profiles, storage
   src/pages/, components/    screens and reusable UI
@@ -265,31 +268,31 @@ Run the standard checks from the repository root:
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo clippy --locked --no-default-features --lib -- -D warnings
-cargo clippy --locked --no-default-features --features frontend-api --all-targets -- -D warnings
-cargo clippy --locked --features frontend-api --all-targets -- -D warnings
-cargo clippy -p playr-vistora --locked --all-targets -- -D warnings
-cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
-cargo clippy -p playr-vistora --features native-player --all-targets --locked -- -D warnings
-cargo clippy -p playr-vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
+cargo clippy -p playr --locked --all-targets -- -D warnings
+cargo clippy -p playr --locked --no-default-features --lib -- -D warnings
+cargo clippy -p playr --locked --no-default-features --features frontend-api --all-targets -- -D warnings
+cargo clippy -p playr --locked --features frontend-api --all-targets -- -D warnings
+cargo clippy -p vistora --locked --all-targets -- -D warnings
+cargo clippy -p vistora --features vistora-tests --all-targets --locked -- -D warnings
+cargo clippy -p vistora --features native-player --all-targets --locked -- -D warnings
+cargo clippy -p vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
 
-cargo test --locked --quiet
-cargo test --locked --no-default-features --lib --quiet
-cargo test --locked --features frontend-api --lib --quiet
-cargo test --no-default-features --features frontend-api --locked --lib --quiet
-cargo test -p playr-vistora --locked --lib --quiet
-cargo test -p playr-vistora --features vistora-tests --lib --locked --quiet
-cargo test -p playr-vistora --features native-player --locked --lib --quiet
-cargo test -p playr-vistora --features native-player,vistora-tests --lib --locked --quiet
-DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_ui --locked --quiet
-DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_redesign_ui --locked --quiet
-DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_player_fallback --locked --quiet
-DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_embedded_open --locked --quiet
-DISPLAY=:0 cargo test -p playr-vistora --features native-player,vistora-tests --test vistora_embedded_open --locked --quiet
+cargo test -p playr --locked --quiet
+cargo test -p playr --locked --no-default-features --lib --quiet
+cargo test -p playr --locked --features frontend-api --lib --quiet
+cargo test -p playr --no-default-features --features frontend-api --locked --lib --quiet
+cargo test -p vistora --locked --lib --quiet
+cargo test -p vistora --features vistora-tests --lib --locked --quiet
+cargo test -p vistora --features native-player --locked --lib --quiet
+cargo test -p vistora --features native-player,vistora-tests --lib --locked --quiet
+DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_ui --locked --quiet
+DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_redesign_ui --locked --quiet
+DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_player_fallback --locked --quiet
+DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_embedded_open --locked --quiet
+DISPLAY=:0 cargo test -p vistora --features native-player,vistora-tests --test vistora_embedded_open --locked --quiet
 
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
-RUSTDOCFLAGS="-D warnings" cargo doc -p playr-vistora --no-deps --locked
+RUSTDOCFLAGS="-D warnings" cargo doc -p playr --no-deps --locked
+RUSTDOCFLAGS="-D warnings" cargo doc -p vistora --no-deps --locked
 
 python3 scripts/check_architecture.py
 python3 scripts/test_check_architecture.py
@@ -300,9 +303,9 @@ python3 scripts/test_installers.py
 python3 scripts/test_playback_tools.py
 ```
 
-CI rejects GUI, window, or webview crates anywhere in the root package dependency
+CI rejects GUI, window, or webview crates anywhere in the `playr` dependency
 graph, including dev and build edges. The rejection check starts from
-`cargo tree --locked --workspace --exclude playr-vistora --edges all --prefix none --format '{p}'`
+`cargo tree --locked --workspace --exclude vistora --edges all --prefix none --format '{p}'`
 and fails if any layer matches a forbidden crate prefix.
 
 CI runs Linux checks (including root dependency isolation), MSRV checks, Windows/macOS library checks and VISTORA feature combinations including `native-player,vistora-tests`, Linux VISTORA feature combinations, and headless UI suites under Xvfb. The separate `vistora-package` workflow builds WebView and native release archives for Linux, macOS, and Windows. Current validation counts and recording rules live in `docs/VALIDATION.md`. See `CONTRIBUTING.md` for contributor ground rules.

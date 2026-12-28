@@ -10,7 +10,7 @@ err() {
 unsupported() {
     err "unsupported platform: OS='$1' arch='$2'"
     err "supported: Linux x86_64/aarch64 (musl) and macOS arm64 (aarch64-apple-darwin)."
-    err "install with cargo instead: cargo install --git https://github.com/SupremeGard/playr"
+    err "install with cargo instead: cargo install --git https://github.com/SupremeGard/playr --package playr"
     err "or download a prebuilt binary manually from: $base_url"
     exit 1
 }
@@ -48,7 +48,7 @@ case "$os" in
     CYGWIN*|MINGW*|MSYS*)
         err "this POSIX install script does not support Windows/MSYS/Cygwin (detected OS: $os)."
         err "download the x86_64-pc-windows-msvc .exe asset manually from: $base_url"
-        err "or install with cargo: cargo install --git https://github.com/SupremeGard/playr"
+        err "or install with cargo: cargo install --git https://github.com/SupremeGard/playr --package playr"
         exit 1
         ;;
 esac

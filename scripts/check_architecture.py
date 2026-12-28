@@ -25,7 +25,8 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
 LEXER_PATH = Path(__file__).resolve().parent / "size-budget.py"
 
-UI_PREFIX = "crates/playr-vistora/src/"
+CORE_PREFIX = "crates/playr/src/"
+UI_PREFIX = "crates/vistora/src/"
 SERVICES_PREFIX = f"{UI_PREFIX}services/"
 STATE_PREFIX = f"{UI_PREFIX}state/"
 COMPONENTS_PREFIX = f"{UI_PREFIX}components/"
@@ -52,7 +53,7 @@ COLOR_CALL_NAMES = frozenset({"rgb", "rgba", "hsl", "hsla"})
 COLOR_STRUCT_NAMES = frozenset({"rgba", "hsla"})
 PATH_PROBE_METHODS = frozenset({"exists", "is_file", "metadata"})
 IDENT_RE = re.compile(r"^(?:r#)?[A-Za-z_][A-Za-z0-9_]*$")
-GUARDED_MEMBER_DIRS = frozenset({"crates/playr-vistora"})
+GUARDED_MEMBER_DIRS = frozenset({"crates/playr", "crates/vistora"})
 DEPENDENCY_TABLES = ("dependencies", "dev-dependencies", "build-dependencies")
 
 
@@ -521,7 +522,7 @@ def banned_extern_crate_hits(tokens: list[Token]) -> list[tuple[str, int]]:
 
 
 def is_core_source(rel: str) -> bool:
-    return rel.startswith("src/")
+    return rel.startswith(CORE_PREFIX)
 
 
 class TestOnlyIndex(SIZE_BUDGET.TestOnlyModuleIndex):
@@ -739,10 +740,10 @@ def unguarded_member_violations(root: Path) -> list[Violation]:
 
 
 def collect_source_files(root: Path) -> list[Path]:
-    src = root / "src"
-    if not src.is_dir():
-        raise ValueError(f"{src} is not a directory")
-    files = set(src.rglob("*.rs"))
+    core_src = root / "crates" / "playr" / "src"
+    if not core_src.is_dir():
+        raise ValueError(f"{core_src} is not a directory")
+    files = set(core_src.rglob("*.rs"))
     for member in sorted(GUARDED_MEMBER_DIRS):
         member_src = root / member / "src"
         if member_src.is_dir():
@@ -767,11 +768,11 @@ def check_file(
 
     if is_core_source(rel):
         for token in tokens:
-            if token.value == "playr_vistora":
+            if token.value in ("vistora", "playr_vistora"):
                 add(
                     "core-vistora",
                     token.line,
-                    "core module must not reference the VISTORA crate (playr_vistora or legacy crate::vistora)",
+                    "core module must not reference the VISTORA crate (vistora, legacy playr_vistora, or legacy crate::vistora)",
                 )
         for path_ref in paths:
             if (
@@ -782,7 +783,7 @@ def check_file(
                 add(
                     "core-vistora",
                     path_ref.lines[1],
-                    "core module must not reference the VISTORA crate (playr_vistora or legacy crate::vistora)",
+                    "core module must not reference the VISTORA crate (vistora, legacy playr_vistora, or legacy crate::vistora)",
                 )
 
     if is_ui_layer_source(rel) and not test_only:

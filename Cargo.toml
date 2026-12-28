@@ -1,29 +1,8 @@
-[package]
-name = "playr"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-description = "Play any media URL or file in VLC, mpv, or any other player, resolving web pages with yt-dlp"
-license.workspace = true
-keywords = ["cli", "media", "vlc", "mpv", "yt-dlp"]
-categories = ["command-line-utilities", "multimedia"]
-readme = "README.md"
-repository.workspace = true
-documentation = "https://docs.rs/playr"
-include = [
-    "/src/**",
-    "/tests/**",
-    "/README.md",
-    "/LICENSE",
-    "/THIRD_PARTY_NOTICES.md",
-    "/licenses/**",
-]
-
 [workspace]
-members = ["crates/playr-vistora"]
+members = ["crates/playr", "crates/vistora"]
 exclude = ["vendor/zed-xim", "vendor/gpui-fast-linux"]
 resolver = "3"
-default-members = ["."]
+default-members = ["crates/playr"]
 
 [workspace.package]
 version = "1.9.0"
@@ -54,7 +33,7 @@ serde_json = "1.0"
 # binary contains ring (TLS) and aws-lc-sys (torrent hashing).
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-# SHA-256 verification of self-provisioned tools (src/tools.rs): a pinned
+# SHA-256 verification of self-provisioned tools (crates/playr/src/tools.rs): a pinned
 # checksum is only worth having if it is computed in-process, not by
 # shelling out to sha256sum (which may itself be absent). This is the sole
 # new runtime dependency; sha2 0.10.x builds on the 1.85 floor in force
@@ -66,66 +45,9 @@ sha2 = "0.10"
 getrandom = "0.4.4"
 tempfile = "3.14"
 
-[lints]
-workspace = true
-
-[features]
-default = ["embedded-torrent"]
-# Embedded torrent engine for magnet links (pure Rust; no external
-# torrent subprocess). Optional so --no-default-features builds a
-# magnet-less binary whose magnet path returns a structured error.
-embedded-torrent = ["dep:librqbit", "dep:tokio"]
-frontend-api = ["dep:sha1_smol"]
-
-[dependencies]
-# Embedded torrent client, pinned =9.0.1 for public discovery and session
-# APIs (persistent DHT config, TCP+uTP listener mode, UPnP forwarding,
-# custom trackers, LSD control) and fixes over 8.1.1, including quick-xml
-# >= 0.41 via librqbit-upnp. Minimal features: no http-api server/client
-# and no postgres; rust-tls gives HTTPS tracker announces on rustls/ring
-# without linking OpenSSL; librqbit-sha1-wrapper still links
-# aws-lc-rs/aws-lc-sys for SHA-1. tokio is declared explicitly because the
-# range server bridges its async FileStream API via a runtime Handle.
-librqbit = { version = "=9.0.1", optional = true, default-features = false, features = ["rust-tls"] }
-tokio = { version = "1", optional = true, features = ["rt-multi-thread", "time", "io-util"] }
-clap = { workspace = true }
-thiserror = { workspace = true }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
-serde_json = { workspace = true }
-ureq = { workspace = true }
-rustls = { workspace = true }
-sha2 = { workspace = true }
-sha1_smol = { version = "1.0", optional = true }
-# Cross-platform filesystem free-space query for the embedded-torrent
-# preflight (src/disk_space.rs); fs4 1.1.1 uses rustix on Unix and
-# windows-sys on Windows. Only its filesystem-stats API is needed.
-fs4 = { version = "1.1", default-features = false }
-# SIGPIPE disposition reset in the binary (src/main.rs): restores the
-# conventional Unix behaviour so `playr … | head` exits quietly instead
-# of panicking on EPIPE. The library itself never touches signals.
-libc = "0.2.191"
-# SIGTERM/SIGINT wait for --serve modes (src/run.rs): the iterator API
-# blocks a plain thread on a signal pipe, so the serve wait never needs
-# to block_on inside the embedded engine's tokio runtime. Pinned =0.4.6
-# (declares rust-version 1.66; verified on the then-MSRV 1.85 and
-# retained unchanged after the raise to 1.100 in 1.9.0) — only the
-# iterator feature (no low-level/channel extras).
-signal-hook = { version = "=0.4.6", default-features = false, features = ["iterator"] }
-getrandom = { workspace = true }
-
-[dev-dependencies]
-sha1_smol = "1.0"
-assert_cmd = "2.0"
-predicates = "3.1"
-tempfile = { workspace = true }
-# proptest 1.12 needs rustc 1.88+; fine now that our MSRV is 1.100.
-proptest = "1.12"
-insta = "1"
-
 [workspace.lints.rust]
 # warn (not forbid) at package level so the binary's one documented
-# unsafe block (SIGPIPE reset in src/main.rs, expect-suppressed) can
+# unsafe block (SIGPIPE reset in crates/playr/src/main.rs, expect-suppressed) can
 # compile; the library denies unsafe via #![deny] in lib.rs, with
 # narrow reasoned #[expect] exceptions only where edition 2024
 # requires them (env mutation in tests / Vistora startup).

@@ -51,7 +51,7 @@ jobs:
           sudo apt-get install -y ffmpeg libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan1
 
       - name: Build release binary
-        run: cargo build --release -p playr-vistora --locked
+        run: cargo build --release -p vistora --locked
 
       - name: Determine version
         id: version
@@ -210,7 +210,7 @@ jobs:
           sudo apt-get install -y ffmpeg libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan1
 
       - name: Build release binary (native-player)
-        run: cargo build --release -p playr-vistora --features native-player --locked
+        run: cargo build --release -p vistora --features native-player --locked
 
       - name: Determine version
         id: version
@@ -288,7 +288,7 @@ jobs:
         run: brew install mpv
 
       - name: Build release binary (native-player)
-        run: cargo build --release -p playr-vistora --features native-player --locked
+        run: cargo build --release -p vistora --features native-player --locked
 
       - name: Determine version
         id: version
@@ -373,7 +373,7 @@ jobs:
           key: native-windows-x86_64
 
       - name: Build release binary (native-player)
-        run: cargo build --release -p playr-vistora --features native-player --locked
+        run: cargo build --release -p vistora --features native-player --locked
 
       - name: Determine version
         id: version

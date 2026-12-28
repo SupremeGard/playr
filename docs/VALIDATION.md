@@ -29,31 +29,31 @@ Standard checks from `README.md` (Development and verification):
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo clippy --locked --no-default-features --lib -- -D warnings
-cargo clippy --locked --no-default-features --features frontend-api --all-targets -- -D warnings
-cargo clippy --locked --features frontend-api --all-targets -- -D warnings
-cargo clippy -p playr-vistora --locked --all-targets -- -D warnings
-cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
-cargo clippy -p playr-vistora --features native-player --all-targets --locked -- -D warnings
-cargo clippy -p playr-vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
+cargo clippy -p playr --locked --all-targets -- -D warnings
+cargo clippy -p playr --locked --no-default-features --lib -- -D warnings
+cargo clippy -p playr --locked --no-default-features --features frontend-api --all-targets -- -D warnings
+cargo clippy -p playr --locked --features frontend-api --all-targets -- -D warnings
+cargo clippy -p vistora --locked --all-targets -- -D warnings
+cargo clippy -p vistora --features vistora-tests --all-targets --locked -- -D warnings
+cargo clippy -p vistora --features native-player --all-targets --locked -- -D warnings
+cargo clippy -p vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
 
-cargo test --locked --quiet
-cargo test --locked --no-default-features --lib --quiet
-cargo test --locked --features frontend-api --lib --quiet
-cargo test --no-default-features --features frontend-api --locked --lib --quiet
-cargo test -p playr-vistora --locked --lib --quiet
-cargo test -p playr-vistora --features vistora-tests --lib --locked --quiet
-cargo test -p playr-vistora --features native-player --locked --lib --quiet
-cargo test -p playr-vistora --features native-player,vistora-tests --lib --locked --quiet
-DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_ui --locked --quiet
-DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_redesign_ui --locked --quiet
-DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_player_fallback --locked --quiet
-DISPLAY=:0 cargo test -p playr-vistora --features vistora-tests --test vistora_embedded_open --locked --quiet
-DISPLAY=:0 cargo test -p playr-vistora --features native-player,vistora-tests --test vistora_embedded_open --locked --quiet
+cargo test -p playr --locked --quiet
+cargo test -p playr --locked --no-default-features --lib --quiet
+cargo test -p playr --locked --features frontend-api --lib --quiet
+cargo test -p playr --no-default-features --features frontend-api --locked --lib --quiet
+cargo test -p vistora --locked --lib --quiet
+cargo test -p vistora --features vistora-tests --lib --locked --quiet
+cargo test -p vistora --features native-player --locked --lib --quiet
+cargo test -p vistora --features native-player,vistora-tests --lib --locked --quiet
+DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_ui --locked --quiet
+DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_redesign_ui --locked --quiet
+DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_player_fallback --locked --quiet
+DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_embedded_open --locked --quiet
+DISPLAY=:0 cargo test -p vistora --features native-player,vistora-tests --test vistora_embedded_open --locked --quiet
 
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked
-RUSTDOCFLAGS="-D warnings" cargo doc -p playr-vistora --no-deps --locked
+RUSTDOCFLAGS="-D warnings" cargo doc -p playr --no-deps --locked
+RUSTDOCFLAGS="-D warnings" cargo doc -p vistora --no-deps --locked
 
 python3 scripts/check_architecture.py
 python3 scripts/test_check_architecture.py
@@ -73,7 +73,7 @@ python3 scripts/generate_third_party_notices.py --check
 cargo deny --workspace --all-features check
 cargo machete
 cargo tree --duplicates
-! cargo tree --locked --workspace --exclude playr-vistora --edges all --prefix none --format '{p}' \
+! cargo tree --locked --workspace --exclude vistora --edges all --prefix none --format '{p}' \
   | grep -E '^(gpui|wry|webkit2gtk|gtk|gdk|javascriptcore-rs|soup3|wayland|raw-window-handle|winit|tao|x11|xkbcommon|wgpu|naga|ash|glow|glutin|blade|metal|objc|cocoa|core-foundation|core-graphics|core-text|quartz|accesskit|ashpd)'
 sh -n scripts/install.sh
 sh -n packaging/vlc/install.sh
@@ -82,7 +82,7 @@ lua5.4 packaging/vlc/test_extension.lua
 ```
 
 The `! ... | grep` check fails CI if a GUI, window, or webview crate appears
-anywhere in the root package graph, including dev and build edges. Plain
+anywhere in the `playr` package graph, including dev and build edges. Plain
 `cargo tree` always exits 0, so it only lists the graph and is not the gate by
 itself.
 

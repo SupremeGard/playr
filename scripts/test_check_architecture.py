@@ -11,7 +11,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 SCRIPT = Path(__file__).resolve().parent / "check_architecture.py"
-UI = "crates/playr-vistora/src"
+UI = "crates/vistora/src"
 
 
 class ArchitectureGuardFixtureTests(unittest.TestCase):
@@ -19,7 +19,7 @@ class ArchitectureGuardFixtureTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        (root / "src").mkdir()
+        (root / "crates" / "playr" / "src").mkdir(parents=True)
         for rel, text in files.items():
             path = root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -37,10 +37,10 @@ class ArchitectureGuardFixtureTests(unittest.TestCase):
     def test_clean_fixture_passes_with_comments_strings_and_tests_ignored(self):
         root = self.write_fixture(
             {
-                "src/lib.rs": (
+                "crates/playr/src/lib.rs": (
                     "pub(crate) fn clean(text: &str) -> String {\n"
                     "    // crate::vistora::services::MediaRef in a comment\n"
-                    '    let _note = "crate::vistora and playr_vistora are only text";\n'
+                    '    let _note = "crate::vistora and vistora are only text";\n'
                     "    crate::util::normalize(text)\n"
                     "}\n"
                     "\n"
@@ -48,7 +48,7 @@ class ArchitectureGuardFixtureTests(unittest.TestCase):
                     "mod tests {\n"
                     "    fn uses_vistora() {\n"
                     "        let _ = crate::vistora::services::MediaRef::default();\n"
-                    "        let _ = playr_vistora::test_api::Page::Home;\n"
+                    "        let _ = vistora::test_api::Page::Home;\n"
                     "    }\n"
                     "}\n"
                 ),
@@ -112,12 +112,12 @@ class ArchitectureGuardFixtureTests(unittest.TestCase):
     def test_core_referencing_vistora_fails(self):
         root = self.write_fixture(
             {
-                "src/core.rs": (
+                "crates/playr/src/core.rs": (
                     "pub(crate) fn thing() {}\n"
                     "use crate::vistora::services::MediaRef;\n"
-                    "use playr_vistora::test_api::Page;\n"
+                    "use vistora::test_api::Page;\n"
                 ),
-                "src/bin/tool.rs": (
+                "crates/playr/src/bin/tool.rs": (
                     "fn main() {\n"
                     "    let _ = crate::vistora::run();\n"
                     "}\n"
@@ -126,20 +126,20 @@ class ArchitectureGuardFixtureTests(unittest.TestCase):
         )
         result = self.run_guard(root)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("src/core.rs:2: core-vistora:", result.stdout)
-        self.assertIn("src/core.rs:3: core-vistora:", result.stdout)
-        self.assertIn("src/bin/tool.rs:2: core-vistora:", result.stdout)
+        self.assertIn("crates/playr/src/core.rs:2: core-vistora:", result.stdout)
+        self.assertIn("crates/playr/src/core.rs:3: core-vistora:", result.stdout)
+        self.assertIn("crates/playr/src/bin/tool.rs:2: core-vistora:", result.stdout)
         self.assertIn("3 violation(s)", result.stdout)
 
     def test_core_whitespace_split_vistora_paths_fail(self):
         root = self.write_fixture(
             {
-                "src/core.rs": (
+                "crates/playr/src/core.rs": (
                     "pub(crate) fn thing() {}\n"
                     "use crate\n"
                     "    :: vistora::services::MediaRef;\n"
                     "use crate::{vistora::test_api::Page};\n"
-                    "fn other() { let _ = playr_vistora::run(); }\n"
+                    "fn other() { let _ = vistora::run(); }\n"
                     "fn split_call() { let _ = crate\n"
                     "    :: vistora::run(); }\n"
                 )
@@ -147,10 +147,10 @@ class ArchitectureGuardFixtureTests(unittest.TestCase):
         )
         result = self.run_guard(root)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("src/core.rs:3: core-vistora:", result.stdout)
-        self.assertIn("src/core.rs:4: core-vistora:", result.stdout)
-        self.assertIn("src/core.rs:5: core-vistora:", result.stdout)
-        self.assertIn("src/core.rs:7: core-vistora:", result.stdout)
+        self.assertIn("crates/playr/src/core.rs:3: core-vistora:", result.stdout)
+        self.assertIn("crates/playr/src/core.rs:4: core-vistora:", result.stdout)
+        self.assertIn("crates/playr/src/core.rs:5: core-vistora:", result.stdout)
+        self.assertIn("crates/playr/src/core.rs:7: core-vistora:", result.stdout)
         self.assertIn("4 violation(s)", result.stdout)
 
     def test_pages_and_components_cross_crate_paths_are_restricted(self):
@@ -1119,7 +1119,7 @@ class ArchitectureGuardFixtureTests(unittest.TestCase):
     def test_ui_env_io_sleep_and_probes_skip_services_tests_and_core(self):
         root = self.write_fixture(
             {
-                "src/core.rs": (
+                "crates/playr/src/core.rs": (
                     "use std::env;\n"
                     "use std::fs;\n"
                     "pub(crate) fn core(path: &std::path::Path) {\n"
@@ -1492,7 +1492,7 @@ class ArchitectureGuardFixtureTests(unittest.TestCase):
             {
                 "Cargo.toml": (
                     "[workspace]\n"
-                    'members = ["crates/playr-vistora", "crates/other"]\n'
+                    'members = ["crates/vistora", "crates/other"]\n'
                 ),
                 f"{UI}/lib.rs": "pub(crate) fn guarded() {}\n",
                 "crates/other/src/lib.rs": "pub(crate) fn unguarded() {}\n",
@@ -1637,14 +1637,14 @@ class ArchitectureGuardFixtureTests(unittest.TestCase):
             {
                 "Cargo.toml": (
                     "[workspace]\n"
-                    'members = ["crates/playr-vistora"]\n'
+                    'members = ["crates/vistora"]\n'
                     "\n"
                     "[workspace.dependencies]\n"
                     'helper = { path = "third_party/helper" }\n'
                 ),
-                "crates/playr-vistora/Cargo.toml": (
+                "crates/vistora/Cargo.toml": (
                     "[package]\n"
-                    'name = "playr-vistora"\n'
+                    'name = "vistora"\n'
                     'version = "0.1.0"\n'
                     "\n"
                     "[dependencies]\n"
@@ -1660,7 +1660,7 @@ class ArchitectureGuardFixtureTests(unittest.TestCase):
             result.stdout,
         )
         self.assertNotIn(
-            "crates/playr-vistora/third_party/helper",
+            "crates/vistora/third_party/helper",
             result.stdout,
         )
         self.assertIn("1 violation(s)", result.stdout)

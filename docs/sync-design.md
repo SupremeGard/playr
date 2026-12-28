@@ -3,8 +3,8 @@
 - **Status:** Proposed (design only — no implementation in this round)
 - **Date:** 2026-12-14
 - **Scope:** playr (Rust core) + Vistora (GPUI front-end)
-- **Related:** backup envelope v2 export (`src/backup.rs`, import accepts v1
-  and v2), history format v1 (`src/history.rs`), roadmap issue #1
+- **Related:** backup envelope v2 export (`crates/playr/src/backup.rs`, import accepts v1
+  and v2), history format v1 (`crates/playr/src/history.rs`), roadmap issue #1
 
 ## 1. Context
 
@@ -142,7 +142,7 @@ Sync reuses the backup envelope shape
 
 `version: 3` distinguishes sync envelopes from backup files (backup
 exports v2 and imports v1/v2); the section validators and
-secret-stripping from `src/backup.rs` are
+secret-stripping from `crates/playr/src/backup.rs` are
 shared. Profile slug travels in the envelope (enabling per-profile
 opt-in server-side) and is validated with the same strict slug rules
 as local paths — an envelope can never name a slug that escapes the

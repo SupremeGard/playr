@@ -36,7 +36,7 @@ jobs:
 
       - name: Dependency isolation (root package has no GUI crates)
         run: |
-          tree="$(cargo tree --locked --workspace --exclude playr-vistora --edges all --prefix none --format '{p}')"
+          tree="$(cargo tree --locked --workspace --exclude vistora --edges all --prefix none --format '{p}')"
           leaked="$(printf '%s\n' "$tree" | grep -E '^(gpui|wry|webkit2gtk|gtk|gdk|javascriptcore-rs|soup3|wayland|raw-window-handle|winit|tao|x11|xkbcommon|wgpu|naga|ash|glow|glutin|blade|metal|objc|cocoa|core-foundation|core-graphics|core-text|quartz|accesskit|ashpd)' || true)"
           if [ -n "$leaked" ]; then
             echo "GUI, window, or webview crates leaked into the root package dependency graph:" >&2
@@ -45,25 +45,25 @@ jobs:
           fi
 
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy -p playr --all-targets --locked -- -D warnings
 
       - name: Clippy (no default features)
-        run: cargo clippy --no-default-features --lib --locked -- -D warnings
+        run: cargo clippy -p playr --no-default-features --lib --locked -- -D warnings
 
       - name: Clippy (frontend-api)
-        run: cargo clippy --all-targets --locked --features frontend-api -- -D warnings
+        run: cargo clippy -p playr --all-targets --locked --features frontend-api -- -D warnings
 
       - name: Clippy (no default features, frontend-api)
-        run: cargo clippy --no-default-features --features frontend-api --all-targets --locked -- -D warnings
+        run: cargo clippy -p playr --no-default-features --features frontend-api --all-targets --locked -- -D warnings
 
       - name: Tests (no default features, library)
-        run: cargo test --no-default-features --locked --lib
+        run: cargo test -p playr --no-default-features --locked --lib
 
       - name: Tests (frontend-api, library)
-        run: cargo test --locked --features frontend-api --lib
+        run: cargo test -p playr --locked --features frontend-api --lib
 
       - name: Tests (no default features, frontend-api, library)
-        run: cargo test --no-default-features --features frontend-api --locked --lib
+        run: cargo test -p playr --no-default-features --features frontend-api --locked --lib
 
       # Always run so the size-budget result is summarized even if an earlier
       # gate fails; the script writes a small markdown summary to
@@ -115,23 +115,23 @@ jobs:
           lua5.4 packaging/vlc/test_extension.lua
 
       - name: Tests
-        run: cargo test --locked
+        run: cargo test -p playr --locked
         env:
           # Fail on new/changed snapshots instead of writing .snap.new files.
           INSTA_UPDATE: "no"
 
       - name: Docs
-        run: cargo doc --no-deps --locked
+        run: cargo doc -p playr --no-deps --locked
         env:
           RUSTDOCFLAGS: "-D warnings"
 
       - name: Docs (frontend-api)
-        run: cargo doc --no-deps --locked --features frontend-api
+        run: cargo doc -p playr --no-deps --locked --features frontend-api
         env:
           RUSTDOCFLAGS: "-D warnings"
 
       - name: Release build
-        run: cargo build --release --locked
+        run: cargo build -p playr --release --locked
 
   msrv:
     runs-on: ubuntu-latest
@@ -144,7 +144,7 @@ jobs:
       - name: Install MSRV toolchain
         uses: dtolnay/rust-toolchain@be52e43a62bf64eb2a436df752ae83cd2f34e88b # 1.100
 
-      # Minimal Linux GUI build deps for the playr-vistora MSRV check: same
+      # Minimal Linux GUI build deps for the vistora MSRV check: same
       # pkg-config/dlopen probes as the vistora job, minus runtime-only
       # ffmpeg/libvulkan1/xvfb.
       - name: Install Linux build dependencies
@@ -153,13 +153,13 @@ jobs:
           sudo apt-get install -y libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev
 
       - name: Check MSRV (1.100, matches Cargo.toml rust-version)
-        run: cargo check --all-targets --locked
+        run: cargo check -p playr --all-targets --locked
 
-      - name: Check MSRV (playr-vistora, 1.100)
-        run: cargo check -p playr-vistora --all-targets --locked
+      - name: Check MSRV (vistora, 1.100)
+        run: cargo check -p vistora --all-targets --locked
 
   # Windows: the library must compile and its unit tests must pass.
-  # `--lib` only, deliberately: tests/cli.rs (the e2e suite) is
+  # `--lib` only, deliberately: crates/playr/tests/cli.rs (the e2e suite) is
   # Unix-only by design (std::os::unix PermissionsExt, shell-script
   # fake binaries), so --all-targets/clippy-all-targets would fail to
   # build on Windows for reasons unrelated to the library itself.
@@ -177,10 +177,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Unit tests (library only; e2e is Unix-only)
-        run: cargo test --locked --lib
+        run: cargo test -p playr --locked --lib
 
       - name: Clippy (library only; e2e is Unix-only)
-        run: cargo clippy --lib --locked -- -D warnings
+        run: cargo clippy -p playr --lib --locked -- -D warnings
 
   # macOS root package: clippy across all targets and library tests.
   macos:
@@ -199,10 +199,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Clippy (root package, all targets)
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy -p playr --locked --all-targets -- -D warnings
 
       - name: Tests (root package library)
-        run: cargo test --locked --lib
+        run: cargo test -p playr --locked --lib
         env:
           INSTA_UPDATE: "no"
 
@@ -238,25 +238,25 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg libfontconfig-dev libmpv-dev libwayland-dev libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan1 xvfb
 
-      - name: Clippy (playr-vistora, default features)
-        run: cargo clippy -p playr-vistora --all-targets --locked -- -D warnings
+      - name: Clippy (vistora, default features)
+        run: cargo clippy -p vistora --all-targets --locked -- -D warnings
 
-      - name: Clippy (playr-vistora, all targets)
-        run: cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
+      - name: Clippy (vistora, all targets)
+        run: cargo clippy -p vistora --features vistora-tests --all-targets --locked -- -D warnings
 
-      - name: Clippy (playr-vistora, native-player feature)
-        run: cargo clippy -p playr-vistora --features native-player --all-targets --locked -- -D warnings
+      - name: Clippy (vistora, native-player feature)
+        run: cargo clippy -p vistora --features native-player --all-targets --locked -- -D warnings
 
-      - name: Clippy (playr-vistora, native-player and vistora-tests)
-        run: cargo clippy -p playr-vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
+      - name: Clippy (vistora, native-player and vistora-tests)
+        run: cargo clippy -p vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
 
-      - name: Docs (playr-vistora)
-        run: cargo doc -p playr-vistora --no-deps --locked
+      - name: Docs (vistora)
+        run: cargo doc -p vistora --no-deps --locked
         env:
           RUSTDOCFLAGS: "-D warnings"
 
-      - name: Docs (playr-vistora, native-player feature)
-        run: cargo doc -p playr-vistora --no-deps --locked --features native-player
+      - name: Docs (vistora, native-player feature)
+        run: cargo doc -p vistora --no-deps --locked --features native-player
         env:
           RUSTDOCFLAGS: "-D warnings"
 
@@ -265,7 +265,7 @@ jobs:
       # feature-gated suite.
       - name: Tests (library unit tests, default features)
         timeout-minutes: 15
-        run: xvfb-run -a cargo test -p playr-vistora --locked --lib
+        run: xvfb-run -a cargo test -p vistora --locked --lib
         env:
           INSTA_UPDATE: "no"
 
@@ -276,45 +276,45 @@ jobs:
       # release profile's panic=abort, which does not apply here.
       - name: Tests (library unit tests, vistora-tests feature)
         timeout-minutes: 15
-        run: xvfb-run -a cargo test -p playr-vistora --features vistora-tests --lib --locked
+        run: xvfb-run -a cargo test -p vistora --features vistora-tests --lib --locked
         env:
           INSTA_UPDATE: "no"
 
       - name: Tests (library unit tests, native-player feature)
         timeout-minutes: 15
-        run: xvfb-run -a cargo test -p playr-vistora --features native-player --lib --locked
+        run: xvfb-run -a cargo test -p vistora --features native-player --lib --locked
         env:
           INSTA_UPDATE: "no"
 
       - name: Tests (library unit tests, native-player and vistora-tests)
         timeout-minutes: 15
-        run: xvfb-run -a cargo test -p playr-vistora --features native-player,vistora-tests --lib --locked
+        run: xvfb-run -a cargo test -p vistora --features native-player,vistora-tests --lib --locked
         env:
           INSTA_UPDATE: "no"
 
-      # crates/playr-vistora/tests/vistora_ui/main.rs mounts the shell in
+      # crates/vistora/tests/vistora_ui/main.rs mounts the shell in
       # gpui-kit's headless TestAppContext (no real display/WebKit window;
       # direct-media target only, no network). xvfb-run is belt-and-braces
       # for any incidental DISPLAY probing during view construction.
       - name: Tests (VISTORA UI integration, headless under Xvfb)
         timeout-minutes: 10
-        run: xvfb-run -a cargo test -p playr-vistora --features vistora-tests --test vistora_ui --locked
+        run: xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_ui --locked
 
       - name: Tests (VISTORA redesign UI integration, headless under Xvfb)
         timeout-minutes: 15
-        run: xvfb-run -a cargo test -p playr-vistora --features vistora-tests --test vistora_redesign_ui --locked
+        run: xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_redesign_ui --locked
 
       - name: Tests (VISTORA player fallback integration, headless under Xvfb)
         timeout-minutes: 10
-        run: xvfb-run -a cargo test -p playr-vistora --features vistora-tests --test vistora_player_fallback --locked
+        run: xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_player_fallback --locked
 
       - name: Tests (VISTORA embedded-open integration, headless under Xvfb)
         timeout-minutes: 10
-        run: xvfb-run -a cargo test -p playr-vistora --features vistora-tests --test vistora_embedded_open --locked
+        run: xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_embedded_open --locked
 
       - name: Tests (VISTORA embedded-open integration, native-player and vistora-tests, headless under Xvfb)
         timeout-minutes: 10
-        run: xvfb-run -a cargo test -p playr-vistora --features native-player,vistora-tests --test vistora_embedded_open --locked
+        run: xvfb-run -a cargo test -p vistora --features native-player,vistora-tests --test vistora_embedded_open --locked
 
   # macOS: native GPUI/AppKit/Metal build and headless test support, with no
   # apt/X11 packages or Xvfb; mirrors the Linux vistora job plus a release build.
@@ -333,30 +333,30 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Clippy (playr-vistora, default features)
-        run: cargo clippy -p playr-vistora --all-targets --locked -- -D warnings
+      - name: Clippy (vistora, default features)
+        run: cargo clippy -p vistora --all-targets --locked -- -D warnings
 
-      - name: Clippy (playr-vistora, all targets)
-        run: cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
+      - name: Clippy (vistora, all targets)
+        run: cargo clippy -p vistora --features vistora-tests --all-targets --locked -- -D warnings
 
-      - name: Clippy (playr-vistora, native-player feature)
-        run: cargo clippy -p playr-vistora --features native-player --all-targets --locked -- -D warnings
+      - name: Clippy (vistora, native-player feature)
+        run: cargo clippy -p vistora --features native-player --all-targets --locked -- -D warnings
 
-      - name: Clippy (playr-vistora, native-player and vistora-tests)
-        run: cargo clippy -p playr-vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
+      - name: Clippy (vistora, native-player and vistora-tests)
+        run: cargo clippy -p vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
 
-      - name: Docs (playr-vistora, default features)
-        run: cargo doc -p playr-vistora --no-deps --locked
+      - name: Docs (vistora, default features)
+        run: cargo doc -p vistora --no-deps --locked
         env:
           RUSTDOCFLAGS: "-D warnings"
 
-      - name: Docs (playr-vistora, vistora-tests feature)
-        run: cargo doc -p playr-vistora --no-deps --locked --features vistora-tests
+      - name: Docs (vistora, vistora-tests feature)
+        run: cargo doc -p vistora --no-deps --locked --features vistora-tests
         env:
           RUSTDOCFLAGS: "-D warnings"
 
-      - name: Docs (playr-vistora, native-player feature)
-        run: cargo doc -p playr-vistora --no-deps --locked --features native-player
+      - name: Docs (vistora, native-player feature)
+        run: cargo doc -p vistora --no-deps --locked --features native-player
         env:
           RUSTDOCFLAGS: "-D warnings"
 
@@ -364,46 +364,46 @@ jobs:
       # no Xvfb or DISPLAY wrapper is needed.
       - name: Tests (library unit tests, default features)
         timeout-minutes: 15
-        run: cargo test -p playr-vistora --locked --lib --quiet
+        run: cargo test -p vistora --locked --lib --quiet
         env:
           INSTA_UPDATE: "no"
 
       - name: Tests (library unit tests, vistora-tests feature)
         timeout-minutes: 15
-        run: cargo test -p playr-vistora --features vistora-tests --lib --locked --quiet
+        run: cargo test -p vistora --features vistora-tests --lib --locked --quiet
         env:
           INSTA_UPDATE: "no"
 
       - name: Tests (library unit tests, native-player feature)
         timeout-minutes: 15
-        run: cargo test -p playr-vistora --features native-player --lib --locked --quiet
+        run: cargo test -p vistora --features native-player --lib --locked --quiet
         env:
           INSTA_UPDATE: "no"
 
       - name: Tests (library unit tests, native-player and vistora-tests)
         timeout-minutes: 15
-        run: cargo test -p playr-vistora --features native-player,vistora-tests --lib --locked --quiet
+        run: cargo test -p vistora --features native-player,vistora-tests --lib --locked --quiet
         env:
           INSTA_UPDATE: "no"
 
       - name: Tests (VISTORA UI integration, headless)
         timeout-minutes: 10
-        run: cargo test -p playr-vistora --features vistora-tests --test vistora_ui --locked
+        run: cargo test -p vistora --features vistora-tests --test vistora_ui --locked
 
       - name: Tests (VISTORA redesign UI integration, headless)
         timeout-minutes: 15
-        run: cargo test -p playr-vistora --features vistora-tests --test vistora_redesign_ui --locked
+        run: cargo test -p vistora --features vistora-tests --test vistora_redesign_ui --locked
 
       - name: Tests (VISTORA player fallback integration, headless)
         timeout-minutes: 10
-        run: cargo test -p playr-vistora --features vistora-tests --test vistora_player_fallback --locked
+        run: cargo test -p vistora --features vistora-tests --test vistora_player_fallback --locked
 
       - name: Tests (VISTORA embedded-open integration, headless)
         timeout-minutes: 10
-        run: cargo test -p playr-vistora --features vistora-tests --test vistora_embedded_open --locked
+        run: cargo test -p vistora --features vistora-tests --test vistora_embedded_open --locked
 
       - name: Release build
-        run: cargo build --release -p playr-vistora --locked
+        run: cargo build --release -p vistora --locked
 
   # Windows: compile, lint, compile-only tests, and a release build. Windows
   # has no offscreen pixel renderer and no certified headless UI-suite run, so
@@ -425,41 +425,41 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Check (playr-vistora, all targets)
-        run: cargo check -p playr-vistora --all-targets --locked
+      - name: Check (vistora, all targets)
+        run: cargo check -p vistora --all-targets --locked
 
-      - name: Check (playr-vistora, native-player feature)
-        run: cargo check -p playr-vistora --features native-player --all-targets --locked
+      - name: Check (vistora, native-player feature)
+        run: cargo check -p vistora --features native-player --all-targets --locked
 
-      - name: Clippy (playr-vistora, default features)
-        run: cargo clippy -p playr-vistora --all-targets --locked -- -D warnings
+      - name: Clippy (vistora, default features)
+        run: cargo clippy -p vistora --all-targets --locked -- -D warnings
 
-      - name: Clippy (playr-vistora, all targets)
-        run: cargo clippy -p playr-vistora --features vistora-tests --all-targets --locked -- -D warnings
+      - name: Clippy (vistora, all targets)
+        run: cargo clippy -p vistora --features vistora-tests --all-targets --locked -- -D warnings
 
-      - name: Clippy (playr-vistora, native-player feature)
-        run: cargo clippy -p playr-vistora --features native-player --all-targets --locked -- -D warnings
+      - name: Clippy (vistora, native-player feature)
+        run: cargo clippy -p vistora --features native-player --all-targets --locked -- -D warnings
 
-      - name: Clippy (playr-vistora, native-player and vistora-tests)
-        run: cargo clippy -p playr-vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
+      - name: Clippy (vistora, native-player and vistora-tests)
+        run: cargo clippy -p vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
 
       - name: Compile tests (library, default features)
-        run: cargo test -p playr-vistora --locked --lib --no-run
+        run: cargo test -p vistora --locked --lib --no-run
 
       - name: Compile tests (library, vistora-tests feature)
-        run: cargo test -p playr-vistora --features vistora-tests --lib --no-run --locked
+        run: cargo test -p vistora --features vistora-tests --lib --no-run --locked
 
       - name: Compile tests (library, native-player feature)
-        run: cargo test -p playr-vistora --features native-player --lib --no-run --locked
+        run: cargo test -p vistora --features native-player --lib --no-run --locked
 
       - name: Compile tests (library, native-player and vistora-tests)
-        run: cargo test -p playr-vistora --features native-player,vistora-tests --lib --no-run --locked
+        run: cargo test -p vistora --features native-player,vistora-tests --lib --no-run --locked
 
       - name: Compile tests (all targets, vistora-tests feature, no run)
-        run: cargo test -p playr-vistora --features vistora-tests --no-run --locked
+        run: cargo test -p vistora --features vistora-tests --no-run --locked
 
       - name: Release build
-        run: cargo build --release -p playr-vistora --locked
+        run: cargo build --release -p vistora --locked
 
       - name: Verify release outputs
         shell: pwsh

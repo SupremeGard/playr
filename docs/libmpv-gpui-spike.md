@@ -127,7 +127,7 @@ each frame's stamped media time.
 VISTORA now selects GPUI Fast 0.1.22 through matched `default-features = false`
 and `gpui-fast` features on `gpui-kit` and `gpui-webview`. Linux
 verification passed both clippy configurations, both library test runs,
-all four headless UI suites, `cargo check -p playr-vistora --all-targets --locked`,
+all four headless UI suites, `cargo check -p vistora --all-targets --locked`,
 and real X11 shell rendering with composed-WebView H.264 MP4 playback
 (playback progress advanced and video frames changed).
 
@@ -157,7 +157,7 @@ skip the temp HTML page entirely while the default HtmlPage/WebView path is
 unchanged.
 
 Real-window proof on this host (X11/XWayland, `GPUI_X11_SCALE_FACTOR=randr`)
-used `cargo build -p playr-vistora --features native-player --locked` and
+used `cargo build -p vistora --features native-player --locked` and
 `PLAYR_VISTORA_NATIVE_PLAYER=1` with the existing 1920x1080 48 fps 10 s
 H.264/AAC odyssey clip. The log showed `native libmpv player selected` and
 `native libmpv player surface ready` with no WebView startup; the UI
@@ -324,7 +324,7 @@ and fullscreen gaps:
   is entered externally.
 
 Headless coverage added
-`crates/playr-vistora/tests/vistora_redesign_ui/player_fullscreen.rs` (wired
+`crates/vistora/tests/vistora_redesign_ui/player_fullscreen.rs` (wired
 in `vistora_redesign_ui/main.rs`) with three sequential flows (fullscreen
 layout/resize/exit, compositor-exit inversion, external-entry inversion);
 `vistora_redesign_ui` passed in
@@ -435,7 +435,7 @@ cadence. Wayland uses `PresentMode::Mailbox` and keeps intermediate frames
 from queuing behind the compositor.
 
 The fix is a pure `launch_windowing` helper in
-`crates/playr-vistora/src/lib.rs`:
+`crates/vistora/src/lib.rs`:
 - non-empty `PLAYR_VISTORA_WAYLAND` -> platform default;
 - otherwise, in a Linux `native-player` build, truthy
   `PLAYR_VISTORA_NATIVE_PLAYER` (`1`, `true`, `yes`, trimmed and
@@ -591,7 +591,7 @@ Evidence is under `/tmp/opencode/vistora-native-loop21/` (`EVIDENCE.md`,
 
 Loop 22 added packaging and license records without changing runtime source.
 New `docs/PACKAGING.md` defines two Linux channels: the default WebView
-archive builds with `cargo build --release -p playr-vistora --locked` and
+archive builds with `cargo build --release -p vistora --locked` and
 links no libmpv; the optional native-player archive builds with
 `--features native-player --locked`, selects native playback with
 `PLAYR_VISTORA_NATIVE_PLAYER`, links system libmpv, and does not bundle
@@ -775,7 +775,7 @@ Canonical texts are now in the repository:
   Fonts, sha256 `6732d6cc72c5d09292ff754dc1f39d9ea14918f74e87a17afa3f00a5120c3d48`).
 - `licenses/Manrope-OFL.txt` (SIL OFL 1.1 with Manrope copyright from Google
   Fonts, sha256 `d6a309fcfb963d329a93baf9df66fa5f3c23a4be2b5f67edf24d6cafecde12ac`).
-- The existing `crates/playr-vistora/assets/vendor/hls/LICENSE` is copied into
+- The existing `crates/vistora/assets/vendor/hls/LICENSE` is copied into
   archives as `licenses/hls.js-LICENSE.txt` instead of duplicating its text in
   the repository.
 

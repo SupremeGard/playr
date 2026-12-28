@@ -31,10 +31,10 @@ Run the checks from the repository root. The complete command list is in
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo clippy -p playr-vistora --locked --all-targets -- -D warnings
-cargo test --locked --quiet
-cargo test -p playr-vistora --locked --lib --quiet
+cargo clippy -p playr --locked --all-targets -- -D warnings
+cargo clippy -p vistora --locked --all-targets -- -D warnings
+cargo test -p playr --locked --quiet
+cargo test -p vistora --locked --lib --quiet
 
 python3 scripts/check_architecture.py
 python3 scripts/size-budget.py

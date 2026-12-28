@@ -134,9 +134,9 @@ class SizeBudgetFixtureTests(unittest.TestCase):
                 "src/lib.rs",
                 "tests/cli.rs",
                 "build.rs",
-                "crates/playr-vistora/src/lib.rs",
-                "crates/playr-vistora/tests/ui.rs",
-                "crates/playr-vistora/build.rs",
+                "crates/vistora/src/lib.rs",
+                "crates/vistora/tests/ui.rs",
+                "crates/vistora/build.rs",
                 "crates/other/src/lib.rs",
             ):
                 path = root / rel
@@ -149,9 +149,9 @@ class SizeBudgetFixtureTests(unittest.TestCase):
                     "src/lib.rs",
                     "tests/cli.rs",
                     "build.rs",
-                    "crates/playr-vistora/src/lib.rs",
-                    "crates/playr-vistora/tests/ui.rs",
-                    "crates/playr-vistora/build.rs",
+                    "crates/vistora/src/lib.rs",
+                    "crates/vistora/tests/ui.rs",
+                    "crates/vistora/build.rs",
                     "crates/other/src/lib.rs",
                 },
             )

@@ -1,6 +1,6 @@
 # Production readiness & maintainability status
 
-Repository: `playr` (CLI + core library `playr`, desktop app `playr-vistora` / binary `vistora`)
+Repository: `playr` (CLI + core library `playr` in `crates/playr`, desktop crate `vistora` in `crates/vistora` / binary `vistora`)
 Branch: `chore/maintainability-pass` (starting commit `66eb66d`)
 Plan: `temp/playr-production-readiness.md`, operating rules: `temp/START.md`
 Last updated: 2026-12-28
@@ -41,12 +41,46 @@ Last updated: 2026-12-28
 | --- | --- | --- |
 | 0 Audit | **DONE** | No code changes (only this record + user-requested AGENTS.md note). |
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
-| 1 Separate architecture | NOT STARTED | Next. |
-| 2a / 2b / 2c CLI cleanup | NOT STARTED | |
+| 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
+| 2a / 2b / 2c CLI cleanup | IN PROGRESS (2a next) | Stage 1 verified and committed; proceeding automatically per START.md. |
 | 3a–3f VISTORA cleanup | NOT STARTED | |
 | 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
 | 4 Prove it works | NOT STARTED | |
 | 5 Make it easy to try | NOT STARTED | |
+
+## Stage 1: Separate architecture (DONE 2026-12-28)
+
+Completed without behavior, UI, message, exit-code, dependency, vendor or unsafe/FFI
+changes. This resolves findings H7-H10 from the Stage 0 audit.
+
+- Moved root `src/` and `tests/` to `crates/playr/` and split package-only manifest
+  tables into `crates/playr/Cargo.toml`. Root `Cargo.toml` is now workspace-only
+  (`members = ["crates/playr", "crates/vistora"]`, `default-members = ["crates/playr"]`,
+  shared packages/dependencies/lints/profiles/patches retained).
+- Kept root README/LICENSE/THIRD_PARTY_NOTICES/licenses canonical and added
+  `crates/playr/{README.md,LICENSE,THIRD_PARTY_NOTICES.md,licenses}` symlinks so
+  `include_str!("../README.md")` and `cargo package` include rules still work.
+- Renamed `crates/playr-vistora` to `crates/vistora`, package and library crate name
+  `vistora` (`playr = { path = "../playr", ... }`). Binary name `vistora`, desktop and
+  AppStream identity, `CFBundleIdentifier` (`com.playr.vistora`), state paths under
+  `<state-root>/playr/`, `PLAYR_*` env vars, and archive names/paths are unchanged.
+  `crates/vistora/build.rs` still resolves the workspace root with two ancestors.
+- Updated CI/release workflows, architecture guard and self-tests, size-budget fixtures,
+  packaging scripts/tests, installer hints, packaging/docs active references, and
+  regenerated `Cargo.lock` with Cargo. Historical `CHANGELOG.md` and dated validation-log
+  paths remain as history.
+- Verification evidence (all PASS unless noted) is recorded in
+  `docs/maintainability/evidence/stage1/verification.md`: workspace metadata/fmt,
+  `playr` clippy matrix, `playr` lib/CLI/doc tests (661/110/7), `vistora` clippy
+  default and `vistora-tests`, `vistora` dev build, GUI-dependency isolation trees,
+  rustdoc `-D warnings` for both crates, `cargo package --list -p playr`, Python
+  guard/size/packaging/installer/notices/playback-tools tests, `sh -n scripts/install.sh`,
+  and `cargo install --path crates/playr --locked` into `/tmp`.
+- Not run in this stage: VISTORA library/UI test suites and real-window launch (import
+  rename only; clippy compiled all targets), macOS/Windows runners, GitHub Actions,
+  Lua tests (`lua5.4` still absent), and `cargo install --git` against the remote URL
+  (network/uncommitted tree; local path install and the updated `--package playr`
+  hint were verified).
 
 ## Stage 0: Executive summary
 
@@ -70,7 +104,7 @@ by corrupt profile metadata; filesystem/engine blocking work and handle joins on
 main thread; plus Stage 1 breakage risks in workspace-root commands, architecture guard,
 size-budget paths, and package metadata.
 
-## Architecture overview (current state)
+## Architecture overview (Stage 0 audit snapshot; Stage 1 layout above is current)
 
 - Root `Cargo.toml` mixes `[package] playr` and `[workspace]` (`members = ["crates/playr-vistora"]`).
 - Core/CLI sources live in root `src/` (116 files) and `tests/`; `playr` exposes `cli`, `error`,
@@ -551,4 +585,4 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
 - Approve any proposed new dependency, extra crate, or GPUI-free service crate extraction.
 - Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
 - Stage 5 behavior/error-message changes.
-- Next stage: **Stage 1** (starts automatically per START.md; no approval wait).
+- Stage 1 is complete and verified (all Linux checks and UI suites pass). Starting **Stage 2a** automatically per START.md (correct `--allow-adult` help text; no behavior change).

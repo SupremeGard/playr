@@ -7220,37 +7220,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "playr-vistora"
-version = "1.9.0"
-dependencies = [
- "argon2",
- "clap",
- "futures-channel",
- "getrandom 0.4.4",
- "gpui-fast-wgpu",
- "gpui-kit",
- "gpui-webview",
- "image",
- "libloading",
- "playr",
- "raw-window-handle",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "tracing",
- "tracing-subscriber",
- "ureq",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "wry",
- "zbus 5.19.1",
-]
-
-[[package]]
 name = "plotters"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10058,6 +10027,37 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vistora"
+version = "1.9.0"
+dependencies = [
+ "argon2",
+ "clap",
+ "futures-channel",
+ "getrandom 0.4.4",
+ "gpui-fast-wgpu",
+ "gpui-kit",
+ "gpui-webview",
+ "image",
+ "libloading",
+ "playr",
+ "raw-window-handle",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wry",
+ "zbus 5.19.1",
+]
 
 [[package]]
 name = "vswhom"
