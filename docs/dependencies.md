@@ -54,9 +54,9 @@ policy in `deny.toml`:
   and ICU/font crates; Windows targets add `windows-link`/`windows-sys`.
   Use `cargo tree --duplicates` to triage, and promote a specific crate
   to fail-on-duplicates in `deny.toml` when it becomes fixable.
-- **Sources**: crates.io only except the reviewed local `zed-xim` path
-  patch in root `[patch.crates-io]`; unknown registries and git sources
-  denied.
+- **Sources**: crates.io only except the reviewed local `zed-xim` and
+  `gpui-fast-linux` path patches in root `[patch.crates-io]`; unknown
+  registries and git sources denied.
 
 ## Why some versions are pinned exactly
 
@@ -109,6 +109,13 @@ shared package metadata in `[workspace.package]`) and in
   keep `CARGO_BUILD_WARNINGS=deny` clean. Version and MIT license are
   unchanged; the patch carries a unit test and the public GPUI APIs cannot
   intercept these events. See `vendor/zed-xim/PATCH.md`.
+- `gpui-fast-linux = "0.1.22"` (transitive through `gpui-kit`) is patched
+  locally at `vendor/gpui-fast-linux` via root `[patch.crates-io]`. The only
+  source change is upstream commit `4fa7df6f51` (PR #307), which moves popup
+  teardown into `WaylandComposition::destroy` before `drop_window` borrows
+  the Wayland client, preventing a `RefCell already borrowed` panic when a
+  window closes with an open popup. Version and Apache-2.0 license are
+  unchanged. See `vendor/gpui-fast-linux/PATCH.md`.
 - `argon2 = "=0.6.0"` — Argon2id profile PIN hashing; verified on MSRV
   1.100 before adoption.
 - `signal-hook = "=0.4.6"` — newer releases declare higher

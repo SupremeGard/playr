@@ -34,6 +34,10 @@ API breaks explicitly.
 
 ### Fixed
 
+- VISTORA now closes Wayland windows with open popups by backporting upstream
+  `gpui-fast-linux 0.1.22` commit `4fa7df6f51` into `vendor/gpui-fast-linux`,
+  avoiding the `RefCell already borrowed` teardown panic while closing a
+  window with an open popup.
 - Continue Watching and other VISTORA poster cards now show the episode code
   (for example `S01E01`) above the series title on the artwork and ahead of
   the resume time in the subline, with matching accessible labels. Series

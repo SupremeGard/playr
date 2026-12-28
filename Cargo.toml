@@ -21,7 +21,7 @@ include = [
 
 [workspace]
 members = ["crates/playr-vistora"]
-exclude = ["vendor/zed-xim"]
+exclude = ["vendor/zed-xim", "vendor/gpui-fast-linux"]
 resolver = "3"
 default-members = ["."]
 
@@ -161,3 +161,7 @@ panic = "abort"
 # zed-xim 0.4.0-zed is MIT; strip the XCB send_event bit in XIM ForwardEvent
 # deserialization so GPUI dispatches synthetic keys forwarded by gpui-webview.
 zed-xim = { path = "vendor/zed-xim" }
+# gpui-fast-linux 0.1.22 is Apache-2.0; backport upstream commit 4fa7df6f51
+# (#307) so closing a window with an open Wayland popup destroys popups before
+# drop_window borrows the Wayland client.
+gpui-fast-linux = { path = "vendor/gpui-fast-linux" }
