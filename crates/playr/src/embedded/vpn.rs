@@ -310,6 +310,10 @@ pub fn vpn_gate_status(wanted: Option<&str>) -> VpnGateStatus {
 /// matching interface is up or the VPN probe itself failed, preserving the
 /// verification failure detail.
 pub fn ensure_vpn(wanted: Option<&str>, policy: VpnPolicy) -> Result<()> {
+    #[cfg(all(test, feature = "embedded-torrent"))]
+    if let Some(status) = test_override::status() {
+        return ensure_vpn_with(wanted, policy, || status);
+    }
     ensure_vpn_with(wanted, policy, || vpn_gate_status(wanted))
 }
 
@@ -402,6 +406,76 @@ impl VpnWatch {
         ensure_vpn_linux_at(root, proc_root, self.iface.as_deref(), self.policy)
     }
 }
+
+#[cfg(all(test, feature = "embedded-torrent"))]
+mod test_override {
+    use super::VpnGateStatus;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
+    static SERIAL: Mutex<()> = Mutex::new(());
+    static STATUS: Mutex<Option<VpnGateStatus>> = Mutex::new(None);
+
+    /// Serialized test-only VPN gate override, cleared when the guard drops.
+    pub(crate) struct TestVpnGate {
+        _serial: MutexGuard<'static, ()>,
+        status: &'static Mutex<Option<VpnGateStatus>>,
+    }
+
+    impl TestVpnGate {
+        pub(crate) fn connected() -> Self {
+            let serial = lock(&SERIAL);
+            let status = &STATUS;
+            *lock(status) = Some(connected_status());
+            Self {
+                _serial: serial,
+                status,
+            }
+        }
+
+        pub(crate) fn set_disconnected(&self) {
+            *lock(self.status) = Some(disconnected_status());
+        }
+    }
+
+    impl Drop for TestVpnGate {
+        fn drop(&mut self) {
+            *lock(self.status) = None;
+        }
+    }
+
+    pub(super) fn status() -> Option<VpnGateStatus> {
+        lock(&STATUS).clone()
+    }
+
+    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn connected_status() -> VpnGateStatus {
+        VpnGateStatus {
+            connected: true,
+            matched_interface: Some("tun0".to_string()),
+            egress_interfaces: vec!["tun0".to_string()],
+            interface_up: true,
+            probe_failed: false,
+            failure: None,
+        }
+    }
+
+    fn disconnected_status() -> VpnGateStatus {
+        VpnGateStatus {
+            connected: false,
+            matched_interface: None,
+            egress_interfaces: vec!["eth0".to_string()],
+            interface_up: false,
+            probe_failed: false,
+            failure: Some("no matching VPN interface is up".to_string()),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "embedded-torrent"))]
+pub(crate) use test_override::TestVpnGate;
 
 #[cfg(test)]
 mod tests;

@@ -1252,6 +1252,120 @@ mod torrent_tests {
         assert!(output_dir.join("Seedable.Movie.mkv").is_file());
         handle.stop();
     }
+
+    fn share_session_dirs(infohash: &str) -> Vec<PathBuf> {
+        let root = std::env::temp_dir().join(crate::temp_names::TORRENT_TEMP_SUBDIR);
+        let prefix = format!("{infohash}-");
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            return Vec::new();
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name == infohash || name.starts_with(&prefix))
+            })
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
+    fn vpn_share_plan(root: &Path, file_name: &str) -> (PathBuf, SharePlan, Vec<u8>) {
+        let share_dir = root.join("share");
+        std::fs::create_dir_all(&share_dir).expect("share dir");
+        let video = vec![0x7b_u8; 32 * 1024];
+        let source = share_dir.join(file_name);
+        std::fs::write(&source, &video).expect("write source");
+        let plan = build_share_plan(
+            &source,
+            &ShareOptions {
+                piece_length: Some(PIECE_LENGTH),
+                trackers: Vec::new(),
+            },
+        )
+        .expect("share plan");
+        for dir in share_session_dirs(plan.info_hash()) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        (source, plan, video)
+    }
+
+    #[test]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the guard holds the serialized VPN gate override for the whole test"
+    )]
+    fn seeding_fails_and_stops_when_vpn_drops_after_start() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (source, plan, video) = vpn_share_plan(root.path(), "VpnRecheck.Required.mkv");
+        let vpn_gate = crate::embedded::TestVpnGate::connected();
+        let options = ShareStartOptions {
+            vpn_iface: Some("tun0"),
+            vpn_policy: VpnPolicy::Required,
+            ..share_start_options()
+        };
+        let handle = start_share(&plan, &options).expect("start share");
+        let addr = wait_for_share_listen_addr(&handle);
+        wait_for_share(&handle, Duration::from_secs(10), |progress| {
+            progress.state == ShareState::Seeding
+        });
+        assert!(
+            !share_session_dirs(plan.info_hash()).is_empty(),
+            "active share must keep its session directory before VPN loss"
+        );
+        vpn_gate.set_disconnected();
+        let failed = wait_for_share(&handle, Duration::from_secs(6), |progress| {
+            progress.state == ShareState::Failed
+        });
+        let error = failed.error.as_deref().unwrap_or_default();
+        assert!(
+            error.contains("VPN gate failed"),
+            "share failure must report the VPN gate: {failed:?}"
+        );
+        handle.stop();
+        let stopped = handle.progress();
+        assert_eq!(stopped.state, ShareState::Failed, "{stopped:?}");
+        assert!(
+            share_session_dirs(plan.info_hash()).is_empty(),
+            "VPN failure cleanup must remove the share session directory"
+        );
+        assert!(
+            std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_err(),
+            "VPN failure must close the share torrent session listener"
+        );
+        assert_eq!(std::fs::read(&source).expect("source intact"), video);
+    }
+
+    #[test]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the guard holds the serialized VPN gate override for the whole test"
+    )]
+    fn allow_absent_policy_keeps_seeding_when_vpn_status_disconnects() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (source, plan, video) = vpn_share_plan(root.path(), "VpnRecheck.Allowed.mkv");
+        let vpn_gate = crate::embedded::TestVpnGate::connected();
+        let handle = start_share(&plan, &share_start_options()).expect("start share");
+        wait_for_share(&handle, Duration::from_secs(10), |progress| {
+            progress.state == ShareState::Seeding
+        });
+        vpn_gate.set_disconnected();
+        std::thread::sleep(
+            crate::embedded::SERVED_VPN_RECHECK_INTERVAL + Duration::from_millis(500),
+        );
+        let still_seeding = handle.progress();
+        assert_eq!(
+            still_seeding.state,
+            ShareState::Seeding,
+            "{still_seeding:?}"
+        );
+        assert!(still_seeding.error.is_none(), "{still_seeding:?}");
+        handle.stop();
+        assert_eq!(handle.progress().state, ShareState::Stopped);
+        assert_eq!(std::fs::read(&source).expect("source intact"), video);
+    }
 }
 
 #[cfg(not(feature = "embedded-torrent"))]

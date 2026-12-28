@@ -9,9 +9,11 @@ Last updated: 2026-12-28
 
 - Bug and security fixes, including Stage 0.5, are **not implemented**, except the explicitly
   approved H4 fix (implemented 2026-12-28; see Stage 3f H4 and
-  `docs/maintainability/evidence/h4/verification.md`) and approved H3 fix (implemented
-  2026-12-28; see High H3 and `docs/maintainability/evidence/h3/verification.md`). Every other
-  finding below is recorded with a proposed fix; none is an approved fix yet.
+  `docs/maintainability/evidence/h4/verification.md`), approved H3 fix (implemented
+  2026-12-28; see High H3 and `docs/maintainability/evidence/h3/verification.md`), and
+  approved H2 fix (implemented 2026-12-28; see High H2 and
+  `docs/maintainability/evidence/h2/verification.md`). Every other finding below is recorded
+  with a proposed fix; none is an approved fix yet.
 - No new dependencies, extra crates, scope expansions, behavior/message/UI changes.
 - Stage 3.5 rename to `visto` is **plan only**; keeping `playr`. Availability is not confirmed
   free everywhere the project publishes/references (npm/GitHub users/domains taken or unclear),
@@ -193,9 +195,13 @@ Evidence: `docs/maintainability/evidence/stage2b/verification.md`, `verification
   Manual CLI checks passed: backup export (v2 envelope), dry-run download (no destination
   created), empty history, dry-run serve.
 - Update 2026-12-28: the approved H3 fix was implemented separately in `crates/playr`
-  (moderation probe gates now fail closed; dry-run probe-skipping paths unchanged). H1, H2,
-  N1-N3 and all other Stage 2b findings remain unfixed. Evidence:
-  `docs/maintainability/evidence/h3/verification.md`.
+  (moderation probe gates now fail closed; dry-run probe-skipping paths unchanged). The
+  approved H2 fix was also implemented separately in `crates/playr` (share/seed workers now
+  recheck the VPN gate throughout verification and seeding on the served interval, stopping
+  the session and setting `ShareState::Failed` on loss; initial startup gate and
+  `AllowAbsent` behavior preserved). H1, N1-N3 and all other Stage 2b findings remain unfixed.
+  Evidence: `docs/maintainability/evidence/h3/verification.md`,
+  `docs/maintainability/evidence/h2/verification.md`.
 - Remaining: Stage 2c (duplication/structure/test gaps/docs) and approval decisions for all
   Stage 2b findings.
 
@@ -1039,7 +1045,19 @@ None found.
   and fails closed (matching `src/download/torrent.rs:472-529`); preserve `AllowAbsent` and
   add VPN-loss tests.
 
-**H2. VPN gate is never rechecked while seeding; VPN params are dead after startup.**
+**H2. VPN gate is never rechecked while seeding; VPN params are dead after startup. — FIXED (2026-12-28)**
+- Status: approved fix implemented in `crates/playr/src/download/share/{handle.rs,worker.rs}`
+  with a test-only VPN gate override in `crates/playr/src/embedded/vpn.rs`.
+  `ShareWorkerParams` carries `vpn_iface`/`vpn_policy` again, populated from
+  `ShareStartOptions`; the initial synchronous `ensure_vpn` check, error text and public APIs
+  are unchanged. The worker wraps `VpnWatch` and rechecks on `SERVED_VPN_RECHECK_INTERVAL`
+  (2 s) in both verification and seeding loops; on loss it reports
+  `VPN gate failed: {error}` and runs existing `fail_and_cleanup` to stop the torrent session,
+  shut down the runtime, remove the session directory and set `ShareState::Failed`.
+  `VpnPolicy::AllowAbsent` still bypasses without repeated warnings (existing startup warning
+  unchanged). Added `VpnPolicy::Required` mid-seeding regression and `AllowAbsent` tests in
+  `crates/playr/src/download/tests.rs`. H1, N1-N3 and all other findings remain unchanged.
+  Evidence: `docs/maintainability/evidence/h2/verification.md`.
 - File: `src/download/share/handle.rs:320-321`, `src/download/share/worker.rs:21-22,320-402`.
 - Problem: `start_share_worker` checks VPN once; `run_seeding_loop` never calls `ensure_vpn`;
   `ShareWorkerParams.vpn_iface`/`vpn_policy` are unread.
@@ -1054,7 +1072,7 @@ None found.
   probe error (or `ModerationBlocked`) in `--download`, `--pipe`, normal play/serve merge
   decisions, `fetch_merged`, and heal/retry rechecks; successful probes still moderate
   resolved URLs as before. Dry-run paths that intentionally skip external probes
-  remain dry-run. H1, H2, N1-N3 and all other findings remain unfixed. Evidence:
+  remain dry-run. H1, N1-N3 and all other findings remain unfixed. Evidence:
   `docs/maintainability/evidence/h3/verification.md`.
 - File: `src/run/moderation.rs:265-267`, `src/run/playback.rs:67-74,86-89,167-172,188-201,211-216`.
 - Problem: `gate_best_effort_probe` maps any probe error to `Ok(())`; `decide` maps non-
@@ -1485,8 +1503,8 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
 
 ## Open questions / waiting for user decision
 
-- Approve or reject each High/Medium/Low finding fix above (Stage 0.5 / security fixes),
-  including the verified H4/M5 findings and new Stage 3f findings 3f-1 to 3f-4 (and any
+- Approve or reject each remaining High/Medium/Low finding fix above (Stage 0.5 / security
+  fixes), including the verified M5 findings and new Stage 3f findings 3f-1 to 3f-4 (and any
   zeroization feature/dependency change).
 - Approve any proposed new dependency, extra crate, or GPUI-free service crate extraction.
 - Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
@@ -1504,7 +1522,8 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
   verification checklist/benchmark scripts/Linux evidence, and Stage 5 README/screenshots/
   verified Linux install instructions/first-run review are complete (macOS/Windows checks
   wait on the user; WebView live/audio/suspend/GUI torrent, download and profile click-through
-  remain manual). All Stage 2b findings (including N1-N3), Stage 3c findings 3c-1 to 3c-4,
-  Stage 3f findings 3f-1 to 3f-4, Stage 5 FR-1 to FR-11, and Stage 0 findings (H4, H5, H6, M4,
-  M5, L12, L14 included) remain unfixed per START.md and await approval. The stage plan ends
-  after Stage 5; remaining work is the open approvals and the macOS/Windows manual runs.
+  remain manual). All remaining Stage 2b findings (H1, N1-N3), Stage 3c findings 3c-1 to
+  3c-4, Stage 3f findings 3f-1 to 3f-4, Stage 5 FR-1 to FR-11, and remaining Stage 0 findings
+  (H5, H6, M4, M5, L12, L14 included) remain unfixed per START.md and await approval. H2, H3
+  and H4 were fixed separately on 2026-12-28. The stage plan ends after Stage 5; remaining
+  work is the open approvals and the macOS/Windows manual runs.

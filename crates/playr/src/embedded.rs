@@ -37,6 +37,10 @@ pub(crate) use session::{EmbeddedOutcome, serve_magnet};
 pub use session::{LiveTorrentStats, ServeSubtitleOptions, ServedMagnet, serve_magnet_subtitled};
 #[cfg(feature = "embedded-torrent")]
 pub(crate) use session::{MagnetPlayOptions, play_magnet};
+#[cfg(all(test, feature = "embedded-torrent"))]
+pub(crate) use vpn::TestVpnGate;
+#[cfg(all(feature = "embedded-torrent", any(feature = "frontend-api", test)))]
+pub(crate) use vpn::VpnWatch;
 #[cfg(not(feature = "embedded-torrent"))]
 pub use vpn::ensure_vpn;
 #[cfg(all(feature = "embedded-torrent", any(feature = "frontend-api", test)))]

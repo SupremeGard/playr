@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::download::delta_bps;
-use crate::embedded::TorrentDiscoveryConfig;
+use crate::embedded::{TorrentDiscoveryConfig, VpnPolicy, VpnWatch};
 
 use super::handle::{ShareProgress, ShareShared, ShareState};
 
@@ -22,6 +22,8 @@ pub(super) struct ShareWorkerParams {
     pub(super) torrent_bytes: Vec<u8>,
     pub(super) discovery: TorrentDiscoveryConfig,
     pub(super) initial_peers: Vec<SocketAddr>,
+    pub(super) vpn_iface: Option<String>,
+    pub(super) vpn_policy: VpnPolicy,
 }
 
 struct ShareRuntime {
@@ -33,6 +35,31 @@ struct ShareRuntime {
 struct ShareSession {
     runtime: ShareRuntime,
     session: Arc<librqbit::Session>,
+}
+
+struct ShareVpnGate {
+    vpn: VpnWatch,
+    last_recheck: Instant,
+}
+
+impl ShareVpnGate {
+    fn new(vpn: VpnWatch) -> Self {
+        Self {
+            vpn,
+            last_recheck: Instant::now(),
+        }
+    }
+
+    fn recheck_due(&mut self) -> Option<String> {
+        if self.last_recheck.elapsed() < crate::embedded::SERVED_VPN_RECHECK_INTERVAL {
+            return None;
+        }
+        self.last_recheck = Instant::now();
+        self.vpn
+            .recheck()
+            .err()
+            .map(|error| format!("VPN gate failed: {error}"))
+    }
 }
 
 struct ShareRateTracker {
@@ -248,8 +275,14 @@ fn add_share_torrent(
     Some((session_state, torrent))
 }
 
+#[derive(Clone, Copy)]
+struct VerifiedShare {
+    total: u64,
+    applied_pause: bool,
+}
+
 enum VerifyOutcome {
-    Verified { total: u64, applied_pause: bool },
+    Verified(VerifiedShare),
     Stopped,
     Failed(String),
 }
@@ -259,10 +292,14 @@ fn verify_share_torrent(
     session_state: &ShareSession,
     torrent: &Arc<librqbit::ManagedTorrent>,
     params: &ShareWorkerParams,
+    vpn: &mut ShareVpnGate,
 ) -> VerifyOutcome {
     loop {
         if shared.is_stopped() {
             return VerifyOutcome::Stopped;
+        }
+        if let Some(detail) = vpn.recheck_due() {
+            return VerifyOutcome::Failed(detail);
         }
         let stats = torrent.stats();
         match stats.state {
@@ -303,24 +340,31 @@ fn verify_share_torrent(
     {
         return VerifyOutcome::Failed(format!("could not start seeding: {error:#}"));
     }
-    VerifyOutcome::Verified {
+    VerifyOutcome::Verified(VerifiedShare {
         total,
         applied_pause,
-    }
+    })
 }
 
 fn run_seeding_loop(
     shared: &ShareShared,
     session_state: &ShareSession,
     torrent: &Arc<librqbit::ManagedTorrent>,
-    total: u64,
-    mut applied_pause: bool,
+    verified: VerifiedShare,
+    vpn: &mut ShareVpnGate,
 ) -> Result<(), String> {
+    let VerifiedShare {
+        total,
+        mut applied_pause,
+    } = verified;
     let mut applied_limits = shared.limits();
     let mut rates = ShareRateTracker::new();
     loop {
         if shared.is_stopped() {
             break;
+        }
+        if let Some(detail) = vpn.recheck_due() {
+            return Err(detail);
         }
         let want_pause = shared.pause_requested();
         if want_pause != applied_pause {
@@ -394,6 +438,10 @@ fn run_seeding_loop(
 }
 
 pub(super) fn run_share_worker(shared: &ShareShared, params: &ShareWorkerParams) {
+    let mut vpn = ShareVpnGate::new(VpnWatch::new(
+        params.vpn_iface.as_deref(),
+        params.vpn_policy,
+    ));
     let Some(runtime) = create_share_runtime(shared, params) else {
         return;
     };
@@ -407,22 +455,18 @@ pub(super) fn run_share_worker(shared: &ShareShared, params: &ShareWorkerParams)
     let Some((session_state, torrent)) = add_share_torrent(shared, session_state, params) else {
         return;
     };
-    let (total, applied_pause) =
-        match verify_share_torrent(shared, &session_state, &torrent, params) {
-            VerifyOutcome::Verified {
-                total,
-                applied_pause,
-            } => (total, applied_pause),
-            VerifyOutcome::Stopped => {
-                stop_share_worker(shared, session_state, Some(torrent));
-                return;
-            }
-            VerifyOutcome::Failed(detail) => {
-                fail_and_cleanup(shared, session_state, Some(torrent), detail);
-                return;
-            }
-        };
-    if let Err(detail) = run_seeding_loop(shared, &session_state, &torrent, total, applied_pause) {
+    let verified = match verify_share_torrent(shared, &session_state, &torrent, params, &mut vpn) {
+        VerifyOutcome::Verified(verified) => verified,
+        VerifyOutcome::Stopped => {
+            stop_share_worker(shared, session_state, Some(torrent));
+            return;
+        }
+        VerifyOutcome::Failed(detail) => {
+            fail_and_cleanup(shared, session_state, Some(torrent), detail);
+            return;
+        }
+    };
+    if let Err(detail) = run_seeding_loop(shared, &session_state, &torrent, verified, &mut vpn) {
         fail_and_cleanup(shared, session_state, Some(torrent), detail);
         return;
     }
