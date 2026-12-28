@@ -42,7 +42,7 @@ Last updated: 2026-12-28
 | 0 Audit | **DONE** | No code changes (only this record + user-requested AGENTS.md note). |
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
-| 2a / 2b / 2c CLI cleanup | IN PROGRESS (2a DONE, 2b next) | Stage 2a help-text fix + dead-code cleanup verified and committed; evidence in Stage 2a section and `docs/maintainability/evidence/stage2a/`. |
+| 2a / 2b / 2c CLI cleanup | IN PROGRESS (2a, 2b DONE; 2c next) | Stage 2b review recorded findings/proposals only; no security/bug fixes implemented per START.md; evidence in `docs/maintainability/evidence/stage2b/`. |
 | 3a–3f VISTORA cleanup | NOT STARTED | |
 | 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
 | 4 Prove it works | NOT STARTED | |
@@ -128,6 +128,63 @@ dependency, vendor or unsafe/FFI changes; the only message change is the approve
 - Waiting for user decision: the `pick.rs` torrent-file moderation inconsistency (L9).
   Next per plan: **Stage 2b** downloads/file-deletion/security review (no behavior changes
   without approval).
+
+## Stage 2b: Downloads/security review (DONE 2026-12-28; no fixes implemented)
+
+Split into **2b-1** (paths, temp files, deletion, backup, network/loopback boundaries) and
+**2b-2** (downloads, torrent sessions, VPN gate, cleanup/error paths). Per `START.md`,
+no bug or security fix was implemented; every finding was re-verified against current
+`crates/playr/src` and recorded as a proposed fix. No source code changed in Stage 2b.
+Evidence: `docs/maintainability/evidence/stage2b/verification.md`, `verification.txt`,
+`manual-cli.txt`.
+
+- 2b-1 verified/adjusted: M9 temp dirs (`embedded/session/dir.rs:12-20`,
+  `embedded/session/start/setup.rs:158-164`, `embedded/session.rs:74-84`, `run/temp.rs:23-34`,
+  `download/share/worker.rs:149-155`); L2 history modes (`history/persistence.rs:168-191`);
+  L3 protected path canonicalization (`download/delete.rs:179-192`, callers 298/356);
+  L4 lexical SSRF (`moderation_provider/ssrf.rs:27-44,92-130`,
+  `moderation_provider.rs:120-158`); L5 relative `XDG_DATA_HOME` (`tools/paths.rs:11-35`);
+  L6 share tracker validation (`download/share/plan.rs:437-449`, encode 345-368, magnet 53-65);
+  L7 share spawn error variant (`download/share/handle.rs:343-349`); L8 backup import
+  (`backup.rs:449-451,95-111,281-354,584-644`); M13 tracker URL hosts/infohash
+  (`torrent/trackers.rs:31-58,101-123,256-299,358-363`, `torrent.rs:31-42`,
+  `embedded/session/start/probe.rs:12-24`, `embedded/magnet.rs:17-38`, `knaben.rs:100-116`);
+  M14 state lock thread ownership (`state_lock.rs:49-52,99-104,129-138`); L10 `is_local_host`
+  (`media.rs:185-230`); L11 duplicate bencode keys
+  (`download/share/validation.rs:123-145,157-159,445-476`); L1 token in player argv
+  (`embedded/range/auth.rs:35-43`, `embedded/session/start/setup.rs:344-354`,
+  `embedded/session.rs:117-126`, `run/serve/magnet.rs:204-215`). L1/L11/L3 impact adjusted
+  (range auth itself is strong; L3 narrower; duplicate-key parser behavior clarified).
+- 2b-2 verified: H1 (`embedded/session.rs:109-132,299-301`,
+  `embedded/session/start/setup.rs:136-146`), H2 (`download/share/handle.rs:316-351`,
+  `download/share/worker.rs:11-21,263-436`; Stage 2a dead-variable removal confirmed), H3
+  (`run/moderation.rs:265-267`, `run/playback.rs:67-97,164-172,188-227,248-266`,
+  `run/pipe.rs:48`, `run/serve.rs:338-346`), M10 (`embedded/session.rs:309-339`), M11
+  (`subprocess.rs:297-302`, `subprocess/runner.rs:119-148`, `download/link.rs:281-337`,
+  `ytdlp/output.rs:65-111`), M12 (`download/link.rs:419-451`,
+  `ytdlp/commands.rs:218-242`), L9 (`embedded/pick.rs:16-74`, callers
+  `embedded/session/start/selection.rs:39-62`). Existing tests and gaps recorded in the
+  Stage 2b review (no source edits).
+- New findings from 2b-2, all unfixed and awaiting approval:
+  - **N1 (Medium)**: torrent download setup window (metadata/list/add/init) has no VPN
+    recheck before monitor starts; bounded by metadata timeout (300 s). Proposed fix: start
+    session paused or pass `VpnWatch` into setup and recheck before monitor; test mid-setup
+    VPN loss.
+  - **N2 (Medium/High)**: link-download API (`download/link.rs:76-141,152-214,419-451`) has
+    no resolved moderation and its synthesized `Cli` always has `allow_adult=false`.
+    Proposed fix: define allow-adult semantics and moderate resolved metadata/output; add
+    probe-failure/adult-resolution tests.
+  - **N3 (Low)**: link cancel/completion race (`download/link.rs:167-191`,
+    `download.rs:310-321`) can mark completed after cancel; recheck cancellation atomically
+    before final transition and add race test.
+- Checks during Stage 2b: full `playr` lib 661 passed, CLI 110 passed, loopback 10, range 13,
+  backup 21, state_lock 6. Filtered parallel `download::` run hit one failure
+  (`torrent_download_pauses_and_resumes`, 41/42); 3 isolated reruns passed and full lib suite
+  passed — recorded as existing flaky test under filtered parallel load, not a code change.
+  Manual CLI checks passed: backup export (v2 envelope), dry-run download (no destination
+  created), empty history, dry-run serve.
+- Remaining: Stage 2c (duplication/structure/test gaps/docs) and approval decisions for all
+  Stage 2b findings.
 
 ## Stage 0: Executive summary
 
@@ -637,7 +694,6 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
 - Approve any proposed new dependency, extra crate, or GPUI-free service crate extraction.
 - Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
 - Stage 5 behavior/error-message changes.
-- Stage 2a is complete and verified (working tree uncommitted per brief); awaiting commit and
-  decision on L9 `pick.rs` torrent-file moderation (`--allow-adult` ignored there; uses
-  `admin_override()` only). Next per plan: **Stage 2b** downloads/file-deletion/security review
-  (no behavior changes without approval).
+- Stage 2b review is complete with all findings recorded and unfixed per START.md; N1-N3
+  added to the approval list. Next per plan: **Stage 2c** (reduce duplication, improve module
+  structure, fill test gaps, improve documentation in `crates/playr` only).
