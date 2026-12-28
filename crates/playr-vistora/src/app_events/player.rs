@@ -34,6 +34,23 @@ impl VistoraView {
         self.player_ctl.backend.capabilities().transport().shuttle
     }
 
+    pub(crate) fn on_player_keyboard_activity(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Player
+            || self.profiles_ctl.pin_locked()
+            || self.palette_ctl.palette.is_open()
+            || self.shortcuts_overlay_open
+            || window.has_active_sheet(cx)
+        {
+            return;
+        }
+        self.wake_player_controls(Instant::now(), cx);
+        cx.notify();
+    }
+
     pub(crate) fn on_player_shortcut_key_down(
         &mut self,
         event: &gpui_kit::KeyDownEvent,
@@ -49,6 +66,7 @@ impl VistoraView {
         {
             return;
         }
+        let key = event.keystroke.key.as_str();
         let context = PlayerShortcutContext {
             on_player: self.page == Page::Player,
             pin_locked: self.profiles_ctl.pin_locked(),
@@ -58,7 +76,6 @@ impl VistoraView {
             root_focused: matches!(window.focused(cx), Some(handle) if handle == self.focus),
             text_input_focused: window.has_focused_input(cx),
         };
-        let key = event.keystroke.key.as_str();
         let unmodified_escape =
             key.eq_ignore_ascii_case("escape") && !event.keystroke.modifiers.modified();
         let player_page_live = context.on_player && !context.pin_locked && !context.palette_open;

@@ -232,6 +232,9 @@ impl VistoraView {
         let profile_inputs = Self::new_profile_inputs(window, cx);
         let (persistence, quit_subscription) = Self::new_persistence(cx);
         let focus_lost_subscription = Self::focus_lost_subscription(window, cx);
+        let keyboard_activity_subscription = cx.observe_keystrokes(|view, _event, window, cx| {
+            view.on_player_keyboard_activity(window, cx);
+        });
         let subscriptions = vec![
             subscription,
             explore_query_subscription,
@@ -243,6 +246,7 @@ impl VistoraView {
             export_subscription,
             quit_subscription,
             focus_lost_subscription,
+            keyboard_activity_subscription,
         ]
         .into_iter()
         .chain(subtitle_search_subscriptions)

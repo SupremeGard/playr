@@ -1279,6 +1279,42 @@ fn player_shortcuts_work_from_header_control_focus_and_claim_root(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+fn tab_wakes_hidden_player_chrome_for_keyboard_navigation(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    seed_player(&harness, cx);
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.player_ctl.ui.chrome_progress = 0.0;
+            view.player_ctl.chrome_phase = crate::player_shell::ChromePhase::Hidden;
+            view.player_ctl.last_pointer_activity = Instant::now() - Duration::from_secs(10);
+            cx.notify();
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        harness
+            .view
+            .update(cx, |view, cx| view.focus.focus(window, cx));
+        window.render_frame(cx);
+        assert_eq!(harness.view.read(cx).player_ctl.ui.chrome_progress, 0.0);
+        window.press("tab", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            harness.view.read(cx).player_ctl.ui.chrome_progress,
+            1.0,
+            "Tab wakes hidden player controls before moving focus"
+        );
+        assert!(
+            window
+                .find(ElementId::from("player-toggle-options".to_owned()))
+                .visible(),
+            "woken player controls render in the same window"
+        );
+    })
+    .expect("tab wake flow");
+}
+
+#[gpui_kit::test]
 fn header_controls_remain_visible_and_inside_window_at_tablet_width(cx: &mut TestAppContext) {
     let harness = open_shell(cx);
     cx.simulate_window_resize(harness.handle.into(), gpui_kit::size(px(820.), px(800.)));
