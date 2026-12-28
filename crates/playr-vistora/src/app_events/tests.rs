@@ -1246,6 +1246,39 @@ fn media_remote_commands_drive_player_and_system_snapshot(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn player_shortcuts_work_from_header_control_focus_and_claim_root(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    seed_player(&harness, cx);
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        harness
+            .view
+            .update(cx, |view, cx| view.test_focus_avatar_trigger(window, cx));
+        window.render_frame(cx);
+        window.press("f", cx);
+        window.render_frame(cx);
+        assert!(
+            harness.view.read(cx).player_is_fullscreen(),
+            "f toggles fullscreen while a header control owns focus"
+        );
+        assert!(
+            harness.view.read(cx).test_root_focused(window, cx),
+            "entering fullscreen claims shell-root focus"
+        );
+        window.press("m", cx);
+        window.render_frame(cx);
+        assert!(
+            harness.view.read(cx).player_state().muted,
+            "transport shortcuts keep working from reclaimed root focus"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!harness.view.read(cx).player_is_fullscreen());
+    })
+    .expect("header-control player shortcut flow");
+}
+
+#[gpui_kit::test]
 fn header_controls_remain_visible_and_inside_window_at_tablet_width(cx: &mut TestAppContext) {
     let harness = open_shell(cx);
     cx.simulate_window_resize(harness.handle.into(), gpui_kit::size(px(820.), px(800.)));

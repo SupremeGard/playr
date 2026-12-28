@@ -19,7 +19,7 @@ use crate::theme::HIT_TARGET_MIN_PX;
 
 use super::SettingsHandler;
 
-pub(super) const SHORTCUTS_HELP: &str = "Shortcuts apply while the player owns keyboard focus; text fields, modals, the palette, and the PIN gate keep their keys. Choose the Vistora, mpv-inspired, or VLC-inspired preset, then rebind any action: press a key to capture it, Escape cancels capture, and reserved keys (Escape, Tab, Enter, Backspace, / for header search, text editing, quit, palette) are rejected. A key already used elsewhere is reassigned to the edited action and removed from its old owner; Unbind clears an action and Reset restores that action from the current preset. Changes preview immediately in the player and are saved with SAVE SETTINGS. Press ? in the player to open the shortcuts overlay; wheel seeking and volume are unchanged.";
+pub(super) const SHORTCUTS_HELP: &str = "Shortcuts apply on the player page; text fields, modals, the palette, and the PIN gate keep their keys. Choose the Vistora, mpv-inspired, or VLC-inspired preset, then rebind any action: press a key to capture it, Escape cancels capture, and reserved keys (Escape, Tab, Enter, Backspace, / for header search, text editing, quit, palette) are rejected. A key already used elsewhere is reassigned to the edited action and removed from its old owner; Unbind clears an action and Reset restores that action from the current preset. Changes preview immediately in the player and are saved with SAVE SETTINGS. Press ? in the player to open the shortcuts overlay; wheel seeking and volume are unchanged.";
 
 pub(crate) type ShortcutActionHandler = Rc<dyn Fn(ShortcutAction, &mut Window, &mut App)>;
 type WindowActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;

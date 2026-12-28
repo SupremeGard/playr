@@ -55,7 +55,6 @@ impl VistoraView {
             palette_open: self.palette_ctl.palette.is_open(),
             sheet_open: window.has_active_sheet(cx),
             goto_time_open: self.player_ctl.ui.goto_time_open,
-            root_focused: matches!(window.focused(cx), Some(handle) if handle == self.focus),
             text_input_focused: window.has_focused_input(cx),
         };
         let key = event.keystroke.key.as_str();
