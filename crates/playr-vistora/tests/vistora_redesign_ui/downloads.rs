@@ -1,9 +1,10 @@
 use std::path::Path;
 use std::time::Duration;
 
+use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{App, AppContext as _, TestAppContext, Window, px, size};
-use playr_vistora::test_api::Page;
+use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window, WindowHandle, px, size};
+use playr_vistora::test_api::{Page, VistoraView};
 
 use crate::seed;
 use crate::support::{
@@ -21,10 +22,41 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
     seed::select_profile(state_root, seed::DOWNLOADS_FEATURES_PROFILE);
     let (handle, view) = open_shell_window(cx);
     cx.run_until_parked();
+    assert_downloads_features_initial_state(cx, handle, &view, &seeded);
+    let feature_state = seed::profile_dir(state_root, seed::DOWNLOADS_FEATURES_PROFILE);
+    remove_keep_prompt_download(cx, handle, &seeded, &feature_state);
+    export_torrent_refuses_overwrite(cx, handle, &view, downloads_root.path(), &feature_state);
+    remove_keep_remove01_keeps_file_and_siblings(
+        cx,
+        handle,
+        &seeded,
+        &feature_state,
+        downloads_root.path(),
+    );
+    delete_prompt_removes_file_and_keeps_siblings(cx, handle, &seeded, &feature_state);
+    share_dialog_validates_empty_and_missing_paths(cx, handle, &view, downloads_root.path());
+    share_flow_seeds_and_pauses_explicit_share(cx, handle, &view, &seeded);
+    assert_no_stored_torrents_or_source_metadata_leaks(&feature_state, &seeded.share_source_folder);
+    adjust_download_limits_and_seeding_policy(cx, handle, &view);
+    inject_transfer_rows_and_toggle_pause_all(cx, handle, &view, downloads_root.path());
+    assert_narrow_downloads_limits_stay_in_viewport(cx, handle);
+    let _ = handle;
+    drop(view);
+    cx.run_until_parked();
+    set_process_env("PLAYR_VISTORA_DOWNLOAD_DIR", None);
+    drop(downloads_root);
+    cx.run_until_parked();
+}
 
+fn assert_downloads_features_initial_state(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    view: &Entity<VistoraView>,
+    seeded: &seed::DownloadsFeaturesSeed,
+) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        click_expect_page(window, &view, cx, "header-nav-downloads", Page::Downloads);
+        click_expect_page(window, view, cx, "header-nav-downloads", Page::Downloads);
         window.render_frame(cx);
         scroll_until_visible(window, cx, "downloads-share-open");
         assert_id_visible(window, "downloads-toolbar", "downloads toolbar");
@@ -76,8 +108,14 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
         seeded.prompt_file.is_file(),
         "declining seeding keeps the file"
     );
-    let feature_state = seed::profile_dir(state_root, seed::DOWNLOADS_FEATURES_PROFILE);
+}
 
+fn remove_keep_prompt_download(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    seeded: &seed::DownloadsFeaturesSeed,
+    feature_state: &Path,
+) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         scroll_until_visible(window, cx, "download-remove-prompt01");
@@ -101,7 +139,15 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
             .exists(),
         "removing a stored-torrent download cleans up its state file"
     );
+}
 
+fn export_torrent_refuses_overwrite(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    view: &Entity<VistoraView>,
+    downloads_root: &Path,
+    feature_state: &Path,
+) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         scroll_until_visible(window, cx, "download-export-remove01");
@@ -109,7 +155,7 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
         window.render_frame(cx);
         scroll_until_visible(window, cx, "downloads-export-confirm");
         assert_id_visible(window, "downloads-export-dialog", "export dialog");
-        let existing = downloads_root.path().join("existing.torrent");
+        let existing = downloads_root.join("existing.torrent");
         std::fs::write(&existing, b"existing").expect("write existing export");
         let export_input = view.read(cx).downloads_export_input();
         let existing_text = existing.display().to_string();
@@ -124,7 +170,7 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
             b"existing",
             "existing destination must not be overwritten"
         );
-        let exported = downloads_root.path().join("exported.torrent");
+        let exported = downloads_root.join("exported.torrent");
         let exported_text = exported.display().to_string();
         export_input.update(cx, |state, cx| {
             state.set_value(exported_text, window, cx);
@@ -145,7 +191,15 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
         );
     })
     .expect("update_window failed");
+}
 
+fn remove_keep_remove01_keeps_file_and_siblings(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    seeded: &seed::DownloadsFeaturesSeed,
+    feature_state: &Path,
+    downloads_root: &Path,
+) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         scroll_until_visible(window, cx, "download-remove-remove01");
@@ -170,10 +224,17 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
         "removed torrent state is deleted"
     );
     assert!(
-        downloads_root.path().join("exported.torrent").is_file(),
+        downloads_root.join("exported.torrent").is_file(),
         "exports survive stored-state cleanup"
     );
+}
 
+fn delete_prompt_removes_file_and_keeps_siblings(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    seeded: &seed::DownloadsFeaturesSeed,
+    feature_state: &Path,
+) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         scroll_until_visible(window, cx, "download-remove-remove02");
@@ -210,7 +271,14 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
             .exists(),
         "deleted torrent state is removed"
     );
+}
 
+fn share_dialog_validates_empty_and_missing_paths(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    view: &Entity<VistoraView>,
+    downloads_root: &Path,
+) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         click_id(window, cx, "downloads-share-open");
@@ -230,7 +298,7 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
         click_id(window, cx, "downloads-share-open");
         window.render_frame(cx);
         let share_input = view.read(cx).downloads_share_input();
-        let missing = downloads_root.path().join("missing-source");
+        let missing = downloads_root.join("missing-source");
         share_input.update(cx, |state, cx| {
             state.set_value(missing.display().to_string(), window, cx);
         });
@@ -247,7 +315,14 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
         );
     })
     .expect("update_window failed");
+}
 
+fn share_flow_seeds_and_pauses_explicit_share(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    view: &Entity<VistoraView>,
+    seeded: &seed::DownloadsFeaturesSeed,
+) {
     cx.update_window(handle.into(), |_, window, cx| {
         let share_input = view.read(cx).downloads_share_input();
         share_input.update(cx, |state, cx| {
@@ -330,7 +405,13 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
     })
     .expect("update_window failed");
     assert!(seeded.share_source_file.is_file());
-    let leftover_torrents: Vec<_> = std::fs::read_dir(&feature_state)
+}
+
+fn assert_no_stored_torrents_or_source_metadata_leaks(
+    feature_state: &Path,
+    share_source_folder: &Path,
+) {
+    let leftover_torrents: Vec<_> = std::fs::read_dir(feature_state)
         .expect("read feature state")
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
@@ -340,7 +421,7 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
         leftover_torrents.is_empty(),
         "no stored torrent state leaks after remove and share stop: {leftover_torrents:?}"
     );
-    let source_entries: Vec<_> = std::fs::read_dir(&seeded.share_source_folder)
+    let source_entries: Vec<_> = std::fs::read_dir(share_source_folder)
         .expect("read share source")
         .flatten()
         .map(|entry| entry.file_name())
@@ -350,7 +431,13 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
         vec![std::ffi::OsString::from("Shared.Clip.mkv")],
         "sharing writes no metadata or temp files into the source folder"
     );
+}
 
+fn adjust_download_limits_and_seeding_policy(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    view: &Entity<VistoraView>,
+) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         scroll_until_visible(window, cx, "downloads-limit-download-up");
@@ -388,10 +475,17 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
         assert_eq!(view.read(cx).downloads_seeding_policy_label(), "ask");
     })
     .expect("update_window failed");
+}
 
+fn inject_transfer_rows_and_toggle_pause_all(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    view: &Entity<VistoraView>,
+    downloads_root: &Path,
+) {
     cx.update_window(handle.into(), |_, window, cx| {
         view.update(cx, |view, cx| {
-            view.test_inject_transfer_rows(downloads_root.path(), cx);
+            view.test_inject_transfer_rows(downloads_root, cx);
         });
         window.render_frame(cx);
         scroll_until_visible(window, cx, "download-status-checkrow");
@@ -419,7 +513,12 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
         assert_id_visible(window, "downloads-pause-all", "pause all remains available");
     })
     .expect("update_window failed");
+}
 
+fn assert_narrow_downloads_limits_stay_in_viewport(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+) {
     cx.simulate_window_resize(handle.into(), size(px(390.), px(900.)));
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -436,13 +535,6 @@ pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
         );
     })
     .expect("update_window failed");
-
-    let _ = handle;
-    drop(view);
-    cx.run_until_parked();
-    set_process_env("PLAYR_VISTORA_DOWNLOAD_DIR", None);
-    drop(downloads_root);
-    cx.run_until_parked();
 }
 
 pub fn downloads_restore_flow(cx: &mut TestAppContext, state_root: &Path) {
@@ -455,10 +547,12 @@ pub fn downloads_restore_flow(cx: &mut TestAppContext, state_root: &Path) {
     let always_file = seed::seed_downloads_restore_profile(
         state_root,
         downloads_root.path(),
-        seed::DOWNLOADS_RESTORE_PROFILE,
-        seed::DOWNLOADS_RESTORE_ALWAYS_ID,
-        "seed",
-        "completed",
+        seed::DownloadsRestoreSeed {
+            profile: seed::DOWNLOADS_RESTORE_PROFILE,
+            entry_id: seed::DOWNLOADS_RESTORE_ALWAYS_ID,
+            policy: "seed",
+            outcome_state: "completed",
+        },
     );
     seed::select_profile(state_root, seed::DOWNLOADS_RESTORE_PROFILE);
     let (handle, view) = open_shell_window(cx);
@@ -483,10 +577,12 @@ pub fn downloads_restore_flow(cx: &mut TestAppContext, state_root: &Path) {
     let ask_file = seed::seed_downloads_restore_profile(
         state_root,
         downloads_root.path(),
-        seed::DOWNLOADS_RESTORE_ASK_PROFILE,
-        seed::DOWNLOADS_RESTORE_ASK_ID,
-        "ask",
-        "seeding",
+        seed::DownloadsRestoreSeed {
+            profile: seed::DOWNLOADS_RESTORE_ASK_PROFILE,
+            entry_id: seed::DOWNLOADS_RESTORE_ASK_ID,
+            policy: "ask",
+            outcome_state: "seeding",
+        },
     );
     seed::select_profile(state_root, seed::DOWNLOADS_RESTORE_ASK_PROFILE);
     let (handle, view) = open_shell_window(cx);

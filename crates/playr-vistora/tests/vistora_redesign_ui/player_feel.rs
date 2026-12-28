@@ -1,10 +1,11 @@
 use std::path::Path;
 use std::time::Duration;
 
+use gpui_kit::base::Root;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
     App, AppContext as _, Entity, InputEvent as _, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, Point, ScrollDelta, TestAppContext, Window, point, px,
+    MouseUpEvent, Pixels, Point, ScrollDelta, TestAppContext, Window, WindowHandle, point, px,
 };
 use playr_vistora::test_api::{PlayerMenu, VistoraView};
 
@@ -311,10 +312,6 @@ fn speed_hold_flow(cx: &mut TestAppContext, state_root: &Path) {
     speed_hold_pointer_flow(cx, state_root);
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "single headless scenario covers dialog, status, wheel, and dismissal"
-)]
 fn goto_time_wheel_and_feedback_flow(cx: &mut TestAppContext, state_root: &Path) {
     cx.update(|cx| cx.set_reduce_motion(true));
     let (handle, view) =
@@ -383,6 +380,15 @@ fn goto_time_wheel_and_feedback_flow(cx: &mut TestAppContext, state_root: &Path)
     })
     .expect("goto time result flow failed");
     cx.run_until_parked();
+    assert_goto_time_wheel_and_feedback(cx, handle, &view);
+    cx.update(|cx| cx.set_reduce_motion(false));
+}
+
+fn assert_goto_time_wheel_and_feedback(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    view: &Entity<VistoraView>,
+) {
     advance_clock(cx, Duration::from_secs(3));
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -424,7 +430,6 @@ fn goto_time_wheel_and_feedback_flow(cx: &mut TestAppContext, state_root: &Path)
     })
     .expect("goto time wheel and feedback flow failed");
     cx.run_until_parked();
-    cx.update(|cx| cx.set_reduce_motion(false));
 }
 
 fn speed_hold_keyboard_flow(cx: &mut TestAppContext, state_root: &Path) {

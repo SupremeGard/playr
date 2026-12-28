@@ -1,10 +1,11 @@
 use std::path::Path;
 
+use gpui_kit::base::Root;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AppContext as _, Bounds, ElementId, Entity, Pixels, Role, ScrollDelta, TestAppContext, Window,
-    point, px, rgb,
+    WindowHandle, point, px, rgb,
 };
 use playr_vistora::test_api::{Page, VistoraView};
 
@@ -199,232 +200,258 @@ fn assert_responsive_header_geometry(window: &Window, label: &str) {
     );
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "single sequential UI-test flow covers settings rebinding, accessibility, persistence, overlay, hit targets, and narrow layout"
-)]
 pub(super) fn shortcuts_accessibility_flow(cx: &mut TestAppContext, _state_root: &Path) {
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         open_settings_from_menu(window, &view, cx);
         window.render_frame(cx);
 
-        scroll_click(window, cx, "settings-text-scale");
-        assert_eq!(
-            view.read(cx).test_text_scale_percent(),
-            115,
-            "text scale cycles 100% -> 115%"
-        );
-        assert!(
-            (cx.theme().font_size.as_f32() - 18.4).abs() < 0.05,
-            "text scale applies the rem base live: {:?}",
-            cx.theme().font_size
-        );
-        scroll_click(window, cx, "settings-text-scale");
-        assert_eq!(
-            view.read(cx).test_text_scale_percent(),
-            130,
-            "text scale cycles 115% -> 130%"
-        );
-        assert!(
-            (cx.theme().font_size.as_f32() - 20.8).abs() < 0.05,
-            "130% text scale applies: {:?}",
-            cx.theme().font_size
-        );
-        window.render_frame(cx);
-        assert_responsive_header_geometry(window, "130% text scale");
-        scroll_click(window, cx, "settings-text-scale");
-        assert_eq!(
-            view.read(cx).test_text_scale_percent(),
-            150,
-            "text scale cycles 130% -> 150%"
-        );
-        assert!(
-            (cx.theme().font_size.as_f32() - 24.0).abs() < 0.05,
-            "150% text scale applies: {:?}",
-            cx.theme().font_size
-        );
-        window.render_frame(cx);
-        assert_responsive_header_geometry(window, "150% text scale");
-        scroll_click(window, cx, "settings-text-scale");
-        assert_eq!(
-            view.read(cx).test_text_scale_percent(),
-            85,
-            "text scale cycles 150% -> 85%"
-        );
-        assert!(
-            (cx.theme().font_size.as_f32() - 13.6).abs() < 0.05,
-            "85% text scale shrinks the rem base: {:?}",
-            cx.theme().font_size
-        );
-        scroll_comfortably_into_view(window, cx, "settings-text-scale");
-        window.render_frame(cx);
-        assert_accessible_hit_target(window, "settings-text-scale");
-        scroll_click(window, cx, "settings-high-contrast");
-        assert!(view.read(cx).test_high_contrast());
-        let black: gpui_kit::Hsla = rgb(0x0000_0000).into();
-        assert_eq!(
-            cx.theme().background,
-            black,
-            "high contrast switches the live palette"
-        );
-
-        scroll_click(window, cx, "settings-reduce-motion");
-        assert_eq!(view.read(cx).test_reduce_motion_mode(), "reduced");
-        assert!(cx.reduce_motion(), "reduced motion preference applies live");
-        scroll_click(window, cx, "settings-reduce-motion");
-        assert_eq!(view.read(cx).test_reduce_motion_mode(), "full");
-        assert!(!cx.reduce_motion(), "full motion clears reduce motion");
-        scroll_click(window, cx, "settings-reduce-motion");
-        assert_eq!(view.read(cx).test_reduce_motion_mode(), "system");
-        assert!(!cx.reduce_motion(), "system follows the test baseline");
-        scroll_click(window, cx, "settings-reduce-motion");
-        assert_eq!(view.read(cx).test_reduce_motion_mode(), "reduced");
-        assert!(cx.reduce_motion());
-
-        scroll_click(window, cx, "settings-shortcut-rebind-toggle_play");
-        assert_eq!(
-            view.read(cx).test_shortcut_capture().as_deref(),
-            Some("toggle_play")
-        );
-        window.render_frame(cx);
-        assert!(window.find("settings-shortcut-capture").visible());
-        assert_eq!(
-            window.find("settings-shortcut-capture").role(),
-            Some(Role::Status)
-        );
-        window.press("backspace", cx);
-        window.render_frame(cx);
-        let (kind, text) = view
-            .read(cx)
-            .test_shortcut_feedback()
-            .expect("reserved Backspace shows validation feedback");
-        assert_eq!(kind, "error", "{text}");
-        assert!(text.contains("Backspace"), "{text}");
-        assert_eq!(
-            view.read(cx).test_shortcut_capture().as_deref(),
-            Some("toggle_play"),
-            "reserved rejection keeps capture open for another key"
-        );
-        assert!(window.find("settings-shortcut-feedback").visible());
-        assert_eq!(
-            window.find("settings-shortcut-feedback").role(),
-            Some(Role::Note)
-        );
-        window.press("escape", cx);
-        window.render_frame(cx);
-        assert_eq!(view.read(cx).test_shortcut_capture(), None);
-        assert_eq!(view.read(cx).test_shortcut_feedback(), None);
-
-        scroll_click(window, cx, "settings-shortcut-rebind-toggle_play");
-        window.press("p", cx);
-        window.render_frame(cx);
-        let (kind, text) = view
-            .read(cx)
-            .test_shortcut_feedback()
-            .expect("conflict feedback");
-        assert_eq!(kind, "conflict", "{text}");
-        assert!(text.contains("Previous episode"), "{text}");
-        assert_eq!(
-            view.read(cx).test_shortcut_binding_labels("toggle_play"),
-            ["P"]
-        );
-        assert_eq!(
-            view.read(cx).test_shortcut_binding_labels("prev_episode"),
-            Vec::<String>::new()
-        );
-        assert!(
-            window
-                .find("settings-shortcut-keys-toggle_play")
-                .label()
-                .unwrap_or_default()
-                .ends_with(": P")
-        );
-
-        scroll_click(window, cx, "settings-shortcut-unbind-toggle_play");
-        let labels = view.read(cx).test_shortcut_binding_labels("toggle_play");
-        assert_eq!(
-            labels,
-            Vec::<String>::new(),
-            "disabled={:?} feedback={:?} capture={:?}",
-            window
-                .find("settings-shortcut-unbind-toggle_play")
-                .disabled(),
-            view.read(cx).test_shortcut_feedback(),
-            view.read(cx).test_shortcut_capture(),
-        );
-        assert!(
-            window
-                .find("settings-shortcut-keys-toggle_play")
-                .label()
-                .unwrap_or_default()
-                .contains("Unbound")
-        );
-        assert_eq!(
-            window
-                .find("settings-shortcut-unbind-toggle_play")
-                .disabled(),
-            Some(true)
-        );
-
-        scroll_click(window, cx, "settings-shortcut-reset-toggle_play");
-        assert_eq!(
-            view.read(cx).test_shortcut_binding_labels("toggle_play"),
-            ["Space"]
-        );
-        scroll_click(window, cx, "settings-shortcut-reset-prev_episode");
-        assert_eq!(
-            view.read(cx).test_shortcut_binding_labels("prev_episode"),
-            ["P"]
-        );
-
-        scroll_click(window, cx, "settings-shortcut-preset");
-        assert_eq!(view.read(cx).test_shortcut_preset(), "mpv");
-        assert_eq!(
-            view.read(cx).test_shortcut_binding_labels("toggle_play"),
-            ["Space", "P"]
-        );
-        assert!(
-            window
-                .find("settings-shortcut-preset")
-                .label()
-                .unwrap_or_default()
-                .contains("mpv-inspired")
-        );
-        scroll_click(window, cx, "settings-shortcut-preset");
-        assert_eq!(view.read(cx).test_shortcut_preset(), "vlc");
-        scroll_click(window, cx, "settings-shortcut-reset-all");
-        assert_eq!(view.read(cx).test_shortcut_preset(), "vlc");
-        assert_eq!(
-            view.read(cx).test_shortcut_binding_labels("shuttle_faster"),
-            ["+"]
-        );
-        scroll_click(window, cx, "settings-shortcut-preset");
-        assert_eq!(view.read(cx).test_shortcut_preset(), "default");
-        assert_eq!(
-            view.read(cx).test_shortcut_binding_labels("toggle_play"),
-            ["Space"]
-        );
-
-        scroll_click(window, cx, "settings-shortcut-rebind-toggle_play");
-        window.press("t", cx);
-        window.render_frame(cx);
-        assert_eq!(
-            view.read(cx).test_shortcut_binding_labels("toggle_play"),
-            ["T"]
-        );
-        scroll_click(window, cx, "settings-shortcut-unbind-toggle_info");
-        assert_eq!(
-            view.read(cx).test_shortcut_binding_labels("toggle_info"),
-            Vec::<String>::new()
-        );
-        scroll_click(window, cx, "settings-save");
+        settings_accessibility_controls(window, &view, cx);
+        settings_shortcut_capture_and_conflict(window, &view, cx);
+        settings_shortcut_reset_preset_and_save(window, &view, cx);
     })
     .expect("settings accessibility and shortcuts update failed");
     cx.run_until_parked();
 
     cx.update(|cx| cx.set_reduce_motion(false));
     let (handle2, view2) = open_shell_window(cx);
+    assert_saved_settings_at_boot(cx, &view2);
+    assert_reloaded_settings_and_open_player(cx, handle2, &view2);
+    enter_player_session(cx, &view2);
+    run_player_shortcut_flow(cx, handle2, &view2);
+    assert_narrow_settings_layout(cx);
+}
+
+fn settings_accessibility_controls(
+    window: &mut Window,
+    view: &Entity<VistoraView>,
+    cx: &mut gpui_kit::App,
+) {
+    scroll_click(window, cx, "settings-text-scale");
+    assert_eq!(
+        view.read(cx).test_text_scale_percent(),
+        115,
+        "text scale cycles 100% -> 115%"
+    );
+    assert!(
+        (cx.theme().font_size.as_f32() - 18.4).abs() < 0.05,
+        "text scale applies the rem base live: {:?}",
+        cx.theme().font_size
+    );
+    scroll_click(window, cx, "settings-text-scale");
+    assert_eq!(
+        view.read(cx).test_text_scale_percent(),
+        130,
+        "text scale cycles 115% -> 130%"
+    );
+    assert!(
+        (cx.theme().font_size.as_f32() - 20.8).abs() < 0.05,
+        "130% text scale applies: {:?}",
+        cx.theme().font_size
+    );
+    window.render_frame(cx);
+    assert_responsive_header_geometry(window, "130% text scale");
+    scroll_click(window, cx, "settings-text-scale");
+    assert_eq!(
+        view.read(cx).test_text_scale_percent(),
+        150,
+        "text scale cycles 130% -> 150%"
+    );
+    assert!(
+        (cx.theme().font_size.as_f32() - 24.0).abs() < 0.05,
+        "150% text scale applies: {:?}",
+        cx.theme().font_size
+    );
+    window.render_frame(cx);
+    assert_responsive_header_geometry(window, "150% text scale");
+    scroll_click(window, cx, "settings-text-scale");
+    assert_eq!(
+        view.read(cx).test_text_scale_percent(),
+        85,
+        "text scale cycles 150% -> 85%"
+    );
+    assert!(
+        (cx.theme().font_size.as_f32() - 13.6).abs() < 0.05,
+        "85% text scale shrinks the rem base: {:?}",
+        cx.theme().font_size
+    );
+    scroll_comfortably_into_view(window, cx, "settings-text-scale");
+    window.render_frame(cx);
+    assert_accessible_hit_target(window, "settings-text-scale");
+    scroll_click(window, cx, "settings-high-contrast");
+    assert!(view.read(cx).test_high_contrast());
+    let black: gpui_kit::Hsla = rgb(0x0000_0000).into();
+    assert_eq!(
+        cx.theme().background,
+        black,
+        "high contrast switches the live palette"
+    );
+
+    scroll_click(window, cx, "settings-reduce-motion");
+    assert_eq!(view.read(cx).test_reduce_motion_mode(), "reduced");
+    assert!(cx.reduce_motion(), "reduced motion preference applies live");
+    scroll_click(window, cx, "settings-reduce-motion");
+    assert_eq!(view.read(cx).test_reduce_motion_mode(), "full");
+    assert!(!cx.reduce_motion(), "full motion clears reduce motion");
+    scroll_click(window, cx, "settings-reduce-motion");
+    assert_eq!(view.read(cx).test_reduce_motion_mode(), "system");
+    assert!(!cx.reduce_motion(), "system follows the test baseline");
+    scroll_click(window, cx, "settings-reduce-motion");
+    assert_eq!(view.read(cx).test_reduce_motion_mode(), "reduced");
+    assert!(cx.reduce_motion());
+}
+
+fn settings_shortcut_capture_and_conflict(
+    window: &mut Window,
+    view: &Entity<VistoraView>,
+    cx: &mut gpui_kit::App,
+) {
+    scroll_click(window, cx, "settings-shortcut-rebind-toggle_play");
+    assert_eq!(
+        view.read(cx).test_shortcut_capture().as_deref(),
+        Some("toggle_play")
+    );
+    window.render_frame(cx);
+    assert!(window.find("settings-shortcut-capture").visible());
+    assert_eq!(
+        window.find("settings-shortcut-capture").role(),
+        Some(Role::Status)
+    );
+    window.press("backspace", cx);
+    window.render_frame(cx);
+    let (kind, text) = view
+        .read(cx)
+        .test_shortcut_feedback()
+        .expect("reserved Backspace shows validation feedback");
+    assert_eq!(kind, "error", "{text}");
+    assert!(text.contains("Backspace"), "{text}");
+    assert_eq!(
+        view.read(cx).test_shortcut_capture().as_deref(),
+        Some("toggle_play"),
+        "reserved rejection keeps capture open for another key"
+    );
+    assert!(window.find("settings-shortcut-feedback").visible());
+    assert_eq!(
+        window.find("settings-shortcut-feedback").role(),
+        Some(Role::Note)
+    );
+    window.press("escape", cx);
+    window.render_frame(cx);
+    assert_eq!(view.read(cx).test_shortcut_capture(), None);
+    assert_eq!(view.read(cx).test_shortcut_feedback(), None);
+
+    scroll_click(window, cx, "settings-shortcut-rebind-toggle_play");
+    window.press("p", cx);
+    window.render_frame(cx);
+    let (kind, text) = view
+        .read(cx)
+        .test_shortcut_feedback()
+        .expect("conflict feedback");
+    assert_eq!(kind, "conflict", "{text}");
+    assert!(text.contains("Previous episode"), "{text}");
+    assert_eq!(
+        view.read(cx).test_shortcut_binding_labels("toggle_play"),
+        ["P"]
+    );
+    assert_eq!(
+        view.read(cx).test_shortcut_binding_labels("prev_episode"),
+        Vec::<String>::new()
+    );
+    assert!(
+        window
+            .find("settings-shortcut-keys-toggle_play")
+            .label()
+            .unwrap_or_default()
+            .ends_with(": P")
+    );
+
+    scroll_click(window, cx, "settings-shortcut-unbind-toggle_play");
+    let labels = view.read(cx).test_shortcut_binding_labels("toggle_play");
+    assert_eq!(
+        labels,
+        Vec::<String>::new(),
+        "disabled={:?} feedback={:?} capture={:?}",
+        window
+            .find("settings-shortcut-unbind-toggle_play")
+            .disabled(),
+        view.read(cx).test_shortcut_feedback(),
+        view.read(cx).test_shortcut_capture(),
+    );
+    assert!(
+        window
+            .find("settings-shortcut-keys-toggle_play")
+            .label()
+            .unwrap_or_default()
+            .contains("Unbound")
+    );
+    assert_eq!(
+        window
+            .find("settings-shortcut-unbind-toggle_play")
+            .disabled(),
+        Some(true)
+    );
+}
+
+fn settings_shortcut_reset_preset_and_save(
+    window: &mut Window,
+    view: &Entity<VistoraView>,
+    cx: &mut gpui_kit::App,
+) {
+    scroll_click(window, cx, "settings-shortcut-reset-toggle_play");
+    assert_eq!(
+        view.read(cx).test_shortcut_binding_labels("toggle_play"),
+        ["Space"]
+    );
+    scroll_click(window, cx, "settings-shortcut-reset-prev_episode");
+    assert_eq!(
+        view.read(cx).test_shortcut_binding_labels("prev_episode"),
+        ["P"]
+    );
+
+    scroll_click(window, cx, "settings-shortcut-preset");
+    assert_eq!(view.read(cx).test_shortcut_preset(), "mpv");
+    assert_eq!(
+        view.read(cx).test_shortcut_binding_labels("toggle_play"),
+        ["Space", "P"]
+    );
+    assert!(
+        window
+            .find("settings-shortcut-preset")
+            .label()
+            .unwrap_or_default()
+            .contains("mpv-inspired")
+    );
+    scroll_click(window, cx, "settings-shortcut-preset");
+    assert_eq!(view.read(cx).test_shortcut_preset(), "vlc");
+    scroll_click(window, cx, "settings-shortcut-reset-all");
+    assert_eq!(view.read(cx).test_shortcut_preset(), "vlc");
+    assert_eq!(
+        view.read(cx).test_shortcut_binding_labels("shuttle_faster"),
+        ["+"]
+    );
+    scroll_click(window, cx, "settings-shortcut-preset");
+    assert_eq!(view.read(cx).test_shortcut_preset(), "default");
+    assert_eq!(
+        view.read(cx).test_shortcut_binding_labels("toggle_play"),
+        ["Space"]
+    );
+
+    scroll_click(window, cx, "settings-shortcut-rebind-toggle_play");
+    window.press("t", cx);
+    window.render_frame(cx);
+    assert_eq!(
+        view.read(cx).test_shortcut_binding_labels("toggle_play"),
+        ["T"]
+    );
+    scroll_click(window, cx, "settings-shortcut-unbind-toggle_info");
+    assert_eq!(
+        view.read(cx).test_shortcut_binding_labels("toggle_info"),
+        Vec::<String>::new()
+    );
+    scroll_click(window, cx, "settings-save");
+}
+
+fn assert_saved_settings_at_boot(cx: &mut TestAppContext, view: &Entity<VistoraView>) {
     cx.update(|cx| {
         assert!(
             cx.reduce_motion(),
@@ -441,7 +468,7 @@ pub(super) fn shortcuts_accessibility_flow(cx: &mut TestAppContext, _state_root:
             black,
             "saved high contrast applies at boot"
         );
-        let state = view2.read(cx);
+        let state = view.read(cx);
         assert_eq!(state.test_text_scale_percent(), 85);
         assert!(state.test_high_contrast());
         assert_eq!(state.test_reduce_motion_mode(), "reduced");
@@ -452,10 +479,16 @@ pub(super) fn shortcuts_accessibility_flow(cx: &mut TestAppContext, _state_root:
             Vec::<String>::new()
         );
     });
+}
 
-    cx.update_window(handle2.into(), |_, window, cx| {
+fn assert_reloaded_settings_and_open_player(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    view: &Entity<VistoraView>,
+) {
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        open_settings_from_menu(window, &view2, cx);
+        open_settings_from_menu(window, view, cx);
         window.render_frame(cx);
         scroll_comfortably_into_view(window, cx, "settings-shortcut-keys-toggle_play");
         assert_eq!(
@@ -472,11 +505,11 @@ pub(super) fn shortcuts_accessibility_flow(cx: &mut TestAppContext, _state_root:
                 .contains("Unbound")
         );
 
-        open_player_url(window, &view2, cx, PLAYER_URL);
+        open_player_url(window, view, cx, PLAYER_URL);
     })
     .expect("reloaded settings + player open failed");
     cx.run_until_parked();
-    cx.update_window(handle2.into(), |_, window, cx| {
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         let play_id = format!("search-play-{PLAYER_URL}");
         scroll_comfortably_into_view(window, cx, &play_id);
@@ -485,201 +518,233 @@ pub(super) fn shortcuts_accessibility_flow(cx: &mut TestAppContext, _state_root:
     })
     .expect("play result click failed");
     cx.run_until_parked();
+}
 
+fn enter_player_session(cx: &mut TestAppContext, view: &Entity<VistoraView>) {
     cx.update(|cx| {
         assert_eq!(
-            view2.read(cx).page(),
+            view.read(cx).page(),
             Page::Player,
             "direct URL result opens the player page"
         );
-        view2.update(cx, |view, cx| {
+        view.update(cx, |view, cx| {
             view.test_seed_live_embedded_session_state("Shortcut Flow", 12.0);
             view.test_set_live_player_chrome_visible();
             cx.notify();
         });
     });
     cx.run_until_parked();
+}
 
-    cx.update_window(handle2.into(), |_, window, cx| {
-        window.render_frame(cx);
-        focus_player_root(window, cx);
-
-        assert!(
-            view2.read(cx).player_state().playing,
-            "seeded player starts playing"
-        );
-        window.press("t", cx);
-        window.render_frame(cx);
-        assert!(
-            !view2.read(cx).player_state().playing,
-            "rebound T pauses playback"
-        );
-        window.press("space", cx);
-        window.render_frame(cx);
-        assert!(
-            !view2.read(cx).player_state().playing,
-            "old Space binding no longer toggles after rebind"
-        );
-        window.press("t", cx);
-        window.render_frame(cx);
-        assert!(
-            view2.read(cx).player_state().playing,
-            "rebound T resumes playback"
-        );
-
-        window.press("?", cx);
-        window.render_frame(cx);
-        assert!(
-            view2.read(cx).test_shortcuts_overlay_open(),
-            "? opens the shortcuts overlay"
-        );
-        let panel_id = ElementId::from("shortcuts-overlay-panel");
-        let panel = window.find(panel_id.clone());
-        assert!(panel.visible(), "overlay panel is visible");
-        assert_eq!(panel.role(), Some(Role::Dialog));
-        assert_eq!(panel.label(), Some("Keyboard shortcuts"));
-        assert_eq!(
-            panel.focused(),
-            Some(true),
-            "overlay focus moves to the panel"
-        );
-        let row_id = ElementId::from("shortcuts-overlay-row-toggle_play");
-        assert!(
-            window
-                .find_all(row_id.clone())
-                .iter()
-                .any(ElementSnapshot::visible),
-            "overlay lists TogglePlay"
-        );
-        assert_eq!(window.find(row_id).label(), Some("Play / pause: T"));
-        assert!(
-            window
-                .find_all(ElementId::from("shortcuts-overlay-row-toggle_info"))
-                .iter()
-                .all(|element| !element.visible()),
-            "unbound ToggleInfo is omitted from the overlay"
-        );
-
-        window.render_frame(cx);
-        window.scroll(
-            ElementId::from("shortcuts-overlay-scroll"),
-            ScrollDelta::Pixels(point(px(0.), px(-260.))),
-            cx,
-        );
-        window.render_frame(cx);
-        let offset = view2.read(cx).test_shortcuts_overlay_scroll_y();
-        assert!(
-            offset < -0.5,
-            "overlay content scrolls inside the existing window, offset={offset}"
-        );
-
-        window.press("escape", cx);
-        window.render_frame(cx);
-        assert!(!view2.read(cx).test_shortcuts_overlay_open());
-        assert_eq!(
-            view2.read(cx).page(),
-            Page::Player,
-            "Escape closes the overlay without leaving the player"
-        );
-        assert!(
-            window.focused(cx).is_some() && focused_endpoint_count(window) == 0,
-            "closing the overlay restores focus to the player root"
-        );
-
-        window.press("?", cx);
-        window.render_frame(cx);
-        let mut closed_with_keyboard = false;
-        for _ in 0..8 {
-            window.press("tab", cx);
-            window.render_frame(cx);
-            if focused_label(window).as_deref() == Some("Close keyboard shortcuts") {
-                window.press("enter", cx);
-                window.render_frame(cx);
-                closed_with_keyboard = true;
-                break;
-            }
-        }
-        assert!(
-            closed_with_keyboard,
-            "Tab reaches the overlay close button; focused={:?}",
-            focused_label(window)
-        );
-        assert!(!view2.read(cx).test_shortcuts_overlay_open());
-        assert_eq!(view2.read(cx).page(), Page::Player);
-        assert!(
-            window.focused(cx).is_some() && focused_endpoint_count(window) == 0,
-            "Enter on Close restores player root focus"
-        );
-
-        window.render_frame(cx);
-        for id in [
-            "player-back",
-            "player-toggle-play",
-            "player-seek-back",
-            "player-seek-forward",
-            "player-cycle-speed",
-            "player-toggle-tracks",
-            "player-toggle-options",
-            "player-toggle-mute",
-            "player-open-external",
-            "player-fullscreen",
-        ] {
-            assert_accessible_hit_target(window, id);
-        }
-        assert_eq!(window.find("player-back").description(), Some("Back (Esc)"));
-        assert_eq!(
-            window.find("player-toggle-play").description(),
-            Some("PAUSE (T)")
-        );
-        assert_eq!(
-            window.find("player-fullscreen").description(),
-            Some("Fullscreen (F)")
-        );
-
-        focus_player_root(window, cx);
-        let mut labels: Vec<String> = Vec::new();
-        for _ in 0..80 {
-            window.press("tab", cx);
-            window.render_frame(cx);
-            if let Some(label) = focused_label(window)
-                && labels.last() != Some(&label)
-            {
-                labels.push(label);
-            }
-        }
-        let position = |want: &str| labels.iter().position(|label| label == want);
-        let play_label = if view2.read(cx).player_state().playing {
-            "PAUSE"
-        } else {
-            "PLAY"
-        };
-        let back = position("Back");
-        let play = position(play_label);
-        let tracks = position("Audio & subtitles");
-        let options = position("Playback options");
-        let mute = position("Mute");
-        let fullscreen = position("Fullscreen");
-        for (name, index) in [
-            ("Back", back),
-            (play_label, play),
-            ("Audio & subtitles", tracks),
-            ("Playback options", options),
-            ("Mute", mute),
-            ("Fullscreen", fullscreen),
-        ] {
-            assert!(
-                index.is_some(),
-                "tab traversal misses {name}; labels={labels:?}"
-            );
-        }
-        assert!(
-            back < play && play < tracks && tracks < options && options < mute && mute < fullscreen,
-            "tab order follows visual/control order: labels={labels:?}"
-        );
+fn run_player_shortcut_flow(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    view: &Entity<VistoraView>,
+) {
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert_player_shortcut_rebind_and_overlay(window, view, cx);
+        assert_overlay_keyboard_close_and_player_hit_targets(window, view, cx);
+        assert_player_tab_order(window, view, cx);
     })
     .expect("player shortcut and overlay flow failed");
     cx.run_until_parked();
+}
 
+fn assert_player_shortcut_rebind_and_overlay(
+    window: &mut Window,
+    view: &Entity<VistoraView>,
+    cx: &mut gpui_kit::App,
+) {
+    window.render_frame(cx);
+    focus_player_root(window, cx);
+
+    assert!(
+        view.read(cx).player_state().playing,
+        "seeded player starts playing"
+    );
+    window.press("t", cx);
+    window.render_frame(cx);
+    assert!(
+        !view.read(cx).player_state().playing,
+        "rebound T pauses playback"
+    );
+    window.press("space", cx);
+    window.render_frame(cx);
+    assert!(
+        !view.read(cx).player_state().playing,
+        "old Space binding no longer toggles after rebind"
+    );
+    window.press("t", cx);
+    window.render_frame(cx);
+    assert!(
+        view.read(cx).player_state().playing,
+        "rebound T resumes playback"
+    );
+
+    window.press("?", cx);
+    window.render_frame(cx);
+    assert!(
+        view.read(cx).test_shortcuts_overlay_open(),
+        "? opens the shortcuts overlay"
+    );
+    let panel_id = ElementId::from("shortcuts-overlay-panel");
+    let panel = window.find(panel_id.clone());
+    assert!(panel.visible(), "overlay panel is visible");
+    assert_eq!(panel.role(), Some(Role::Dialog));
+    assert_eq!(panel.label(), Some("Keyboard shortcuts"));
+    assert_eq!(
+        panel.focused(),
+        Some(true),
+        "overlay focus moves to the panel"
+    );
+    let row_id = ElementId::from("shortcuts-overlay-row-toggle_play");
+    assert!(
+        window
+            .find_all(row_id.clone())
+            .iter()
+            .any(ElementSnapshot::visible),
+        "overlay lists TogglePlay"
+    );
+    assert_eq!(window.find(row_id).label(), Some("Play / pause: T"));
+    assert!(
+        window
+            .find_all(ElementId::from("shortcuts-overlay-row-toggle_info"))
+            .iter()
+            .all(|element| !element.visible()),
+        "unbound ToggleInfo is omitted from the overlay"
+    );
+
+    window.render_frame(cx);
+    window.scroll(
+        ElementId::from("shortcuts-overlay-scroll"),
+        ScrollDelta::Pixels(point(px(0.), px(-260.))),
+        cx,
+    );
+    window.render_frame(cx);
+    let offset = view.read(cx).test_shortcuts_overlay_scroll_y();
+    assert!(
+        offset < -0.5,
+        "overlay content scrolls inside the existing window, offset={offset}"
+    );
+
+    window.press("escape", cx);
+    window.render_frame(cx);
+    assert!(!view.read(cx).test_shortcuts_overlay_open());
+    assert_eq!(
+        view.read(cx).page(),
+        Page::Player,
+        "Escape closes the overlay without leaving the player"
+    );
+    assert!(
+        window.focused(cx).is_some() && focused_endpoint_count(window) == 0,
+        "closing the overlay restores focus to the player root"
+    );
+}
+
+fn assert_overlay_keyboard_close_and_player_hit_targets(
+    window: &mut Window,
+    view: &Entity<VistoraView>,
+    cx: &mut gpui_kit::App,
+) {
+    window.press("?", cx);
+    window.render_frame(cx);
+    let mut closed_with_keyboard = false;
+    for _ in 0..8 {
+        window.press("tab", cx);
+        window.render_frame(cx);
+        if focused_label(window).as_deref() == Some("Close keyboard shortcuts") {
+            window.press("enter", cx);
+            window.render_frame(cx);
+            closed_with_keyboard = true;
+            break;
+        }
+    }
+    assert!(
+        closed_with_keyboard,
+        "Tab reaches the overlay close button; focused={:?}",
+        focused_label(window)
+    );
+    assert!(!view.read(cx).test_shortcuts_overlay_open());
+    assert_eq!(view.read(cx).page(), Page::Player);
+    assert!(
+        window.focused(cx).is_some() && focused_endpoint_count(window) == 0,
+        "Enter on Close restores player root focus"
+    );
+
+    window.render_frame(cx);
+    for id in [
+        "player-back",
+        "player-toggle-play",
+        "player-seek-back",
+        "player-seek-forward",
+        "player-cycle-speed",
+        "player-toggle-tracks",
+        "player-toggle-options",
+        "player-toggle-mute",
+        "player-open-external",
+        "player-fullscreen",
+    ] {
+        assert_accessible_hit_target(window, id);
+    }
+    assert_eq!(window.find("player-back").description(), Some("Back (Esc)"));
+    assert_eq!(
+        window.find("player-toggle-play").description(),
+        Some("PAUSE (T)")
+    );
+    assert_eq!(
+        window.find("player-fullscreen").description(),
+        Some("Fullscreen (F)")
+    );
+}
+
+fn assert_player_tab_order(
+    window: &mut Window,
+    view: &Entity<VistoraView>,
+    cx: &mut gpui_kit::App,
+) {
+    focus_player_root(window, cx);
+    let mut labels: Vec<String> = Vec::new();
+    for _ in 0..80 {
+        window.press("tab", cx);
+        window.render_frame(cx);
+        if let Some(label) = focused_label(window)
+            && labels.last() != Some(&label)
+        {
+            labels.push(label);
+        }
+    }
+    let position = |want: &str| labels.iter().position(|label| label == want);
+    let play_label = if view.read(cx).player_state().playing {
+        "PAUSE"
+    } else {
+        "PLAY"
+    };
+    let back = position("Back");
+    let play = position(play_label);
+    let tracks = position("Audio & subtitles");
+    let options = position("Playback options");
+    let mute = position("Mute");
+    let fullscreen = position("Fullscreen");
+    for (name, index) in [
+        ("Back", back),
+        (play_label, play),
+        ("Audio & subtitles", tracks),
+        ("Playback options", options),
+        ("Mute", mute),
+        ("Fullscreen", fullscreen),
+    ] {
+        assert!(
+            index.is_some(),
+            "tab traversal misses {name}; labels={labels:?}"
+        );
+    }
+    assert!(
+        back < play && play < tracks && tracks < options && options < mute && mute < fullscreen,
+        "tab order follows visual/control order: labels={labels:?}"
+    );
+}
+
+fn assert_narrow_settings_layout(cx: &mut TestAppContext) {
     let (handle3, view3) = open_shell_window_sized(cx, 390., 820.);
     cx.update_window(handle3.into(), |_, window, cx| {
         window.render_frame(cx);
