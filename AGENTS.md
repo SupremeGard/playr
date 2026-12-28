@@ -4,6 +4,7 @@
 
 Use the installed pstack workflow for non-trivial tasks. See
 `~/.config/opencode/AGENTS.md` and `~/.config/opencode/pstack/docs/harness/opencode.md`.
+Act as controller by default and delegate execution work to `poteto-agent` subagents.
 Addy agent-skills defaults are disabled for now; project Rust and GPUI rules below still apply.
 
 <!-- Disabled for now: use pstack / poteto-mode instead.
