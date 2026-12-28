@@ -1286,7 +1286,9 @@ fn tab_wakes_hidden_player_chrome_for_keyboard_navigation(cx: &mut TestAppContex
         harness.view.update(cx, |view, cx| {
             view.player_ctl.ui.chrome_progress = 0.0;
             view.player_ctl.chrome_phase = crate::player_shell::ChromePhase::Hidden;
-            view.player_ctl.last_pointer_activity = Instant::now() - Duration::from_secs(10);
+            view.player_ctl.last_pointer_activity = Instant::now()
+                .checked_sub(Duration::from_secs(10))
+                .expect("test clock supports ten-second subtraction");
             cx.notify();
         });
     });
