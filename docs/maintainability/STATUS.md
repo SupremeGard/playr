@@ -7,8 +7,10 @@ Last updated: 2026-12-28
 
 ## Decisions taken without approval (START.md safe choices)
 
-- Bug and security fixes, including Stage 0.5, are **not implemented**. Every finding below is
-  recorded with a proposed fix; none is an approved fix yet.
+- Bug and security fixes, including Stage 0.5, are **not implemented**, except the explicitly
+  approved H4 fix (implemented 2026-12-28; see Stage 3f H4 and
+  `docs/maintainability/evidence/h4/verification.md`). Every other finding below is recorded
+  with a proposed fix; none is an approved fix yet.
 - No new dependencies, extra crates, scope expansions, behavior/message/UI changes.
 - Stage 3.5 rename to `visto` is **plan only**; keeping `playr`. Availability is not confirmed
   free everywhere the project publishes/references (npm/GitHub users/domains taken or unclear),
@@ -49,7 +51,7 @@ Last updated: 2026-12-28
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
 | 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
-| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e **DONE**; 3f **DONE (audit + proposals only)** | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; 3e moved inline tests out of seven more oversized files, inspected dead-code allowances (none removed), and deferred boundary tightening; 3f re-verified H4/M5 and added PIN audit findings with no source changes; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, `stage3d/`, `stage3e/`, and `stage3f/`. |
+| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e **DONE**; 3f **DONE (audit + proposals only)** | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; 3e moved inline tests out of seven more oversized files, inspected dead-code allowances (none removed), and deferred boundary tightening; 3f re-verified H4/M5 and added PIN audit findings with no source changes; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, `stage3d/`, `stage3e/`, and `stage3f/`; H4 **FIXED** 2026-12-28 (evidence in `docs/maintainability/evidence/h4/verification.md`). |
 | 3.5 Rename to Visto | **PLAN WRITTEN — NOT CARRIED OUT (keeping `playr`)** | [rename-plan.md](rename-plan.md); [availability evidence](evidence/stage3.5/availability.txt); [grep inventory](evidence/stage3.5/inventory.txt). Availability not free everywhere (npm/GitHub users/domains) and alias/migration tests absent, so safe choice per `temp/START.md` is to keep `playr`. |
 | 4 Prove it works | **DONE (Linux verified; macOS/Windows UNTESTED)** | Checklist `verification-checklist.md`; scripts `scripts/verify_runtime.py`, `scripts/runtime_benchmark.py`, `scripts/test_runtime_scripts.py`; Linux evidence `docs/maintainability/evidence/stage4/`; see Stage 4 section. |
 | 5 Make it easy to try | **DONE (Linux verified; macOS/Windows UNTESTED; first-run message/behavior fixes approval-gated)** | `README.md` rewrite, clean screenshots in `docs/screenshots/`, per-OS installation guidance (Linux verified, macOS/Windows UNTESTED), first-run review with live probes; evidence in `docs/maintainability/evidence/stage5/`. Documentation/evidence only: no production source, message, dependency, vendor or `temp/` changes. |
@@ -524,19 +526,31 @@ findings, and Stage 2b N1-N3 remain unfixed and approval-gated per `temp/START.m
   Actions. No new bug or security findings. Next per plan: **Stage 3f** (PIN security
   audit and proposed fixes only).
 
-## Stage 3f: PIN security audit and proposals (DONE 2026-12-28; audit + proposals only)
+## Stage 3f: PIN security audit and proposals (DONE 2026-12-28; audit + proposals only; H4 fixed separately)
 
 Scope: read-only PIN/security audit of `crates/vistora/src/services/profile/profile_service/**`,
 `state/profiles_state/**`, `app_profiles/**`, `persistence/payload.rs`,
 `pages/settings/{pin,profiles}.rs`, `crates/playr/src/backup.rs` (context), relevant history
 containment/quarantine helpers, and docs. No Rust code, tests, Cargo files, dependencies,
-`vendor/`, `temp/`, or unsafe/FFI changed; no commits or pushes. All fixes below are
-unimplemented and approval-gated per `temp/START.md`. Evidence:
+`vendor/`, `temp/`, or unsafe/FFI changed in the Stage 3f audit; no commits or pushes.
+Update 2026-12-28: the approved H4 fix is implemented separately (`store/metadata.rs` and
+tests; evidence in `docs/maintainability/evidence/h4/verification.md`). All other fixes below
+remain unimplemented and approval-gated per `temp/START.md`. Stage 3f audit evidence:
 `docs/maintainability/evidence/stage3f/verification.md`.
 
 ### Verified/adjusted Stage 0 findings
 
-**H4 — VERIFIED, High (unchanged): PIN gate fails open on corrupt/unreadable profile metadata.**
+**H4 — FIXED (approved, 2026-12-28): PIN gate fails open on corrupt/unreadable profile metadata.**
+- **Status: FIXED.** Implemented in
+  `crates/vistora/src/services/profile/profile_service/store/metadata.rs`: only `NotFound`
+  maps to `PinCredential::None`; malformed/non-object/invalid-UTF-8 metadata quarantines with
+  an owner-only `profile.json.corrupt` marker and returns `PinStatus::Corrupt`; permission and
+  other read errors return `Corrupt` without moving the file; `write_metadata` clears the
+  marker after a successful rewrite so explicit `set_pin_in` reset recovers while
+  rename/avatar preserve corrupt state; boot gates on corrupt metadata across restart. New
+  tests cover malformed JSON, wrong top-level JSON types, unreadable metadata (Unix), missing
+  metadata still unprotected, quarantine persistence, and locked boot. H4 only; 3f-1..3f-4
+  remain unfixed. Evidence: `docs/maintainability/evidence/h4/verification.md`.
 - `services/profile/profile_service/store/metadata.rs:154-169`: `read_metadata` maps malformed
   JSON or non-object JSON (`158-161`), invalid UTF-8/`InvalidData` (`163-166`), and every other
   read error including permission denied (`167`) to `Metadata::default()`. There is no
@@ -899,8 +913,8 @@ checked and consistent); no commits or pushes.
     status toast (`crates/vistora/src/app_boot.rs:166`, `app.rs:205-230`,
     `app_helpers.rs:38`, `state/profiles_state/boot.rs:122-134`) while the shell opens
     boot-blocked and empty (`app_boot.rs:95-105`, `app_render/overlays.rs:266-282`). Proposed:
-    persistent boot-error panel/overlay with recovery actions + UI test. H4/3f-3 remain
-    separate unfixed security items.
+    persistent boot-error panel/overlay with recovery actions + UI test. H4 is fixed
+    separately (2026-12-28); 3f-3 remains a separate unfixed security item.
   - **FR-4 (Medium):** Home/Explore/TV-shows/Local Library empty-state copy says add folders
     under/in Local Library (`pages/home_sections.rs:231-241`, `pages/explore/local.rs:102-113`,
     `pages/tv_shows/local.rs:257-264`, `pages/library.rs:84-95`), but folder editing is only in
@@ -1038,7 +1052,9 @@ None found.
 - Recommendation: moderate resolved metadata/output before playback or fail closed on probe
   failure; add test for probe failure followed by successful fetch.
 
-**H4. VISTORA PIN gate fails open on corrupt/unreadable profile metadata.**
+**H4. VISTORA PIN gate fails open on corrupt/unreadable profile metadata. — FIXED (2026-12-28)**
+- Status: fixed in `crates/vistora/src/services/profile/profile_service/store/metadata.rs`
+  (approved H4 fix); see Stage 3f H4 and `docs/maintainability/evidence/h4/verification.md`.
 - File: `crates/playr-vistora/src/services/profile/profile_service/store/metadata.rs:154-168`,
   `services/profile/profile_service/model.rs:190-199`, `services/profile/profile_service/pin.rs:138-146`,
   `state/profiles_state/boot.rs:69-83`, `store/pin_store.rs:43-52`, `app_profiles/pin_gate.rs:76-78`.

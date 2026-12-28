@@ -111,6 +111,39 @@ fn boot_plan_corrupt_pin_fails_closed_with_damaged_message() {
 }
 
 #[test]
+fn boot_plan_corrupt_metadata_json_fails_closed_across_restart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let _state_home = StateHomeGuard::set(dir.path());
+    let playr_dir = dir.path().join("playr");
+    std::fs::create_dir_all(&playr_dir).expect("state dir");
+    std::fs::write(playr_dir.join("vistora-settings.json"), r#"{"profile":""}"#)
+        .expect("seed settings");
+    std::fs::write(playr_dir.join("profile.json"), "{not valid json")
+        .expect("seed corrupt profile metadata");
+
+    for attempt in 0..2 {
+        let plan = ProfilesState::boot_plan(visibility_service::VisibilityPolicy::new(
+            visibility_service::Visibility::Enforce,
+        ));
+
+        assert_eq!(plan.phase(), BootPhase::Locked, "attempt {attempt}");
+        let gate = plan.pin_gate.as_ref().expect("corrupt metadata gates");
+        assert!(
+            gate.corrupt,
+            "corrupt metadata fails closed on attempt {attempt}"
+        );
+        assert_eq!(
+            gate.message.as_deref(),
+            Some("This profile's PIN data is damaged and it stays locked.")
+        );
+        assert_eq!(plan.current_profile.pin_status, PinStatus::Corrupt);
+        assert!(plan.gated(), "no state loads while corrupt and locked");
+        assert!(plan.initial_recents.is_empty(), "recents stay empty");
+        assert!(plan.initial_watchlist.is_empty(), "watchlist stays empty");
+    }
+}
+
+#[test]
 fn boot_plan_unlocked_derives_ctx_once_and_loads_from_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let _state_home = StateHomeGuard::set(dir.path());

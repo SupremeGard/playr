@@ -149,22 +149,58 @@ pub(crate) fn load_in(
     Ok(metadata.profile_for(&slug))
 }
 
-/// Read and sanitize metadata at `path`; corrupt content is quarantined so
-/// the next save cannot destroy the only copy.
+/// Synthetic invalid `pin_phc` written when metadata rewritten after a
+/// whole-file corruption: it keeps the profile's `PinStatus::Corrupt`
+/// state without fabricating a usable credential.
+const CORRUPT_METADATA_PIN: &str = "<corrupt metadata>";
+
+fn corrupt_marker_path(path: &Path) -> PathBuf {
+    let mut marker = path.as_os_str().to_os_string();
+    marker.push(".corrupt");
+    PathBuf::from(marker)
+}
+
+fn corrupt_metadata() -> Metadata {
+    Metadata {
+        pin: PinCredential::Corrupt(Value::String(CORRUPT_METADATA_PIN.to_string())),
+        ..Metadata::default()
+    }
+}
+
+fn quarantine_corrupt_metadata(path: &Path) -> Metadata {
+    let marker = corrupt_marker_path(path);
+    let marker_written = fs::symlink_metadata(&marker).is_ok()
+        || playr::backend::util::atomic_write_unique(
+            &marker,
+            b"corrupt profile metadata\n",
+            playr::backend::util::FileMode::OwnerOnly,
+        )
+        .is_ok();
+    if marker_written {
+        history::quarantine_corrupt(path);
+    }
+    corrupt_metadata()
+}
+
+/// Read and sanitize metadata at `path`. Missing metadata is an
+/// unprotected new profile; corrupt or unreadable metadata fails closed
+/// as `Corrupt`. Corrupt files are quarantined with a marker so later
+/// reads stay locked instead of treating the missing file as a new
+/// unprotected profile.
 pub(crate) fn read_metadata(path: &Path) -> Metadata {
+    if fs::symlink_metadata(corrupt_marker_path(path)).is_ok() {
+        return corrupt_metadata();
+    }
     match fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(value) if value.is_object() => metadata_from_json(&value),
-            Ok(_) | Err(_) => {
-                history::quarantine_corrupt(path);
-                Metadata::default()
-            }
+            Ok(_) | Err(_) => quarantine_corrupt_metadata(path),
         },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Metadata::default(),
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-            history::quarantine_corrupt(path);
-            Metadata::default()
+            quarantine_corrupt_metadata(path)
         }
-        Err(_) => Metadata::default(),
+        Err(_) => corrupt_metadata(),
     }
 }
 
@@ -181,6 +217,11 @@ pub(crate) fn write_metadata(path: &Path, metadata: &Metadata) -> Result<()> {
         format!("{text}\n").as_bytes(),
         playr::backend::util::FileMode::OwnerOnly,
     )?;
+    match fs::remove_file(corrupt_marker_path(path)) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
     Ok(())
 }
 

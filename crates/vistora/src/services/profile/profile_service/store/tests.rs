@@ -192,12 +192,160 @@ fn corrupt_profile_json_is_quarantined_not_overwritten() {
     let loaded = load_in(&canonical, &profiles, "alice").expect("load alice");
     assert_eq!(loaded.display_name, "");
     assert_eq!(loaded.avatar, Avatar::Orbit);
+    assert_eq!(loaded.pin_status, PinStatus::Corrupt);
+    assert!(loaded.pin_status.requires_unlock());
     assert!(!path.exists(), "corrupt metadata moved aside");
     assert_eq!(backup_names(&alice).len(), 1, "exactly one quarantine copy");
+
+    let reloaded = load_in(&canonical, &profiles, "alice").expect("reload alice");
+    assert_eq!(
+        reloaded.pin_status,
+        PinStatus::Corrupt,
+        "quarantining corrupt metadata must keep the profile locked"
+    );
+    assert_eq!(
+        verify_pin_in(&canonical, &profiles, "alice", "anything").expect("verify"),
+        PinVerify::Corrupt
+    );
 
     assert_eq!(backup_names(&alice).len(), 1);
     let _ = list_in(&canonical, &profiles);
     assert_eq!(backup_names(&alice).len(), 1);
+}
+
+#[test]
+fn malformed_json_metadata_is_corrupt_and_quarantine_keeps_it_locked() {
+    let (_dir, canonical, profiles) = layout();
+    create_in(&canonical, &profiles, "alice", "Alice", Avatar::Orbit).expect("create");
+    let alice = profiles.join("alice");
+    let path = alice.join(PROFILE_METADATA_FILE);
+    fs::write(&path, "{not valid json").expect("write malformed metadata");
+
+    let loaded = load_in(&canonical, &profiles, "alice").expect("load");
+    assert_eq!(loaded.pin_status, PinStatus::Corrupt);
+    assert!(loaded.pin_status.requires_unlock());
+    assert_eq!(
+        verify_pin_in(&canonical, &profiles, "alice", "1234").expect("verify"),
+        PinVerify::Corrupt
+    );
+    assert!(!path.exists(), "malformed metadata moved aside");
+    assert_eq!(backup_names(&alice).len(), 1, "original data preserved");
+
+    let reloaded = load_in(&canonical, &profiles, "alice").expect("reload");
+    assert_eq!(
+        reloaded.pin_status,
+        PinStatus::Corrupt,
+        "quarantine must not turn the profile into a new unprotected one"
+    );
+    assert_eq!(backup_names(&alice).len(), 1, "no repeat quarantine");
+
+    let renamed = rename_in(&canonical, &profiles, "alice", "Alice Renamed").expect("rename");
+    assert_eq!(renamed.pin_status, PinStatus::Corrupt);
+    let after_rename = load_in(&canonical, &profiles, "alice").expect("load after rename");
+    assert_eq!(after_rename.pin_status, PinStatus::Corrupt);
+    assert_eq!(after_rename.display_name, "Alice Renamed");
+
+    let reset = set_pin_in(&canonical, &profiles, "alice", "2468").expect("reset pin");
+    assert_eq!(reset.pin_status, PinStatus::Protected);
+    assert_eq!(
+        verify_pin_in(&canonical, &profiles, "alice", "2468").expect("verify reset"),
+        PinVerify::Correct
+    );
+    assert_eq!(
+        load_in(&canonical, &profiles, "alice")
+            .expect("reload reset")
+            .pin_status,
+        PinStatus::Protected
+    );
+}
+
+#[test]
+fn wrong_top_level_json_type_metadata_is_corrupt() {
+    for payload in ["[]", "\"alice\"", "42", "null", "true"] {
+        let (_dir, canonical, profiles) = layout();
+        create_in(&canonical, &profiles, "alice", "Alice", Avatar::Orbit).expect("create");
+        let alice = profiles.join("alice");
+        let path = alice.join(PROFILE_METADATA_FILE);
+        fs::write(&path, payload).expect("write wrong shape");
+
+        let loaded = load_in(&canonical, &profiles, "alice").expect("load");
+        assert_eq!(loaded.pin_status, PinStatus::Corrupt, "payload {payload}");
+        assert!(loaded.pin_status.requires_unlock(), "payload {payload}");
+        assert_eq!(
+            verify_pin_in(&canonical, &profiles, "alice", "anything").expect("verify"),
+            PinVerify::Corrupt,
+            "payload {payload}"
+        );
+        let reloaded = load_in(&canonical, &profiles, "alice").expect("reload");
+        assert_eq!(
+            reloaded.pin_status,
+            PinStatus::Corrupt,
+            "reload after quarantine for payload {payload}"
+        );
+        assert_eq!(backup_names(&alice).len(), 1, "payload {payload}");
+    }
+}
+
+#[test]
+fn missing_metadata_is_unprotected() {
+    let (_dir, canonical, profiles) = layout();
+    fs::create_dir_all(profiles.join("alice")).expect("mkdir alice");
+
+    let named = load_in(&canonical, &profiles, "alice").expect("load named");
+    assert_eq!(named.pin_status, PinStatus::Unprotected);
+    assert!(!named.pin_status.requires_unlock());
+    assert_eq!(
+        verify_pin_in(&canonical, &profiles, "alice", "anything").expect("verify named"),
+        PinVerify::Unprotected
+    );
+
+    let default = load_in(&canonical, &profiles, DEFAULT_PROFILE_SLUG).expect("load default");
+    assert_eq!(default.pin_status, PinStatus::Unprotected);
+    assert!(!default.pin_status.requires_unlock());
+    assert_eq!(backup_names(&profiles.join("alice")).len(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_metadata_is_corrupt_and_not_quarantined() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (_dir, canonical, profiles) = layout();
+    create_in(&canonical, &profiles, "alice", "Alice", Avatar::Orbit).expect("create");
+    set_pin_in(&canonical, &profiles, "alice", "1357").expect("set pin");
+    let alice = profiles.join("alice");
+    let path = alice.join(PROFILE_METADATA_FILE);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("deny read");
+
+    let loaded = load_in(&canonical, &profiles, "alice").expect("load");
+    assert_eq!(
+        loaded.pin_status,
+        PinStatus::Corrupt,
+        "unreadable metadata must fail closed"
+    );
+    assert!(loaded.pin_status.requires_unlock());
+    assert_eq!(
+        verify_pin_in(&canonical, &profiles, "alice", "1357").expect("verify"),
+        PinVerify::Corrupt
+    );
+    assert!(path.exists(), "unreadable metadata is not moved or removed");
+    assert_eq!(
+        backup_names(&alice).len(),
+        0,
+        "read error is not quarantined"
+    );
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("restore read");
+    assert_eq!(
+        load_in(&canonical, &profiles, "alice")
+            .expect("reload")
+            .pin_status,
+        PinStatus::Protected
+    );
+    assert_eq!(
+        verify_pin_in(&canonical, &profiles, "alice", "1357").expect("verify restored"),
+        PinVerify::Correct
+    );
 }
 
 #[test]
