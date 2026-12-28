@@ -150,6 +150,12 @@ impl Drop for PreviewWorker {
     }
 }
 
+struct WorkerChannels {
+    commands: Receiver<WorkerCommand>,
+    stop: Arc<AtomicBool>,
+    wake: Arc<UpdateWake>,
+}
+
 struct PreviewEngine {
     // The render context must be freed before the mpv core handle drops.
     render_context: SwRenderContext,
@@ -178,11 +184,9 @@ impl PreviewEngine {
         &mut self,
         path: &str,
         request: PreviewDecodeRequest,
-        commands: &Receiver<WorkerCommand>,
-        stop: &AtomicBool,
-        wake: &UpdateWake,
+        channels: &WorkerChannels,
     ) -> JobOutcome {
-        match poll_control(commands, stop) {
+        match poll_control(channels) {
             Control::Continue => {}
             Control::Newer(newer) => return JobOutcome::Superseded(newer),
             Control::Stop => return JobOutcome::Stopped,
@@ -192,15 +196,15 @@ impl PreviewEngine {
             Err(error) => return JobOutcome::Failed(error),
         };
         if self.loaded_path.as_deref() != Some(path) {
-            match self.load_file(path, commands, stop, wake) {
+            match self.load_file(path, channels) {
                 Step::Done(()) => {}
                 Step::Newer(newer) => return JobOutcome::Superseded(newer),
                 Step::Stopped => return JobOutcome::Stopped,
                 Step::Failed(error) => return JobOutcome::Failed(error),
             }
         }
-        match self.capture_at(request.time_secs, layout, commands, stop, wake) {
-            Step::Done(frame) => match poll_control(commands, stop) {
+        match self.capture_at(request.time_secs, layout, channels) {
+            Step::Done(frame) => match poll_control(channels) {
                 Control::Continue => JobOutcome::Frame(frame),
                 Control::Newer(newer) => JobOutcome::Superseded(newer),
                 Control::Stop => JobOutcome::Stopped,
@@ -211,13 +215,7 @@ impl PreviewEngine {
         }
     }
 
-    fn load_file(
-        &mut self,
-        path: &str,
-        commands: &Receiver<WorkerCommand>,
-        stop: &AtomicBool,
-        wake: &UpdateWake,
-    ) -> Step<()> {
+    fn load_file(&mut self, path: &str, channels: &WorkerChannels) -> Step<()> {
         self.loaded_path = None;
         if let Err(error) = self.mpv.command(&["loadfile", path, "replace"]) {
             return Step::Failed(format!("preview loadfile failed: {error}"));
@@ -227,7 +225,7 @@ impl PreviewEngine {
         }
         let deadline = Instant::now() + LOAD_TIMEOUT;
         loop {
-            match poll_control(commands, stop) {
+            match poll_control(channels) {
                 Control::Continue => {}
                 Control::Newer(newer) => return Step::Newer(newer),
                 Control::Stop => return Step::Stopped,
@@ -264,7 +262,7 @@ impl PreviewEngine {
             if Instant::now() >= deadline {
                 return Step::Failed("timed out loading preview source".to_string());
             }
-            wake.wait_timeout(STEP_WAIT);
+            channels.wake.wait_timeout(STEP_WAIT);
         }
     }
 
@@ -291,9 +289,7 @@ impl PreviewEngine {
         &mut self,
         target_secs: f64,
         layout: FrameLayout,
-        commands: &Receiver<WorkerCommand>,
-        stop: &AtomicBool,
-        wake: &UpdateWake,
+        channels: &WorkerChannels,
     ) -> Step<PreviewFrame> {
         while self.mpv.next_event(0.0).is_some() {}
         let _ = self.render_context.update();
@@ -305,7 +301,7 @@ impl PreviewEngine {
         let mut saw_restart = false;
         let mut frame_ready = false;
         loop {
-            match poll_control(commands, stop) {
+            match poll_control(channels) {
                 Control::Continue => {}
                 Control::Newer(newer) => return Step::Newer(newer),
                 Control::Stop => return Step::Stopped,
@@ -343,7 +339,7 @@ impl PreviewEngine {
                 }
                 return Step::Failed("timed out decoding preview frame".to_string());
             }
-            wake.wait_timeout(STEP_WAIT);
+            channels.wake.wait_timeout(STEP_WAIT);
         }
         let mut buffer = match RenderBuffer::new_zeroed(layout.frame_bytes(), SW_ALIGNMENT) {
             Ok(buffer) => buffer,
@@ -367,13 +363,13 @@ impl PreviewEngine {
     }
 }
 
-fn poll_control(commands: &Receiver<WorkerCommand>, stop: &AtomicBool) -> Control {
-    if stop.load(Ordering::Acquire) {
+fn poll_control(channels: &WorkerChannels) -> Control {
+    if channels.stop.load(Ordering::Acquire) {
         return Control::Stop;
     }
     let mut newest = None;
     loop {
-        match commands.try_recv() {
+        match channels.commands.try_recv() {
             Ok(WorkerCommand::Decode(request)) => newest = Some(request),
             #[cfg(test)]
             Ok(WorkerCommand::Batch(requests)) => {
@@ -470,20 +466,14 @@ where
     let (commands_tx, commands_rx) = mpsc::channel::<WorkerCommand>();
     let stop = Arc::new(AtomicBool::new(false));
     let wake = Arc::new(UpdateWake::new());
-    let thread_stop = Arc::clone(&stop);
-    let thread_wake = Arc::clone(&wake);
+    let channels = WorkerChannels {
+        commands: commands_rx,
+        stop: Arc::clone(&stop),
+        wake: Arc::clone(&wake),
+    };
     let thread = thread::Builder::new()
         .name("vistora-preview-decode".to_string())
-        .spawn(move || {
-            run_worker_with(
-                path,
-                commands_rx,
-                thread_stop,
-                thread_wake,
-                output_tx,
-                create_engine,
-            );
-        })
+        .spawn(move || run_worker_with(path, channels, output_tx, create_engine))
         .map_err(|error| format!("could not start preview worker: {error}"))?;
     Ok((
         PreviewWorker {
@@ -498,15 +488,13 @@ where
 
 fn run_worker_with<F>(
     path: String,
-    commands: Receiver<WorkerCommand>,
-    stop: Arc<AtomicBool>,
-    wake: Arc<UpdateWake>,
+    channels: WorkerChannels,
     output: async_util::Sender<PreviewWorkerOutput>,
     create_engine: F,
 ) where
     F: FnOnce(Arc<UpdateWake>) -> Result<PreviewEngine, String>,
 {
-    let mut engine = match create_engine(Arc::clone(&wake)) {
+    let mut engine = match create_engine(Arc::clone(&channels.wake)) {
         Ok(engine) => engine,
         Err(error) => {
             tracing::warn!(%error, "native timeline preview engine unavailable");
@@ -514,12 +502,12 @@ fn run_worker_with<F>(
         }
     };
     'worker: loop {
-        if stop.load(Ordering::Acquire) {
+        if channels.stop.load(Ordering::Acquire) {
             break;
         }
         let mut next = None;
         loop {
-            match commands.try_recv() {
+            match channels.commands.try_recv() {
                 Ok(WorkerCommand::Decode(request)) => next = Some(request),
                 #[cfg(test)]
                 Ok(WorkerCommand::Batch(requests)) => {
@@ -533,7 +521,7 @@ fn run_worker_with<F>(
         }
         let mut job = match next {
             Some(job) => job,
-            None => match commands.recv() {
+            None => match channels.commands.recv() {
                 Ok(WorkerCommand::Decode(request)) => request,
                 #[cfg(test)]
                 Ok(WorkerCommand::Batch(requests)) => {
@@ -548,7 +536,7 @@ fn run_worker_with<F>(
         'jobs: loop {
             let generation = job.generation;
             let time_secs = job.time_secs;
-            match engine.process(&path, job, &commands, &stop, &wake) {
+            match engine.process(&path, job, &channels) {
                 JobOutcome::Frame(frame) => {
                     let decoded = DecodedPreview {
                         generation,

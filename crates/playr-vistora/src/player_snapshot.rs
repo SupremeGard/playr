@@ -470,10 +470,6 @@ fn parse_snapshot_media_info(state: &serde_json::Value) -> Option<MediaInfo> {
         .map(|info| info.sanitized())
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "snapshot reconciliation applies native track, chapter, audio, and transport fields in one pass"
-)]
 pub(crate) fn reconcile_player_snapshot_fields(
     state: &mut PlayerUiState,
     snapshot: &PlayerSnapshot,
@@ -481,6 +477,25 @@ pub(crate) fn reconcile_player_snapshot_fields(
     rate: &mut f32,
     sync_prefs: bool,
 ) {
+    let snapshot_tracks_have_subtitles = reconcile_snapshot_tracks(state, snapshot);
+    if let Some(chapters) = &snapshot.chapters {
+        state.chapters.clone_from(chapters);
+    }
+    reconcile_snapshot_secondary_subtitle(state, snapshot.secondary_subtitle);
+    if let Some(media_info) = &snapshot.media_info {
+        state.media_info.clone_from(media_info);
+    }
+    state.audio_observed = AudioObserved {
+        device: snapshot.audio_device.clone(),
+        devices: snapshot.audio_devices.clone(),
+    };
+    if sync_prefs {
+        reconcile_snapshot_preferences(state, snapshot, rate, snapshot_tracks_have_subtitles);
+    }
+    reconcile_snapshot_ended(state, snapshot, completed, rate);
+}
+
+fn reconcile_snapshot_tracks(state: &mut PlayerUiState, snapshot: &PlayerSnapshot) -> bool {
     let snapshot_tracks_have_subtitles = snapshot
         .tracks
         .as_ref()
@@ -505,10 +520,14 @@ pub(crate) fn reconcile_player_snapshot_fields(
             state.subtitle_available = true;
         }
     }
-    if let Some(chapters) = &snapshot.chapters {
-        state.chapters.clone_from(chapters);
-    }
-    match snapshot.secondary_subtitle {
+    snapshot_tracks_have_subtitles
+}
+
+fn reconcile_snapshot_secondary_subtitle(
+    state: &mut PlayerUiState,
+    secondary_subtitle: SecondarySubtitleSnapshot,
+) {
+    match secondary_subtitle {
         SecondarySubtitleSnapshot::Unreported => {}
         SecondarySubtitleSnapshot::Off => {
             state.secondary_subtitle_track = None;
@@ -519,56 +538,63 @@ pub(crate) fn reconcile_player_snapshot_fields(
             state.session_overrides.secondary_subtitle_track = Some(track_id);
         }
     }
-    if let Some(media_info) = &snapshot.media_info {
-        state.media_info.clone_from(media_info);
+}
+
+fn reconcile_snapshot_preferences(
+    state: &mut PlayerUiState,
+    snapshot: &PlayerSnapshot,
+    rate: &mut f32,
+    snapshot_tracks_have_subtitles: bool,
+) {
+    if let Some(volume) = snapshot.volume
+        && volume.is_finite()
+    {
+        state.volume = volume.clamp(0.0, 1.0);
     }
-    state.audio_observed = AudioObserved {
-        device: snapshot.audio_device.clone(),
-        devices: snapshot.audio_devices.clone(),
-    };
-    if sync_prefs {
-        if let Some(volume) = snapshot.volume
-            && volume.is_finite()
-        {
-            state.volume = volume.clamp(0.0, 1.0);
-        }
-        if let Some(muted) = snapshot.muted {
-            state.muted = muted;
-        }
-        if let Some(new_rate) = snapshot.rate
-            && new_rate.is_finite()
-            && new_rate > 0.0
-        {
-            *rate = new_rate;
-            state.speed = clamp_speed(new_rate);
-        }
-        if let Some(count) = snapshot.audio_count {
-            state.audio_track_count = count;
-        }
-        if let Some(active) = snapshot.audio_active {
-            state.audio_active = Some(active);
-        }
-        if snapshot.tracks.is_none()
-            && let Some(index) = snapshot.subtitle_active
-        {
-            state.selected_subtitle_track = state
-                .tracks
-                .iter()
-                .filter(|track| track.kind == TrackKind::Subtitle)
-                .nth(index)
-                .map(|track| track.id);
-        }
-        if snapshot.subtitle_available == Some(true) || snapshot_tracks_have_subtitles {
-            state.subtitle_available = true;
-        }
-        let subtitle_track_known = snapshot.subtitle_available == Some(true)
-            || snapshot.subtitle_count.is_some_and(|count| count > 0)
-            || snapshot.subtitle_active.is_some()
-            || snapshot_tracks_have_subtitles;
-        if subtitle_track_known && let Some(visible) = snapshot.subtitle_visible {
-            state.subtitles_enabled = visible;
-        }
+    if let Some(muted) = snapshot.muted {
+        state.muted = muted;
     }
+    if let Some(new_rate) = snapshot.rate
+        && new_rate.is_finite()
+        && new_rate > 0.0
+    {
+        *rate = new_rate;
+        state.speed = clamp_speed(new_rate);
+    }
+    if let Some(count) = snapshot.audio_count {
+        state.audio_track_count = count;
+    }
+    if let Some(active) = snapshot.audio_active {
+        state.audio_active = Some(active);
+    }
+    if snapshot.tracks.is_none()
+        && let Some(index) = snapshot.subtitle_active
+    {
+        state.selected_subtitle_track = state
+            .tracks
+            .iter()
+            .filter(|track| track.kind == TrackKind::Subtitle)
+            .nth(index)
+            .map(|track| track.id);
+    }
+    if snapshot.subtitle_available == Some(true) || snapshot_tracks_have_subtitles {
+        state.subtitle_available = true;
+    }
+    let subtitle_track_known = snapshot.subtitle_available == Some(true)
+        || snapshot.subtitle_count.is_some_and(|count| count > 0)
+        || snapshot.subtitle_active.is_some()
+        || snapshot_tracks_have_subtitles;
+    if subtitle_track_known && let Some(visible) = snapshot.subtitle_visible {
+        state.subtitles_enabled = visible;
+    }
+}
+
+fn reconcile_snapshot_ended(
+    state: &mut PlayerUiState,
+    snapshot: &PlayerSnapshot,
+    completed: &mut bool,
+    rate: &mut f32,
+) {
     if let Some(ended) = snapshot.ended {
         if ended != *completed {
             tracing::debug!(

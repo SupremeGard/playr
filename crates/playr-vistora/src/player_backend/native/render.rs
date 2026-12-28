@@ -869,78 +869,86 @@ fn run_wayland_gpu_thread(
         Err(error) => return report_ready(&context.ready_tx, Err(error)),
     };
     report_ready(&context.ready_tx, Ok(()))?;
-    let result = run_wayland_gpu_loop(
-        &context,
-        &mut presenter,
-        &render_context,
-        &surface,
-        &gate,
-        &target,
-        &fence,
-    );
+    let gpu = WaylandGpuLoop {
+        thread: &context,
+        presenter: &mut presenter,
+        render_context: &render_context,
+        surface: &surface,
+        gate: &gate,
+        target: &target,
+        fence: &fence,
+    };
+    let result = gpu.run();
     drop(render_context);
     drop(presenter);
     result
 }
 
 #[cfg(target_os = "linux")]
-fn run_wayland_gpu_loop(
-    context: &ThreadContext,
-    presenter: &mut EglPresenter,
-    render_context: &GlRenderContext,
-    surface: &SharedSurface,
-    gate: &GpuFrameGate,
-    target: &RenderTarget,
-    fence: &SourceFence,
-) -> Result<(), String> {
-    let mut active = None;
-    let mut force_render = false;
-    let mut rendered_epoch = None;
-    while !context.stop.load(Ordering::Acquire) {
-        context.wake.wait_timeout(RENDER_WAIT);
-        if context.stop.load(Ordering::Acquire) {
-            break;
-        }
-        let desired = target.get();
-        let size = if active == Some(desired) {
-            desired
-        } else {
-            let had_current_frame = rendered_epoch.is_some_and(|epoch| fence.is_current(epoch));
-            match presenter.begin(desired.width(), desired.height()) {
-                Ok(()) => {
-                    active = Some(desired);
-                    force_render = had_current_frame;
-                    desired
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        width = desired.width(),
-                        height = desired.height(),
-                        "native GPU render target resize rejected"
-                    );
-                    let previous = active.unwrap_or(RenderTargetSize::FALLBACK);
-                    if desired == previous || !target.fallback_to(previous) {
-                        return Err(error);
-                    }
-                    continue;
-                }
+struct WaylandGpuLoop<'a> {
+    thread: &'a ThreadContext,
+    presenter: &'a mut EglPresenter,
+    render_context: &'a GlRenderContext,
+    surface: &'a SharedSurface,
+    gate: &'a GpuFrameGate,
+    target: &'a RenderTarget,
+    fence: &'a SourceFence,
+}
+
+#[cfg(target_os = "linux")]
+impl WaylandGpuLoop<'_> {
+    fn run(self) -> Result<(), String> {
+        let mut active = None;
+        let mut force_render = false;
+        let mut rendered_epoch = None;
+        while !self.thread.stop.load(Ordering::Acquire) {
+            self.thread.wake.wait_timeout(RENDER_WAIT);
+            if self.thread.stop.load(Ordering::Acquire) {
+                break;
             }
-        };
-        let epoch = fence.current();
-        let flags = render_context.update();
-        if flags & render_update_frame_flag() == 0 && !force_render {
-            continue;
+            let desired = self.target.get();
+            let size = if active == Some(desired) {
+                desired
+            } else {
+                let had_current_frame =
+                    rendered_epoch.is_some_and(|epoch| self.fence.is_current(epoch));
+                match self.presenter.begin(desired.width(), desired.height()) {
+                    Ok(()) => {
+                        active = Some(desired);
+                        force_render = had_current_frame;
+                        desired
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            width = desired.width(),
+                            height = desired.height(),
+                            "native GPU render target resize rejected"
+                        );
+                        let previous = active.unwrap_or(RenderTargetSize::FALLBACK);
+                        if desired == previous || !self.target.fallback_to(previous) {
+                            return Err(error);
+                        }
+                        continue;
+                    }
+                }
+            };
+            let epoch = self.fence.current();
+            let flags = self.render_context.update();
+            if flags & render_update_frame_flag() == 0 && !force_render {
+                continue;
+            }
+            self.render_context
+                .render_to_default_framebuffer(size.width_i32(), size.height_i32())?;
+            force_render = false;
+            if !self.fence.is_current(epoch) {
+                continue;
+            }
+            if self.presenter.present(self.surface) {
+                rendered_epoch = Some(epoch);
+                self.gate.mark_presented(epoch);
+            }
         }
-        render_context.render_to_default_framebuffer(size.width_i32(), size.height_i32())?;
-        force_render = false;
-        if !fence.is_current(epoch) {
-            continue;
-        }
-        if presenter.present(surface) {
-            rendered_epoch = Some(epoch);
-            gate.mark_presented(epoch);
-        }
+        Ok(())
     }
-    Ok(())
 }

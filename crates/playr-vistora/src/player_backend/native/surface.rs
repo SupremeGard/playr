@@ -164,6 +164,15 @@ pub(crate) struct NativeSurface {
     failure: Arc<FatalSlot>,
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) struct WaylandGpuSurfaceInit {
+    pub(crate) surface: Rc<WaylandVideoSurface>,
+    pub(crate) presented_epoch: Arc<AtomicU64>,
+    pub(crate) fence: Arc<SourceFence>,
+    pub(crate) signal: FrameSignalReceiver,
+    pub(crate) failure: Arc<FatalSlot>,
+}
+
 impl NativeSurface {
     pub(crate) fn new(
         cx: &mut Context<Self>,
@@ -195,14 +204,14 @@ impl NativeSurface {
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn new_wayland_gpu(
-        cx: &mut Context<Self>,
-        surface: Rc<WaylandVideoSurface>,
-        presented_epoch: Arc<AtomicU64>,
-        fence: Arc<SourceFence>,
-        signal: FrameSignalReceiver,
-        failure: Arc<FatalSlot>,
-    ) -> Self {
+    pub(crate) fn new_wayland_gpu(cx: &mut Context<Self>, init: WaylandGpuSurfaceInit) -> Self {
+        let WaylandGpuSurfaceInit {
+            surface,
+            presented_epoch,
+            fence,
+            signal,
+            failure,
+        } = init;
         let task = cx.spawn(async move |this, cx| {
             while signal.recv().await {
                 if this.update(cx, |_surface, cx| cx.notify()).is_err() {

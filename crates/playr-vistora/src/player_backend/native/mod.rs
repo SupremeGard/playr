@@ -52,6 +52,8 @@ use session::{
     FatalSlot, NativeCommand, NativeFailure, NativeSource, SessionConfig, SessionHandle,
 };
 use sizing::{FrameLayout, RenderTargetSize};
+#[cfg(target_os = "linux")]
+use surface::WaylandGpuSurfaceInit;
 use surface::{NativeSurface, NativeTexture};
 #[cfg(target_os = "linux")]
 use wayland_video::WaylandVideoSurface;
@@ -222,11 +224,13 @@ impl NativeBackend {
         let surface = cx.new(|cx| {
             NativeSurface::new_wayland_gpu(
                 cx,
-                surface_gpu,
-                presented,
-                fence,
-                signal_rx,
-                surface_fatal,
+                WaylandGpuSurfaceInit {
+                    surface: surface_gpu,
+                    presented_epoch: presented,
+                    fence,
+                    signal: signal_rx,
+                    failure: surface_fatal,
+                },
             )
         });
         self.gpu_surface = Some(gpu_surface);

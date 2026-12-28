@@ -35,26 +35,34 @@ pub(crate) enum VideoPlanOutcome {
     },
 }
 
-pub(crate) fn reconcile_video_plan_attempt<D, F>(
+pub(crate) struct VideoPlanCallbacks<D, F> {
+    set_decode: D,
+    set_filters: F,
+}
+
+impl<D, F> VideoPlanCallbacks<D, F> {
+    #[must_use]
+    pub(crate) const fn new(set_decode: D, set_filters: F) -> Self {
+        Self {
+            set_decode,
+            set_filters,
+        }
+    }
+}
+
+pub(crate) fn reconcile_video_plan<D, F>(
     base_decode: DecodeMode,
     active_decode: DecodeMode,
     previous_plan: Option<&VideoAdjustPlan>,
     attempt: &VideoPlanAttempt,
-    mut set_decode: D,
-    mut set_filters: F,
+    callbacks: &mut VideoPlanCallbacks<D, F>,
 ) -> VideoPlanOutcome
 where
     D: FnMut(DecodeMode) -> bool,
     F: FnMut(&str) -> bool,
 {
     let mut active = active_decode;
-    if try_video_plan(
-        base_decode,
-        &mut active,
-        &attempt.primary,
-        &mut set_decode,
-        &mut set_filters,
-    ) {
+    if try_video_plan(base_decode, &mut active, &attempt.primary, callbacks) {
         return VideoPlanOutcome::Applied {
             plan: attempt.primary.clone(),
             decode_mode: active,
@@ -62,13 +70,7 @@ where
         };
     }
     if let Some(fallback) = &attempt.fallback
-        && try_video_plan(
-            base_decode,
-            &mut active,
-            fallback,
-            &mut set_decode,
-            &mut set_filters,
-        )
+        && try_video_plan(base_decode, &mut active, fallback, callbacks)
     {
         return VideoPlanOutcome::Applied {
             plan: fallback.clone(),
@@ -78,7 +80,7 @@ where
     }
     let mut restored = true;
     if active != active_decode {
-        if set_decode(active_decode) {
+        if (callbacks.set_decode)(active_decode) {
             active = active_decode;
         } else {
             restored = false;
@@ -87,7 +89,7 @@ where
     let previous_filters = previous_plan
         .and_then(|plan| plan.filter_chain.as_deref())
         .unwrap_or("");
-    if !set_filters(previous_filters) {
+    if !(callbacks.set_filters)(previous_filters) {
         restored = false;
     }
     VideoPlanOutcome::RolledBack {
@@ -96,21 +98,47 @@ where
     }
 }
 
-fn try_video_plan(
+#[cfg(test)]
+pub(crate) fn reconcile_video_plan_attempt<D, F>(
+    base_decode: DecodeMode,
+    active_decode: DecodeMode,
+    previous_plan: Option<&VideoAdjustPlan>,
+    attempt: &VideoPlanAttempt,
+    set_decode: D,
+    set_filters: F,
+) -> VideoPlanOutcome
+where
+    D: FnMut(DecodeMode) -> bool,
+    F: FnMut(&str) -> bool,
+{
+    let mut callbacks = VideoPlanCallbacks::new(set_decode, set_filters);
+    reconcile_video_plan(
+        base_decode,
+        active_decode,
+        previous_plan,
+        attempt,
+        &mut callbacks,
+    )
+}
+
+fn try_video_plan<D, F>(
     base_decode: DecodeMode,
     active_decode: &mut DecodeMode,
     plan: &VideoAdjustPlan,
-    set_decode: &mut impl FnMut(DecodeMode) -> bool,
-    set_filters: &mut impl FnMut(&str) -> bool,
-) -> bool {
+    callbacks: &mut VideoPlanCallbacks<D, F>,
+) -> bool
+where
+    D: FnMut(DecodeMode) -> bool,
+    F: FnMut(&str) -> bool,
+{
     let target_mode = decode_mode_for_video_plan(base_decode, plan);
     if target_mode != *active_decode {
-        if !set_decode(target_mode) {
+        if !(callbacks.set_decode)(target_mode) {
             return false;
         }
         *active_decode = target_mode;
     }
-    set_filters(plan.filter_chain.as_deref().unwrap_or(""))
+    (callbacks.set_filters)(plan.filter_chain.as_deref().unwrap_or(""))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,7 +231,6 @@ fn plan_sanitized(
     );
     let (zoom, unscaled, panscan) = zoom_properties(adjustments.zoom, adjustments.crop);
     let crop = video_crop_property(adjustments, mechanism, video_size);
-    let mut custom_filters_rejected = false;
     let deinterlace = deinterlace_property(adjustments.deinterlace);
     let mut properties: Vec<(&'static str, String)> = Vec::new();
     if mechanism == RotationMechanism::VideoRotateProperty {
@@ -248,6 +275,40 @@ fn plan_sanitized(
         ("deinterlace", deinterlace.to_string()),
     ]);
 
+    let BuiltFilterChain {
+        chain: filter_chain,
+        custom_filters_rejected,
+    } = build_filter_chain(adjustments, mechanism, rotation);
+    let deinterlace_active = !matches!(adjustments.deinterlace, DeinterlaceMode::Off);
+    let requires_copy_back = filter_chain.is_some() || deinterlace_active;
+
+    if adjustments.high_quality_scaling {
+        properties.extend([
+            ("scale", HIGH_QUALITY_SCALE_SCALER.to_string()),
+            ("dscale", HIGH_QUALITY_DSCALE_SCALER.to_string()),
+            ("cscale", HIGH_QUALITY_CSCALE_SCALER.to_string()),
+        ]);
+    }
+
+    VideoAdjustPlan {
+        properties,
+        filter_chain,
+        requires_copy_back,
+        high_quality_scaling: adjustments.high_quality_scaling,
+        custom_filters_rejected,
+    }
+}
+
+struct BuiltFilterChain {
+    chain: Option<String>,
+    custom_filters_rejected: bool,
+}
+
+fn build_filter_chain(
+    adjustments: &VideoAdjustments,
+    mechanism: RotationMechanism,
+    rotation: RotationPlan,
+) -> BuiltFilterChain {
     let mut filter_parts: Vec<String> = Vec::new();
     if mechanism == RotationMechanism::TransposeFilter
         && let Some(rotation_filter) = rotation.filter_string()
@@ -268,6 +329,7 @@ fn plan_sanitized(
         DeinterlaceMode::Yadif => filter_parts.push("yadif".to_string()),
         DeinterlaceMode::Bwdif => filter_parts.push("bwdif".to_string()),
     }
+    let mut custom_filters_rejected = false;
     if !adjustments.custom_filters.is_empty() {
         match validate_filter_chain(&adjustments.custom_filters) {
             Ok(()) => filter_parts.push(adjustments.custom_filters.clone()),
@@ -280,23 +342,8 @@ fn plan_sanitized(
             }
         }
     }
-    let filter_chain = (!filter_parts.is_empty()).then(|| filter_parts.join(","));
-    let deinterlace_active = !matches!(adjustments.deinterlace, DeinterlaceMode::Off);
-    let requires_copy_back = filter_chain.is_some() || deinterlace_active;
-
-    if adjustments.high_quality_scaling {
-        properties.extend([
-            ("scale", HIGH_QUALITY_SCALE_SCALER.to_string()),
-            ("dscale", HIGH_QUALITY_DSCALE_SCALER.to_string()),
-            ("cscale", HIGH_QUALITY_CSCALE_SCALER.to_string()),
-        ]);
-    }
-
-    VideoAdjustPlan {
-        properties,
-        filter_chain,
-        requires_copy_back,
-        high_quality_scaling: adjustments.high_quality_scaling,
+    BuiltFilterChain {
+        chain: (!filter_parts.is_empty()).then(|| filter_parts.join(",")),
         custom_filters_rejected,
     }
 }
