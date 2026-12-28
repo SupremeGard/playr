@@ -23,10 +23,13 @@ unsound = "workspace"
 # quick-xml via librqbit-upnp is fixed in librqbit =9.0.1 (quick-xml
 # 0.41.0) and url is 2.5.9 (RUSTSEC-2026-0592 fixed). One advisory remains
 # unavoidable with librqbit-utp 0.7.0: it pins ringbuf ^0.4.7, so fixed
-# ringbuf >=0.5.2 cannot be selected. Keep this list narrow and dated;
-# revisit when a librqbit/utp release raises the ringbuf requirement.
+# ringbuf >=0.5.2 cannot be selected. zbus 5.19.0 is pinned directly and
+# required by pinned gpui-kit 0.13.0 transitive crates (^5.5); fixed only
+# in zbus >=6.9.0 (no 5.x patch). Keep this list narrow and dated; revisit
+# when librqbit/utp can move ringbuf and when the GPUI stack can move zbus.
 ignore = [
     { id = "RUSTSEC-2026-0293", reason = "ringbuf 0.4.8 via librqbit-utp 0.7.0 (pinned librqbit =9.0.1 for uTP); utp requires ^0.4.7 so fixed >=0.5.2 cannot be selected; panic-triggered Consumer Drop double free, upstream agerasev/ringbuf#60", expiry = "2027-06-16" },
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.0 forced by playr-vistora direct pin =5.19.0 and pinned gpui-kit 0.13.0 transitive crates requiring ^5.5 (accesskit_unix, ashpd, atspi, oo7); fixed only in zbus >=6.9.0 (no 5.x patch); malformed D-Bus header field DoS on local session bus, upstream z-galaxy/zbus#2123 / pull/2251 (GHSA-pw6x-mf6v-82h4)", expiry = "2027-03-31" },
 ]
 
 [licenses]

@@ -9,6 +9,15 @@ API breaks explicitly.
 
 ### Changed
 
+- Updated transitive `zbus` 6.6.0 -> 6.9.0 (via
+  `cargo update -p zbus@6.6.0 --precise 6.9.0`) for `notify-rust` through
+  the pinned `gpui-fast-linux 0.1.22` stack, picking up the malformed
+  D-Bus header field fix (RUSTSEC-2026-0724); the direct `zbus =5.19.0`
+  path and pinned GPUI `^5.5` transitive crates still require the narrow
+  dated exception in `deny.toml`. Also updated transitive `field-offset`
+  0.3.6 -> 0.3.8 (via `cargo update -p field-offset --precise 0.3.8`) for
+  `gtk 0.18.2` in the pinned GPUI/WebKit stack after 0.3.6 was yanked
+  (same `^0.3` API; no source changes).
 - VISTORA now has cross-platform native GPUI + libmpv playback for Linux,
   macOS, and Windows. Native-player builds load libmpv dynamically at runtime,
   select it by default when the library is available, and fall back to the

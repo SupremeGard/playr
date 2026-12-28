@@ -29,7 +29,13 @@ policy in `deny.toml`:
   -0195 fixed) and url is 2.5.9 (RUSTSEC-2026-0592 fixed). One narrow,
   dated exception remains: RUSTSEC-2026-0293 (ringbuf 0.4.8 via
   librqbit-utp 0.7.0, which requires ^0.4.7 so fixed >=0.5.2 cannot be
-  selected; upstream agerasev/ringbuf#60; expiry 2027-06-16). No blanket
+  selected; upstream agerasev/ringbuf#60; expiry 2027-06-16).
+  RUSTSEC-2026-0724 (malformed D-Bus header field DoS; fixed only in zbus
+  >=6.9.0) is narrowly excepted for zbus 5.19.0 forced by the direct
+  `=5.19.0` pin and pinned `gpui-kit =0.13.0` transitive crates requiring
+  zbus ^5.5 (accesskit_unix, ashpd, atspi, oo7); upstream
+  z-galaxy/zbus#2123 / pull/2251; expiry 2027-03-31. The `notify-rust`
+  zbus 6.x path was updated to 6.9.0 by targeted update. No blanket
   ignores.
 - **Licenses**: allow-list only, everything else denied by default.
   The list is the set actually present in the baseline lockfile
