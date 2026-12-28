@@ -43,7 +43,7 @@ Last updated: 2026-12-28
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
 | 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
-| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e **DONE**; 3f NOT STARTED | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; 3e moved inline tests out of seven more oversized files, inspected dead-code allowances (none removed), and deferred boundary tightening; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, `stage3d/`, and `stage3e/`. |
+| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e **DONE**; 3f **DONE (audit + proposals only)** | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; 3e moved inline tests out of seven more oversized files, inspected dead-code allowances (none removed), and deferred boundary tightening; 3f re-verified H4/M5 and added PIN audit findings with no source changes; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, `stage3d/`, `stage3e/`, and `stage3f/`. |
 | 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
 | 4 Prove it works | NOT STARTED | |
 | 5 Make it easy to try | NOT STARTED | |
@@ -517,6 +517,207 @@ findings, and Stage 2b N1-N3 remain unfixed and approval-gated per `temp/START.m
   VISTORA UI integration suites and real-window launch, macOS/Windows runners, GitHub
   Actions. No new bug or security findings. Next per plan: **Stage 3f** (PIN security
   audit and proposed fixes only).
+
+## Stage 3f: PIN security audit and proposals (DONE 2026-12-28; audit + proposals only)
+
+Scope: read-only PIN/security audit of `crates/vistora/src/services/profile/profile_service/**`,
+`state/profiles_state/**`, `app_profiles/**`, `persistence/payload.rs`,
+`pages/settings/{pin,profiles}.rs`, `crates/playr/src/backup.rs` (context), relevant history
+containment/quarantine helpers, and docs. No Rust code, tests, Cargo files, dependencies,
+`vendor/`, `temp/`, or unsafe/FFI changed; no commits or pushes. All fixes below are
+unimplemented and approval-gated per `temp/START.md`. Evidence:
+`docs/maintainability/evidence/stage3f/verification.md`.
+
+### Verified/adjusted Stage 0 findings
+
+**H4 — VERIFIED, High (unchanged): PIN gate fails open on corrupt/unreadable profile metadata.**
+- `services/profile/profile_service/store/metadata.rs:154-169`: `read_metadata` maps malformed
+  JSON or non-object JSON (`158-161`), invalid UTF-8/`InvalidData` (`163-166`), and every other
+  read error including permission denied (`167`) to `Metadata::default()`. There is no
+  `NotFound` branch. `Metadata::default()` has `PinCredential::None` (`model.rs:189-197`,
+  `pin.rs:138-141`), which `status()` maps to `PinStatus::Unprotected` (`pin.rs:160-167`).
+- `state/profiles_state/boot.rs:69-83`: `pin_gate` is created only when
+  `boot_profile.pin_status.requires_unlock()`. `requires_unlock` is false for `Unprotected`
+  (`pin.rs:45-51`; `PinStatus` at `37-42` promises fail-closed). Corrupt/unreadable metadata
+  therefore boots with no gate and loads state (`boot.rs:93-102`).
+- `store/pin_store.rs:31-54`: `verify_pin_in` reuses `read_metadata` and returns
+  `PinVerify::Unprotected` for corrupt/unreadable metadata (`41-53`), and
+  `app_profiles/pin_gate.rs:76-78` accepts `Correct | Unprotected` as unlock success (3f-1).
+- Quarantine does not preserve the lock: `read_metadata` calls `history::quarantine_corrupt`
+  (`metadata.rs:159,164`), which renames the file aside and removes the original path
+  (`crates/playr/src/history/persistence.rs:16-61,45-54`), so the next boot sees `NotFound` and
+  still maps to `Unprotected`. `rename_in`/`set_avatar_in` (`metadata.rs:286-288,310-312`)
+  would rewrite a default metadata block with no `pin_phc`.
+- Existing tests cover only valid JSON objects with wrong-type/absurd `pin_phc`
+  (`pin.rs:335-382,385-413`; boot status fixture `state/profiles_state/tests/boot.rs:95-111`).
+  `corrupt_profile_json_is_quarantined_not_overwritten` (`store/tests.rs:184-201`) asserts
+  defaults after garbage bytes but not `PinStatus::Corrupt` or a locked boot.
+- Impact: truncating, malformed, unreadable, or permission-blocked `profile.json` bypasses the
+  PIN gate at boot; metadata rewrites lose the damaged credential. `docs/REFERENCE.md:335` and
+  `pages/settings/profiles.rs:17` state filesystem access can bypass the lock, so local file
+  tampering is outside the threat model, but the in-app fail-closed contract is still broken.
+- Proposed fix: model metadata reads as Missing / Valid / Corrupt. Only
+  `ErrorKind::NotFound` maps to `None`; malformed/non-object/UTF-8 JSON, symlink/non-regular
+  files, permission and other I/O errors map to `PinStatus::Corrupt`. Quarantine must retain
+  the lock across restarts (retain a corrupt marker or leave the original in place until an
+  explicit reset); `rename_in`/`set_avatar_in` must refuse or preserve corrupt metadata;
+  explicit `set_pin_in` reset of Corrupt remains allowed. Boot stays gated, blanks state, and
+  shows the damaged message; also handle profile-load errors (3f-3).
+- Proposed tests: malformed JSON, non-object JSON (`[]`/string/number), truncated JSON, invalid
+  UTF-8, a directory at `profile.json` (I/O error), unreadable/permission case on Unix, missing
+  file (`NotFound` -> Unprotected), and symlinked `profile.json` (3f-2). Assert
+  `PinStatus::Corrupt`, `requires_unlock`, `verify_pin_in -> Corrupt`, boot gate locked with no
+  state loads, quarantine/restart stays locked, rename/avatar preserve corrupt state, explicit
+  reset recovers, and legacy unprotected/valid-PIN tests still pass.
+
+**M5 — VERIFIED with adjustments, Medium (overall): PIN strength/throttling/recovery gaps.**
+- Argon2id + fresh salt (verified positive): `pin.rs:195-210,241-255` use
+  `argon2::Argon2::default()` with PHC output and fresh random salt per hash;
+  `crates/vistora/Cargo.toml:62` pins `argon2 = "=0.6.0"` (dependency defaults verified:
+  m=19456 KiB, t=2, p=1; `getrandom` salt; verification uses parameters encoded in the PHC).
+  `pin.rs:275-308` tests `$argon2id$` storage, no plaintext PIN, distinct salts, and roundtrip;
+  `pin.rs:385-413` rejects absurd `m=999999999` as corrupt.
+- Minimum length 4 (confirmed, Medium for weak-PIN offline resistance): `PIN_MIN_CHARS = 4`,
+  `PIN_MAX_CHARS = 64`, control characters rejected (`pin.rs:7-10,170-193`); UI says "At least
+  4 characters" (`pages/settings/pin.rs:39-40`). No strength/class requirement; a 4-digit PIN
+  has 10^4 candidates against a stolen 0600 `profile.json` despite 19 MiB Argon2id. Proposed
+  fix: raise the minimum (for example 6-8) and/or reject numeric-only weak PINs with a clear
+  message, or document the threat model if unchanged; behavior/message change needs approval.
+  Tests: length boundaries and numeric-only case.
+- PHC parameter ceilings too high (confirmed, Medium resource exhaustion):
+  `MAX_PIN_M_COST = 262_144` KiB (256 MiB), `MAX_PIN_T_COST = 20`, `MAX_PIN_P_COST = 16`
+  (`pin.rs:17-24`), validated at `229-238`; `verify_pin_phc` (`244-255`) passes parsed PHC
+  parameters to Argon2. A hand-edited/absurd hash at the ceilings can consume huge CPU/memory
+  per attempt, even off the UI thread (`pin_gate.rs:54-59`; `app_profiles.rs:16-31`). Proposed
+  fix: tighten accepted bounds to a small audited range/multiple of defaults (for example
+  m 8-64 MiB, t 1-4, p 1-4), and reject unsupported versions/params consistently; tests for
+  boundary max+1/min-1 and that corrupt blocks never reach the KDF.
+- Throttle in memory only (confirmed, Medium online): `PinThrottle` holds `failures` and
+  `blocked_until: Instant` (`pin.rs:87-132`); each boot creates a fresh throttle
+  (`state/profiles_state/boot.rs:76`). Docs explicitly say restart resets it
+  (`docs/REFERENCE.md:335`, `pages/settings/profiles.rs:17`). Backoff is 1..60 s capped
+  (`pin.rs:75-85`) and only applied in the gate state (`state/profiles_state/pin.rs:4-50`).
+  Proposed fix: persist per-profile throttle state in an owner-only file or enforce an
+  external/tunable limit; tests simulate restart and time advancement.
+- PIN panel change/remove/set not throttled (confirmed, Medium online bypass):
+  `app_profiles/pin_panel.rs:99-152` guards with `pin_panel_busy` only; no `PinThrottle` or
+  delay. Repeated wrong current PINs from Settings (including against another profile while an
+  unlocked profile is active) run the KDF every time; `pin_store.rs:84-141` has no throttle.
+  Proposed fix: apply the same per-profile backoff to change/remove (and gate unlock) at the
+  service/UI boundary; tests for repeated wrong current PIN with an injected clock and
+  cross-profile reset rate limiting.
+- Backup stripping/preservation (verified safe): export removes `pin_phc` from settings
+  (`crates/playr/src/backup.rs:80,113-120`) and allowlists only `display_name`, `avatar`,
+  `created_at` for profile (`backup.rs:81,123-133,345-353`); tests
+  `storage_service/tests.rs:364-400,439-523` and `app_profiles/storage/tests.rs:898-996` cover
+  stripped secrets and rejected smuggled `pin_phc`. Overwrite import preserves an existing
+  target's `pin_phc` verbatim (including corrupt values) and refuses malformed/non-object
+  existing profile before writes (`backup.rs:449-512`; tests
+  `app_profiles/storage/tests.rs:923-996` and `playr` backup tests including
+  `profile_import_preserves_existing_pin_verbatim_while_updating_metadata` and
+  `malformed_existing_profile_refuses_import_before_any_write`). A missing target gets no PIN
+  (`docs/vistora-architecture.md:319-341`). No change proposed.
+- Redacted Debug / no secret exposure (verified): `PinCredential` has a custom redacted Debug
+  (`pin.rs:148-158`); `Profile` carries only `PinStatus` (`model.rs:121-123`); `Metadata` Debug
+  uses the redacted field; `persistence/payload.rs:45-54` and settings JSON
+  (`settings_service/store.rs:142-179`) carry no PIN hash. No test currently asserts Debug
+  redaction; proposed test formats `Metadata`/`PinCredential` and asserts no `$argon2`/salt/hash.
+- Masked inputs / raw PIN handling (verified): gate and panel inputs are `.masked(true)`
+  (`app_boot/inputs.rs:292-306,472-489`); values are read untrimmed via `raw_input_value`
+  (`app_profiles.rs:34-36`; `pin_gate.rs:50`; `pin_panel.rs:106-107,119,143`). Inputs clear on
+  gate submit/throttle (`pin_gate.rs:43,51`) and on panel success/cancel (`pin_panel.rs:52-56`;
+  `actions.rs:56-60`), but not on panel failure (retained for retry, still masked). No change
+  required; add a UI assertion.
+- No PIN in logs/messages (verified): no logging calls in `profile_service` or
+  `profiles_state`; only fixed `PIN gate completion ignored: view closed`
+  (`pin_gate.rs:64`) and unrelated storage logs (`app_profiles/storage.rs:340,370`). Error
+  strings are fixed and never echo the PIN (`pin.rs:12-15,170-193,200-209`; tests
+  `pin.rs:295-300,416-439`). Verification uses password-hash's constant-time comparison
+  (`pin.rs:241-255`). Doc mismatch: `pin.rs:60-62` says Corrupt collapses to the generic
+  message, but the gate sets a distinct damaged message (`state/profiles_state/pin.rs:39-44`,
+  `pin_gate.rs:80-84`, `pages/settings/pin.rs:119-125`), and `accessors.rs:62-63` repeats the
+  generic claim; align comments/docs or decide the message contract.
+- Corrupt recovery / no gate switch (adjusted, Low/Medium): `set_pin_in` allows resetting a
+  `PinCredential::Corrupt` profile without the current PIN (`pin_store.rs:56-78`), and the
+  Settings panel offers "Reset PIN" (`pages/settings/pin.rs:41,50-54`; `pin_panel.rs:116-133`).
+  Stage 0 said recovery was manual-edit only: the reset API/panel now exists, but when the
+  corrupt profile is the boot profile the gate shows only a message with no input or profile
+  switch (`pages/settings/pin.rs:89-135`; `app_render/overlays.rs:240-282` hides the shell).
+  The gate text "unlock another profile and reset..." (`pages/settings/pin.rs:124`) is
+  unreachable without editing canonical settings/`PLAYR_PROFILE` or `profile.json`. Proposed
+  fix: add explicit recovery actions on the gate (switch to another profile, start default) and
+  keep corrupt reset deliberate; tests for gate recovery and cross-profile corrupt reset.
+- No zeroization (confirmed, Low/Medium): no `zeroize` dependency/feature in the workspace or
+  Vistora (`crates/vistora/Cargo.toml`; no project matches), and Argon2 0.6.0 default features
+  do not enable its optional `zeroize` feature. PIN strings are cloned through
+  `raw_input_value`, background closures, and `InputState` buffers and dropped without wiping
+  (`pin_panel.rs:106-150`; `pin_gate.rs:50-57`; `app_profiles.rs:34-50`). Proposed fix: use
+  zeroizing secret buffers and clear on drop/error/cancel; enabling the Argon2 feature or adding
+  a dependency needs approval. Test the wrapper/feature and document best-effort limits.
+- Timing/message behavior (verified mostly): wrong current PIN, unprotected/corrupt change or
+  remove, and wrong gate PIN collapse to `IncorrectPin("Incorrect PIN")` where applicable
+  (`pin_store.rs:80-141`; tests `store/tests.rs:313-349`); new-PIN policy errors are fixed text
+  and are reached only after current-PIN verification for change (`pin_store.rs:103-109`).
+  Gate errors/incorrect use the generic message except explicit Corrupt damaged message;
+  throttle counts only `Ok(Incorrect)` (`state/profiles_state/pin.rs:32-50`), not I/O `Err` or
+  Corrupt. See 3f-4 for an unlock reload mismatch.
+
+### New Stage 3f findings (all unfixed and approval-gated)
+
+- **3f-1 (Medium): an active PIN gate unlocks on `PinVerify::Unprotected`.**
+  `app_profiles/pin_gate.rs:70-87` (`76-78`) treats `Correct | Unprotected` as success;
+  `store/pin_store.rs:41-53` returns `Unprotected` when metadata is missing/corrupt/unreadable;
+  `state/profiles_state/pin.rs:32-50` does not count `Unprotected` as failure. If `profile.json`
+  is deleted, becomes malformed, or becomes unreadable after the boot gate is shown, any
+  submission (including empty input + Enter) clears the gate and `finish_pin_unlock` loads
+  state (`pin_gate.rs:89-107,143-179`). Impact: fail-open on post-boot metadata loss/change.
+  Proposed fix: only `PinVerify::Correct` unlocks an existing gate; treat `Unprotected` as
+  fail-closed (not success), and keep `Corrupt`/errors locked. Proposed tests: boot a protected
+  profile, then delete/corrupt/chmod `profile.json`, submit empty/wrong PIN -> still gated and
+  no state loads; restoring a valid file still unlocks with the correct PIN.
+- **3f-2 (Low/Medium): metadata reads follow symlinks and do not require a regular file.**
+  `store/metadata.rs:155` uses `fs::read_to_string(path)`; `check_profile_dir`
+  (`crates/playr/src/history/containment.rs:29-67`) checks `profiles_root`/profile directories
+  only, not `profile.json`, and default-profile metadata has no directory containment check
+  (`metadata.rs:50-60,138-150`). Backup/history reads use `O_NOFOLLOW`
+  (`crates/playr/src/backup.rs:151-172`; `crates/playr/src/history/persistence.rs:71-80`). A
+  symlinked `profile.json` can redirect metadata/PIN reads to another JSON file (for example
+  `{}` -> Unprotected, another hash, or unreadable path). Proposed fix: open with `O_NOFOLLOW`
+  on Unix, verify a regular file before reading, and treat symlinks/non-regular files as
+  Corrupt; tests for named and default `profile.json` symlinks to local/outside JSON refused.
+- **3f-3 (Low/Medium): boot maps profile metadata load errors to an unprotected default
+  profile.** `state/profiles_state/boot.rs:23-24` does
+  `profile_service::load(...).unwrap_or_else(|_| Profile::new(&slug))`; `Profile::new` defaults
+  to `PinStatus::Unprotected` (`model.rs:127-137`, `pin.rs:32-43`). `boot_plan_with` then sees
+  `requires_unlock() == false` (`boot.rs:69-83`), sets no boot error, and keeps `profile_ctx`
+  when settings loaded (`boot.rs:93-102`). `load` errors can come from `load_in` slug/containment
+  validation or I/O (`metadata.rs:138-150`, `containment.rs:29-67`). Normal boot already checks
+  the profile dir in `load_for_boot` (`settings_service/store.rs:64-90`), so this needs a
+  race/I/O failure on the second check, but it is fail-open. Proposed fix: propagate the
+  `Result` into boot planning and return a boot error (blocked, no ctx/state) or Corrupt gate;
+  test an injected load error remains gated.
+- **3f-4 (Low/Medium): PIN unlock reload re-resolves the boot profile without matching the
+  gated slug.** `app_profiles/pin_gate.rs:18-32` calls `settings_service::load_for_boot` again
+  after verification; `apply_pin_unlock` (`pin_gate.rs:109-141`) checks only the current gate
+  slug against `expected_slug` (`116-123`), not the loaded `settings.profile` or
+  `profile_ctx.slug()`. If canonical settings' `profile` changes while the gate is up (external
+  edit; `load_for_boot` prefers `PLAYR_PROFILE` env or canonical profile,
+  `settings_service/store.rs:27-37,64-90`), entering the gated profile's correct PIN applies
+  the other profile's state without its PIN. Proposed fix: pass the expected slug into the
+  loader and load that profile explicitly, or verify the returned slug matches and fail boot on
+  mismatch; test changing canonical profile while the gate is open.
+- Verification paths/auth summary: set PIN only on unprotected/corrupt profiles and hashes
+  before write (`pin_store.rs:56-78`); change/remove require current PIN and verify before write
+  (`pin_store.rs:80-141`); set/change/remove and profile mutations serialize via
+  `pin_panel_busy` (`state/profiles_state.rs:208-239`; `pin_panel.rs:103-151`). Profile switch
+  and actions are blocked while the gate is locked (`app_profiles/actions.rs:15-24`,
+  `state/profiles_state.rs:156-158`, `app_persistence.rs:206,250,430`), and the shell/navigation
+  is hidden (`app_render/overlays.rs:240-282`; UI test `tests/vistora_ui/pin.rs:30-38,103-133`).
+  `PLAYR_PROFILE` still resolves through the boot gate (`settings_service/store.rs:64-90`),
+  and state-lock acquisition precedes boot reads and is held for the view lifetime
+  (`state/profiles_state/boot.rs:8-37`; tests `state/profiles_state/tests/boot.rs:192-362`;
+  docs `docs/vistora-architecture.md:302-318`). No new PIN env or state-lock bypass found;
+  Stage 2b M14 (state-lock reentrancy) remains a separate unfixed general finding.
 
 ## Stage 0: Executive summary
 
@@ -1022,15 +1223,18 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
 
 ## Open questions / waiting for user decision
 
-- Approve or reject each High/Medium/Low finding fix above (Stage 0.5 / security fixes).
+- Approve or reject each High/Medium/Low finding fix above (Stage 0.5 / security fixes),
+  including the verified H4/M5 findings and new Stage 3f findings 3f-1 to 3f-4 (and any
+  zeroization feature/dependency change).
 - Approve any proposed new dependency, extra crate, or GPUI-free service crate extraction.
 - Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
 - Stage 5 behavior/error-message changes.
 - Stage 2b review, Stage 2c cleanup, Stage 3a player-test extraction, Stage 3b-1 downloads
   extraction, Stage 3b-2 remux/storage complexity extraction, Stage 3c `.detach()` task
   lifecycle/cancellation/error review (docs-only, no fixes), Stage 3d rendering
-  performance caching/measurement, and Stage 3e dead-code review, test-module splits, and
-  boundary notes are complete; all Stage 2b findings (including N1-N3), Stage 3c findings
-  3c-1 to 3c-4, and Stage 0 findings (H5, H6, M4, L12, L14 included) remain unfixed per
-  START.md and await approval. Next per plan: **Stage 3f** (PIN security audit and
-  proposed fixes only).
+  performance caching/measurement, Stage 3e dead-code review, test-module splits, and
+  boundary notes, and Stage 3f PIN security audit (proposals only, no source changes) are
+  complete; all Stage 2b findings (including N1-N3), Stage 3c findings 3c-1 to 3c-4, Stage 3f
+  findings 3f-1 to 3f-4, and Stage 0 findings (H4, H5, H6, M4, M5, L12, L14 included) remain
+  unfixed per START.md and await approval. Next per plan: **Stage 3.5** (rename plan and
+  `visto` availability check; no rename without confirmation).
