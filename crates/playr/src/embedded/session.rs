@@ -1,5 +1,7 @@
 #[cfg(feature = "embedded-torrent")]
 use std::path::PathBuf;
+#[cfg(feature = "embedded-torrent")]
+use std::time::Instant;
 
 #[cfg(all(test, feature = "embedded-torrent", unix))]
 use std::net::SocketAddr;
@@ -25,7 +27,7 @@ mod start;
 #[cfg(feature = "embedded-torrent")]
 use super::range::RangeServer;
 #[cfg(feature = "embedded-torrent")]
-use super::vpn::VpnWatch;
+use super::vpn::{SERVED_VPN_RECHECK_INTERVAL, VpnWatch};
 #[cfg(all(feature = "embedded-torrent", test))]
 pub(crate) use start::download::test_hook as download_test_hook;
 #[cfg(all(feature = "embedded-torrent", any(feature = "frontend-api", test)))]
@@ -115,15 +117,25 @@ pub(crate) fn play_magnet(
     let started = start_embedded(magnet, infohash, opts, true, Some(player))?;
     let subtitle_pref = started.subtitle_pref.clone();
     let ipc_socket = Player::default_ipc_socket_path();
-    let result = player.play_from(PlayOptions {
-        target: &started.url,
-        extra: opts.player_args,
-        audio: opts.audio,
-        plan: Plan::Execute,
-        subtitle: started.subtitle_path.as_deref(),
-        start_secs: opts.start_secs,
-        ipc_socket: Some(&ipc_socket),
-    });
+    let mut last_vpn_recheck = Instant::now();
+    let result = player.play_from_guarded(
+        PlayOptions {
+            target: &started.url,
+            extra: opts.player_args,
+            audio: opts.audio,
+            plan: Plan::Execute,
+            subtitle: started.subtitle_path.as_deref(),
+            start_secs: opts.start_secs,
+            ipc_socket: Some(&ipc_socket),
+        },
+        || {
+            if last_vpn_recheck.elapsed() < SERVED_VPN_RECHECK_INTERVAL {
+                return Ok(());
+            }
+            last_vpn_recheck = Instant::now();
+            started.recheck_vpn()
+        },
+    );
     started.close();
     result.map(|position_secs| EmbeddedOutcome {
         position_secs,

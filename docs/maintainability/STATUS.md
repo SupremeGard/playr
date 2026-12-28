@@ -10,10 +10,11 @@ Last updated: 2026-12-28
 - Bug and security fixes, including Stage 0.5, are **not implemented**, except the explicitly
   approved H4 fix (implemented 2026-12-28; see Stage 3f H4 and
   `docs/maintainability/evidence/h4/verification.md`), approved H3 fix (implemented
-  2026-12-28; see High H3 and `docs/maintainability/evidence/h3/verification.md`), and
-  approved H2 fix (implemented 2026-12-28; see High H2 and
-  `docs/maintainability/evidence/h2/verification.md`). Every other finding below is recorded
-  with a proposed fix; none is an approved fix yet.
+  2026-12-28; see High H3 and `docs/maintainability/evidence/h3/verification.md`), approved
+  H2 fix (implemented 2026-12-28; see High H2 and
+  `docs/maintainability/evidence/h2/verification.md`), and approved H1 fix (implemented
+  2026-12-28; see High H1 and `docs/maintainability/evidence/h1/verification.md`). Every
+  other finding below is recorded with a proposed fix; none is an approved fix yet.
 - No new dependencies, extra crates, scope expansions, behavior/message/UI changes.
 - Stage 3.5 rename to `visto` is **plan only**; keeping `playr`. Availability is not confirmed
   free everywhere the project publishes/references (npm/GitHub users/domains taken or unclear),
@@ -199,8 +200,12 @@ Evidence: `docs/maintainability/evidence/stage2b/verification.md`, `verification
   approved H2 fix was also implemented separately in `crates/playr` (share/seed workers now
   recheck the VPN gate throughout verification and seeding on the served interval, stopping
   the session and setting `ShareState::Failed` on loss; initial startup gate and
-  `AllowAbsent` behavior preserved). H1, N1-N3 and all other Stage 2b findings remain unfixed.
-  Evidence: `docs/maintainability/evidence/h3/verification.md`,
+  `AllowAbsent` behavior preserved). The approved H1 fix was implemented separately in
+  `crates/playr` (CLI magnet playback now rechecks the VPN gate on the served interval,
+  stops the player and session on loss, and returns the VPN error; `AllowAbsent` and
+  `Player::play_from` behavior preserved). N1-N3 and all other Stage 2b findings remain
+  unfixed. Evidence: `docs/maintainability/evidence/h1/verification.md`,
+  `docs/maintainability/evidence/h3/verification.md`,
   `docs/maintainability/evidence/h2/verification.md`.
 - Remaining: Stage 2c (duplication/structure/test gaps/docs) and approval decisions for all
   Stage 2b findings.
@@ -1035,7 +1040,20 @@ None found.
 
 ### High
 
-**H1. VPN gate is never rechecked during CLI magnet playback.**
+**H1. VPN gate is never rechecked during CLI magnet playback. — FIXED (2026-12-28)**
+- Status: approved fix implemented in `crates/playr/src/embedded/session.rs` and
+  `crates/playr/src/player.rs`. `play_magnet` now runs the player through an internal
+  `#[cfg(feature = "embedded-torrent")] pub(crate)` guarded playback path that polls
+  `try_wait` every 50 ms and rechecks `started.recheck_vpn()` on
+  `SERVED_VPN_RECHECK_INTERVAL`. On VPN loss the player process is killed and reaped, the
+  returned `TorrentVpnDown`/`TorrentVpnNotRouted` error propagates with the existing
+  documented usage exit code, and `started.close()` stops the range server, torrent session,
+  runtime and session directory (unless kept). The initial `ensure_vpn` preflight,
+  `VpnPolicy::AllowAbsent` bypass without repeated warnings, public API and public
+  `Player::play_from` behavior are unchanged; no unsafe/FFI changes. Added `Required` VPN-loss
+  and `AllowAbsent` playback regression tests in
+  `crates/playr/src/embedded/session/start/loopback_tests.rs`. N1-N3 and all other findings
+  remain unfixed. Evidence: `docs/maintainability/evidence/h1/verification.md`.
 - File: `src/embedded/session.rs:109-132` (`play_magnet`), `src/embedded/session/start/setup.rs:140`,
   `src/embedded/session.rs:236,299` (`recheck_vpn`/`VpnWatch`).
 - Problem: `ensure_preflight` calls `ensure_vpn` once before startup; `play_magnet` blocks in
@@ -1056,8 +1074,8 @@ None found.
   shut down the runtime, remove the session directory and set `ShareState::Failed`.
   `VpnPolicy::AllowAbsent` still bypasses without repeated warnings (existing startup warning
   unchanged). Added `VpnPolicy::Required` mid-seeding regression and `AllowAbsent` tests in
-  `crates/playr/src/download/tests.rs`. H1, N1-N3 and all other findings remain unchanged.
-  Evidence: `docs/maintainability/evidence/h2/verification.md`.
+  `crates/playr/src/download/tests.rs`. N1-N3 and all other findings remain unchanged (H1 was
+  fixed separately later). Evidence: `docs/maintainability/evidence/h2/verification.md`.
 - File: `src/download/share/handle.rs:320-321`, `src/download/share/worker.rs:21-22,320-402`.
 - Problem: `start_share_worker` checks VPN once; `run_seeding_loop` never calls `ensure_vpn`;
   `ShareWorkerParams.vpn_iface`/`vpn_policy` are unread.
@@ -1072,8 +1090,8 @@ None found.
   probe error (or `ModerationBlocked`) in `--download`, `--pipe`, normal play/serve merge
   decisions, `fetch_merged`, and heal/retry rechecks; successful probes still moderate
   resolved URLs as before. Dry-run paths that intentionally skip external probes
-  remain dry-run. H1, N1-N3 and all other findings remain unfixed. Evidence:
-  `docs/maintainability/evidence/h3/verification.md`.
+  remain dry-run. N1-N3 and all other findings remain unfixed (H1 was fixed separately
+  later). Evidence: `docs/maintainability/evidence/h3/verification.md`.
 - File: `src/run/moderation.rs:265-267`, `src/run/playback.rs:67-74,86-89,167-172,188-201,211-216`.
 - Problem: `gate_best_effort_probe` maps any probe error to `Ok(())`; `decide` maps non-
   `Unsupported` probe error to `Merge`; `--download` and `--pipe` rely on the same best-effort
@@ -1522,8 +1540,8 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
   verification checklist/benchmark scripts/Linux evidence, and Stage 5 README/screenshots/
   verified Linux install instructions/first-run review are complete (macOS/Windows checks
   wait on the user; WebView live/audio/suspend/GUI torrent, download and profile click-through
-  remain manual). All remaining Stage 2b findings (H1, N1-N3), Stage 3c findings 3c-1 to
+  remain manual). All remaining Stage 2b findings (N1-N3), Stage 3c findings 3c-1 to
   3c-4, Stage 3f findings 3f-1 to 3f-4, Stage 5 FR-1 to FR-11, and remaining Stage 0 findings
-  (H5, H6, M4, M5, L12, L14 included) remain unfixed per START.md and await approval. H2, H3
-  and H4 were fixed separately on 2026-12-28. The stage plan ends after Stage 5; remaining
+  (H5, H6, M4, M5, L12, L14 included) remain unfixed per START.md and await approval. H1, H2,
+  H3 and H4 were fixed separately on 2026-12-28. The stage plan ends after Stage 5; remaining
   work is the open approvals and the macOS/Windows manual runs.

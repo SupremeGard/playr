@@ -818,3 +818,268 @@ fn loopback_metadata_resolves_via_local_tracker_and_streams() {
     drop(tracker);
     seeder.stop();
 }
+
+#[cfg(unix)]
+fn write_player_script(dir: &Path, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let path = dir.join("fake-player");
+    std::fs::write(&path, body).expect("write fake player");
+    let mut permissions = std::fs::metadata(&path)
+        .expect("fake player metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&path, permissions).expect("chmod fake player");
+    path
+}
+
+#[cfg(unix)]
+fn wait_for_player_start(log: &Path, pid_file: &Path) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        let log_ready = std::fs::read_to_string(log).is_ok_and(|text| {
+            text.lines()
+                .any(|line| line.starts_with("http://127.0.0.1:"))
+        });
+        let pid_ready = std::fs::read_to_string(pid_file).is_ok_and(|text| !text.trim().is_empty());
+        if log_ready && pid_ready {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for fake player to start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    let pid = pid.to_string();
+    std::process::Command::new("kill")
+        .args(["-0", &pid])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(unix)]
+fn loopback_listener_and_pid(log: &Path, pid_file: &Path) -> (SocketAddr, u32) {
+    let argv = std::fs::read_to_string(log).expect("read fake player argv");
+    let url = argv
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("http://127.0.0.1:"))
+        .expect("player argv must contain loopback URL");
+    let authority = url
+        .strip_prefix("http://")
+        .expect("http loopback url")
+        .split('/')
+        .next()
+        .expect("loopback authority");
+    let listener: SocketAddr = authority.parse().expect("parse loopback listener addr");
+    let pid: u32 = std::fs::read_to_string(pid_file)
+        .expect("read fake player pid")
+        .trim()
+        .parse()
+        .expect("parse fake player pid");
+    (listener, pid)
+}
+
+#[cfg(unix)]
+struct PlaybackRun {
+    result: crate::error::Result<crate::embedded::EmbeddedOutcome>,
+    elapsed: Duration,
+    session_dir: PathBuf,
+    leftover_dirs: Vec<PathBuf>,
+    listener_closed: bool,
+    player_alive: bool,
+}
+
+#[cfg(unix)]
+fn run_vpn_playback(
+    player: &crate::player::Player,
+    seeder: &Seeder,
+    options: &MagnetPlayOptions<'_>,
+    log: &Path,
+    pid_file: &Path,
+    vpn_gate: &crate::embedded::TestVpnGate,
+) -> PlaybackRun {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let magnet = seeder.magnet.as_str();
+        let infohash = seeder.infohash.as_str();
+        let tx_thread = tx.clone();
+        scope.spawn(move || {
+            let result = crate::embedded::play_magnet(player, magnet, infohash, options);
+            let _ = tx_thread.send(result);
+        });
+        wait_for_player_start(log, pid_file);
+        let dirs = session_dirs(&seeder.infohash);
+        assert_eq!(
+            dirs.len(),
+            1,
+            "playing session dir must exist before VPN loss: {dirs:?}"
+        );
+        let session_dir = dirs[0].clone();
+        let (listener, pid) = loopback_listener_and_pid(log, pid_file);
+
+        vpn_gate.set_disconnected();
+        let disconnected_at = std::time::Instant::now();
+        let result = rx
+            .recv_timeout(Duration::from_secs(7))
+            .expect("play_magnet must return after VPN loss");
+        let elapsed = disconnected_at.elapsed();
+        let leftover_dirs = session_dirs(&seeder.infohash);
+        let listener_closed =
+            TcpStream::connect_timeout(&listener, Duration::from_millis(250)).is_err();
+        let player_alive = process_alive(pid);
+        PlaybackRun {
+            result,
+            elapsed,
+            session_dir,
+            leftover_dirs,
+            listener_closed,
+            player_alive,
+        }
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn play_magnet_rechecks_vpn_and_stops_playback_when_gate_drops() {
+    let _serial = LOOPBACK_TEST_LOCK.lock().expect("loopback test lock");
+    let root = tempfile::tempdir().expect("tempdir");
+    let content_dir = root.path().join("content");
+    std::fs::create_dir_all(&content_dir).expect("content dir");
+    let video = marked_bytes(&unique_marker("VPN-PLAYBACK-VIDEO"), 8 * 1024);
+    std::fs::write(content_dir.join("Movie.mkv"), &video).expect("write video");
+    let seeder = Seeder::start(root.path(), &content_dir);
+    remove_session_dirs(&seeder.infohash);
+
+    let player_dir = root.path().join("player");
+    std::fs::create_dir_all(&player_dir).expect("player dir");
+    let log = root.path().join("player-argv.log");
+    let pid_file = root.path().join("player.pid");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nprintf '%s\\n' \"$$\" > '{}'\nexec sleep 5\n",
+        log.display(),
+        pid_file.display()
+    );
+    let player_path = write_player_script(&player_dir, &script);
+    let player = crate::player::Player::parse(&player_path.to_string_lossy()).expect("fake player");
+
+    let vpn_gate = crate::embedded::TestVpnGate::connected();
+    let initial_peers = [seeder.addr];
+    let mut options = loopback_options(Some(&initial_peers), None, None, false);
+    options.vpn_iface = Some("tun0");
+    options.vpn_policy = VpnPolicy::Required;
+
+    let run = run_vpn_playback(&player, &seeder, &options, &log, &pid_file, &vpn_gate);
+    drop(vpn_gate);
+    seeder.stop();
+
+    let error = match run.result {
+        Ok(outcome) => panic!(
+            "VPN loss during playback must fail play_magnet, got Ok({outcome:?}) after {:?}",
+            run.elapsed
+        ),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, Error::TorrentVpnDown { ref wanted } if wanted == "tun0"),
+        "expected TorrentVpnDown for pinned tun0, got {error:?}"
+    );
+    assert_eq!(
+        error.exit_code(),
+        std::process::ExitCode::from(crate::EXIT_USAGE)
+    );
+    assert!(
+        run.elapsed < Duration::from_secs(4),
+        "VPN loss must stop playback promptly, took {:?}",
+        run.elapsed
+    );
+    assert!(
+        !run.session_dir.exists(),
+        "VPN loss must clean the session dir {}",
+        run.session_dir.display()
+    );
+    assert!(
+        run.leftover_dirs.is_empty(),
+        "VPN loss left session dirs: {:?}",
+        run.leftover_dirs
+    );
+    assert!(
+        run.listener_closed,
+        "VPN loss must close the loopback range server listener"
+    );
+    assert!(
+        !run.player_alive,
+        "VPN loss must terminate the fake player process"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn play_magnet_allow_absent_ignores_vpn_loss_during_playback() {
+    let _serial = LOOPBACK_TEST_LOCK.lock().expect("loopback test lock");
+    let root = tempfile::tempdir().expect("tempdir");
+    let content_dir = root.path().join("content");
+    std::fs::create_dir_all(&content_dir).expect("content dir");
+    let video = marked_bytes(&unique_marker("VPN-ALLOW-ABSENT-VIDEO"), 8 * 1024);
+    std::fs::write(content_dir.join("Movie.mkv"), &video).expect("write video");
+    let seeder = Seeder::start(root.path(), &content_dir);
+    remove_session_dirs(&seeder.infohash);
+
+    let player_dir = root.path().join("player");
+    std::fs::create_dir_all(&player_dir).expect("player dir");
+    let log = root.path().join("player-argv.log");
+    let pid_file = root.path().join("player.pid");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nprintf '%s\\n' \"$$\" > '{}'\nexec sleep 3\n",
+        log.display(),
+        pid_file.display()
+    );
+    let player_path = write_player_script(&player_dir, &script);
+    let player = crate::player::Player::parse(&player_path.to_string_lossy()).expect("fake player");
+
+    let vpn_gate = crate::embedded::TestVpnGate::connected();
+    let initial_peers = [seeder.addr];
+    let mut options = loopback_options(Some(&initial_peers), None, None, false);
+    options.vpn_iface = Some("tun0");
+    options.vpn_policy = VpnPolicy::AllowAbsent;
+
+    let run = run_vpn_playback(&player, &seeder, &options, &log, &pid_file, &vpn_gate);
+    drop(vpn_gate);
+    seeder.stop();
+
+    assert!(
+        run.elapsed >= crate::embedded::SERVED_VPN_RECHECK_INTERVAL,
+        "playback must outlast a VPN recheck interval, took {:?}",
+        run.elapsed
+    );
+    let outcome = run
+        .result
+        .expect("AllowAbsent must not fail playback when the VPN status disconnects");
+    assert_eq!(outcome.position_secs, None);
+    assert!(outcome.subtitle_pref.is_none());
+    assert!(
+        !run.session_dir.exists(),
+        "cleanup must remove the session dir {}",
+        run.session_dir.display()
+    );
+    assert!(
+        run.leftover_dirs.is_empty(),
+        "playback left session dirs: {:?}",
+        run.leftover_dirs
+    );
+    assert!(
+        run.listener_closed,
+        "playback exit must close the loopback range server listener"
+    );
+    assert!(
+        !run.player_alive,
+        "fake player must have exited before play_magnet returned"
+    );
+}

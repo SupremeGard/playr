@@ -17,6 +17,9 @@ use std::str::FromStr;
 use crate::error::{Error, Result};
 use crate::util::{command_exists, describe};
 
+#[cfg(feature = "embedded-torrent")]
+const WATCH_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
 mod capture;
 
 pub(crate) use capture::{PositionWatcher, cleanup_ipc_session_dir, cleanup_ipc_socket};
@@ -323,6 +326,42 @@ impl Player {
         result
     }
 
+    /// Run the player and poll `guard` while waiting for it to finish.
+    ///
+    /// When `guard` returns an error, the player process is killed and reaped
+    /// and that error is returned. [`Plan::Print`] neither spawns the player
+    /// nor runs `guard`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the `guard` error on guard failure, [`Error::PlayerMissing`]
+    /// when the executable cannot be spawned, [`Error::PlayerFailed`] when it
+    /// exits non-zero, or [`Error::Io`] for other spawn or wait failures.
+    #[cfg(feature = "embedded-torrent")]
+    pub(crate) fn play_from_guarded(
+        &self,
+        options: PlayOptions<'_>,
+        mut guard: impl FnMut() -> Result<()>,
+    ) -> Result<Option<u64>> {
+        let ipc_path = ipc_capture_path(&self.bin, options.plan, options.ipc_socket);
+        let display_path = capture_socket_path(&self.bin, options.ipc_socket);
+        let mut command = self.build_full(BuildOptions {
+            target: options.target,
+            extra: options.extra,
+            audio: options.audio,
+            subtitle: options.subtitle,
+            start_secs: options.start_secs,
+            ipc_socket: display_path.as_deref(),
+        });
+        let result = self.run_guarded(&mut command, options.plan, ipc_path.as_deref(), &mut guard);
+        if (display_path.is_none() || matches!(options.plan, Plan::Print))
+            && let Some(socket) = options.ipc_socket
+        {
+            cleanup_ipc_session_dir(socket);
+        }
+        result
+    }
+
     /// Run the player and wait for it to finish, optionally showing
     /// an external subtitle file via `--sub-file`.
     ///
@@ -358,6 +397,67 @@ impl Player {
             command.arg("--sub-file").arg(subtitle);
         }
         command
+    }
+
+    #[cfg(feature = "embedded-torrent")]
+    fn run_guarded(
+        &self,
+        command: &mut Command,
+        plan: Plan,
+        ipc_path: Option<&Path>,
+        guard: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Option<u64>> {
+        if matches!(plan, Plan::Print) {
+            println!("{}", describe(command));
+            return Ok(None);
+        }
+
+        let watcher = ipc_path.map(|path| PositionWatcher::start(self, path));
+        let outcome = self.wait_guarded_child(command, guard);
+        let position = watcher.map(PositionWatcher::finish);
+        if let Some(socket) = ipc_path {
+            cleanup_ipc_socket(socket);
+        }
+        match outcome {
+            Err(error) => Err(error),
+            Ok(status) if status.success() => Ok(position.flatten()),
+            Ok(status) => Err(Error::PlayerFailed {
+                player: self.bin.clone(),
+                status: status.to_string(),
+            }),
+        }
+    }
+
+    #[cfg(feature = "embedded-torrent")]
+    fn wait_guarded_child(
+        &self,
+        command: &mut Command,
+        guard: &mut impl FnMut() -> Result<()>,
+    ) -> Result<std::process::ExitStatus> {
+        let mut child = command.spawn().map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Error::PlayerMissing(self.bin.clone())
+            } else {
+                Error::Io(error)
+            }
+        })?;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(Error::Io(error));
+                }
+            }
+            if let Err(error) = guard() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+            std::thread::sleep(WATCH_POLL_INTERVAL);
+        }
     }
 
     fn run(
