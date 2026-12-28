@@ -20,3 +20,7 @@ pub(crate) fn parse_profile_slug(value: Option<&str>) -> Option<String> {
 pub(crate) fn env_profile_slug() -> Option<String> {
     playr::backend::history::env_profile()
 }
+
+pub(crate) fn validate_new_pin(pin: &str) -> super::super::error::Result<()> {
+    pin::validate_new_pin(pin)
+}

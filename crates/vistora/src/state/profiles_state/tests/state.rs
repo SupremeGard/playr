@@ -218,6 +218,43 @@ fn profiles_pin_panel_busy_guard_blocks_double_submits(cx: &mut gpui_kit::TestAp
 
 #[cfg(feature = "vistora-tests")]
 #[gpui_kit::test]
+fn profiles_pin_reset_confirmation_clears_on_target_switch_cancel_success_and_list_refresh(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let mut state = profiles_state_fixture(cx);
+    state.profile_pin_target = Some("bob".to_string());
+    state.pin_reset_armed = true;
+    state.begin_pin("alice".to_string());
+    assert!(
+        !state.pin_reset_armed,
+        "switching PIN target clears the armed reset confirmation"
+    );
+
+    state.pin_reset_armed = true;
+    state.cancel_pin_target();
+    assert!(
+        !state.pin_reset_armed,
+        "cancelling the PIN panel clears the armed reset confirmation"
+    );
+
+    state.profile_pin_target = Some("bob".to_string());
+    state.pin_reset_armed = true;
+    state.apply_pin_success(&super::Profile::new("bob"), "PIN updated for");
+    assert!(
+        !state.pin_reset_armed,
+        "successful reset clears the armed confirmation"
+    );
+
+    state.pin_reset_armed = true;
+    state.apply_profile_list(super::profile_service::ProfileList::default());
+    assert!(
+        !state.pin_reset_armed,
+        "profile list refresh clears the armed confirmation"
+    );
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
 fn profiles_cycle_new_avatar_advances(cx: &mut gpui_kit::TestAppContext) {
     let mut state = profiles_state_fixture(cx);
     let before = state.profile_new_avatar;

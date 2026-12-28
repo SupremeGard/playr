@@ -1,8 +1,15 @@
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::services::profile_service::{self, Profile, ProfileList};
+use super::super::services::profile_service::{self, PinStatus, Profile, ProfileList};
 use super::super::state::profiles_state::PinPanelOp;
+
+fn validate_pin_inputs(new_pin: &str, confirm: &str) -> Result<(), String> {
+    if new_pin != confirm {
+        return Err("PINs do not match".to_string());
+    }
+    profile_service::validate_new_pin(new_pin).map_err(|error| error.to_string())
+}
 
 struct PinPanelCompletion {
     slug: String,
@@ -105,6 +112,20 @@ impl VistoraView {
         }
         let new_pin = Self::raw_input_value(&self.profiles_ctl.profile_pin_new.clone(), cx);
         let confirm = Self::raw_input_value(&self.profiles_ctl.profile_pin_confirm.clone(), cx);
+        if self.profiles_ctl.pin_status_for(&slug) == Some(PinStatus::Corrupt) {
+            match validate_pin_inputs(&new_pin, &confirm) {
+                Ok(()) => {
+                    self.profiles_ctl.pin_reset_armed = true;
+                    self.profiles_ctl.profile_message = None;
+                }
+                Err(message) => {
+                    self.profiles_ctl.pin_reset_armed = false;
+                    self.profiles_ctl.profile_message = Some(message);
+                }
+            }
+            cx.notify();
+            return;
+        }
         if new_pin != confirm {
             self.profiles_ctl.profile_message = Some("PINs do not match".to_string());
             cx.notify();
@@ -131,6 +152,52 @@ impl VistoraView {
             },
             cx,
         );
+    }
+
+    pub(super) fn confirm_reset_profile_pin(&mut self, cx: &mut Context<Self>) {
+        let Some(slug) = self.profiles_ctl.profile_pin_target.clone() else {
+            self.profiles_ctl.pin_reset_armed = false;
+            cx.notify();
+            return;
+        };
+        if !self.profiles_ctl.pin_reset_armed {
+            return;
+        }
+        if self.profiles_ctl.pin_status_for(&slug) != Some(PinStatus::Corrupt) {
+            self.profiles_ctl.pin_reset_armed = false;
+            cx.notify();
+            return;
+        }
+        if self.profiles_ctl.pin_panel_busy {
+            return;
+        }
+        let new_pin = Self::raw_input_value(&self.profiles_ctl.profile_pin_new.clone(), cx);
+        let confirm = Self::raw_input_value(&self.profiles_ctl.profile_pin_confirm.clone(), cx);
+        if let Err(message) = validate_pin_inputs(&new_pin, &confirm) {
+            self.profiles_ctl.profile_message = Some(message);
+            cx.notify();
+            return;
+        }
+        if !self.profiles_ctl.begin_pin_panel_op() {
+            return;
+        }
+        self.profiles_ctl.profile_message = None;
+        cx.notify();
+        self.spawn_pin_panel_op(
+            slug,
+            "PIN updated for",
+            move |root, slug| profile_service::set_pin(root, slug, &new_pin),
+            cx,
+        );
+    }
+
+    pub(super) fn cancel_pin_reset_confirmation(&mut self, cx: &mut Context<Self>) {
+        if self.profiles_ctl.pin_panel_busy {
+            return;
+        }
+        self.profiles_ctl.pin_reset_armed = false;
+        self.profiles_ctl.profile_message = None;
+        cx.notify();
     }
 
     pub(super) fn remove_profile_pin(&mut self, _window: &mut Window, cx: &mut Context<Self>) {

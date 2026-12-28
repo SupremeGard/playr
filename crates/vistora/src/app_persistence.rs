@@ -145,9 +145,15 @@ impl VistoraView {
     }
 
     pub(crate) fn switch_profile_flushing_pending(&mut self, slug: &str, cx: &mut Context<Self>) {
+        self.profiles_ctl.pin_reset_armed = false;
         if !self.profiles_ctl.begin_profile_mutation() {
-            self.profiles_ctl.profile_message =
-                Some("Finish the current profile operation first".to_string());
+            let message = "Finish the current profile operation first".to_string();
+            self.profiles_ctl.profile_message = Some(message.clone());
+            if let Some(gate) = &mut self.profiles_ctl.pin_gate
+                && gate.corrupt
+            {
+                gate.message = Some(message);
+            }
             cx.notify();
             return;
         }
@@ -183,6 +189,12 @@ impl VistoraView {
                     Err(error) => {
                         let message = error.to_string();
                         view.profiles_ctl.profile_message = Some(message.clone());
+                        if let Some(gate) = &mut view.profiles_ctl.pin_gate
+                            && gate.corrupt
+                        {
+                            gate.message =
+                                Some(format!("Could not switch profile: {message}"));
+                        }
                         view.set_status_error(message, cx);
                         cx.notify();
                     }

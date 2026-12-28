@@ -28,6 +28,7 @@ impl VistoraView {
             rename_input: &self.profiles_ctl.profile_rename_input,
             delete_input: &self.profiles_ctl.profile_delete_input,
             pin_target: self.profiles_ctl.profile_pin_target.as_deref(),
+            pin_reset_armed: self.profiles_ctl.pin_reset_armed,
             pin_current_input: &self.profiles_ctl.profile_pin_current,
             pin_new_input: &self.profiles_ctl.profile_pin_new,
             pin_confirm_input: &self.profiles_ctl.profile_pin_confirm,

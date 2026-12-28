@@ -14,7 +14,7 @@ use super::confirmations;
 use super::pin::{self, pin_status_label};
 use super::section;
 
-pub(super) const PROFILES_HELP: &str = "Each profile keeps its own watch history, watchlist, search recents and settings. The default profile is this install's existing data and can never be deleted. Switching saves the choice and restarts Vistora — playback stops and the new profile's state loads. Display names and the bundled avatar colours are cosmetic; a profile's slug is permanent in this version. A profile may also have a PIN (hashed with Argon2id, never stored in plaintext): a PIN-protected profile asks for its PIN at startup before any of its history or settings load, and wrong PINs are throttled with a growing wait that resets on restart. The PIN only gates this app — the profile files themselves are not encrypted, so anyone with access to the files can remove a PIN from profile.json.";
+pub(super) const PROFILES_HELP: &str = "Each profile keeps its own watch history, watchlist, search recents and settings. The default profile is this install's existing data and can never be deleted. Switching saves the choice and restarts Vistora — playback stops and the new profile's state loads. Display names and the bundled avatar colours are cosmetic; a profile's slug is permanent in this version. A profile may also have a PIN (hashed with Argon2id, never stored in plaintext): a PIN-protected profile asks for its PIN at startup before any of its history or settings load, and wrong PINs are throttled with a growing wait that resets on restart. The PIN only gates this app's UI — profile files are not encrypted, so anyone with filesystem access can bypass, remove or change a PIN, or corrupt profile metadata. Damaged PIN metadata fails closed at startup and can be reset from this panel after confirmation, or by fixing profile.json manually.";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProfileAction {
     Create,
@@ -30,6 +30,8 @@ pub(crate) enum ProfileAction {
     BeginPin(String),
     CancelPin,
     ApplyPin,
+    ConfirmPinReset,
+    CancelPinReset,
     RemovePin,
 }
 pub(crate) type ProfileActionHandler = Rc<dyn Fn(ProfileAction, &mut Window, &mut App)>;
@@ -47,6 +49,7 @@ pub(crate) struct ProfilesSection<'a> {
     pub rename_input: &'a Entity<InputState>,
     pub delete_input: &'a Entity<InputState>,
     pub pin_target: Option<&'a str>,
+    pub pin_reset_armed: bool,
     pub pin_current_input: &'a Entity<InputState>,
     pub pin_new_input: &'a Entity<InputState>,
     pub pin_confirm_input: &'a Entity<InputState>,

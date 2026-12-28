@@ -32,6 +32,22 @@ fn load_pin_unlock_state(
 }
 
 impl VistoraView {
+    pub(crate) fn switch_profile_from_pin_gate(&mut self, slug: &str, cx: &mut Context<Self>) {
+        let allowed = self
+            .profiles_ctl
+            .pin_gate
+            .as_ref()
+            .is_some_and(|gate| gate.corrupt && gate.slug != slug);
+        if !allowed {
+            return;
+        }
+        if let Some(gate) = &mut self.profiles_ctl.pin_gate {
+            gate.message = None;
+        }
+        cx.notify();
+        self.switch_profile_flushing_pending(slug, cx);
+    }
+
     pub(crate) fn submit_pin_gate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let slug = {
             let Some(gate) = &mut self.profiles_ctl.pin_gate else {

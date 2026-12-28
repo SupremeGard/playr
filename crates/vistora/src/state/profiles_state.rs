@@ -126,6 +126,7 @@ pub(crate) struct ProfilesState {
     pub(crate) profile_pin_new: Entity<InputState>,
     pub(crate) profile_pin_confirm: Entity<InputState>,
     pub(crate) profile_pin_target: Option<String>,
+    pub(crate) pin_reset_armed: bool,
     pub(crate) pin_panel_busy: bool,
     pub(crate) storage_operation_in_progress: bool,
     pub(crate) visibility: visibility_service::VisibilityPolicy,
@@ -157,13 +158,15 @@ impl ProfilesState {
         self.pin_locked() || self.boot_blocked() || self.storage_operation_in_progress
     }
 
-    pub(crate) fn pin_panel_op(&self, slug: &str) -> PinPanelOp {
-        match self
-            .profiles
+    pub(crate) fn pin_status_for(&self, slug: &str) -> Option<PinStatus> {
+        self.profiles
             .iter()
             .find(|profile| profile.slug == slug)
             .map(|profile| profile.pin_status)
-        {
+    }
+
+    pub(crate) fn pin_panel_op(&self, slug: &str) -> PinPanelOp {
+        match self.pin_status_for(slug) {
             Some(PinStatus::Protected) => PinPanelOp::Change,
             _ => PinPanelOp::Set,
         }
@@ -172,6 +175,7 @@ impl ProfilesState {
     pub(crate) fn apply_profile_list(&mut self, list: profile_service::ProfileList) {
         self.profiles = list.profiles;
         self.profiles_ignored = list.ignored_entries;
+        self.pin_reset_armed = false;
     }
 
     pub(crate) const fn cycle_new_avatar(&mut self) {
@@ -190,6 +194,7 @@ impl ProfilesState {
 
     pub(crate) fn begin_pin(&mut self, slug: String) {
         self.profile_pin_target = Some(slug);
+        self.pin_reset_armed = false;
         self.profile_message = None;
     }
 
@@ -203,6 +208,7 @@ impl ProfilesState {
 
     pub(crate) fn cancel_pin_target(&mut self) {
         self.profile_pin_target = None;
+        self.pin_reset_armed = false;
     }
 
     pub(crate) const fn begin_profile_mutation(&mut self) -> bool {
@@ -257,6 +263,7 @@ impl ProfilesState {
             self.current_profile = profile.clone();
         }
         self.profile_pin_target = None;
+        self.pin_reset_armed = false;
         self.profile_message = Some(format!("{success} {}", profile.label()));
     }
 

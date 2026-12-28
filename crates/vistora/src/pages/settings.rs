@@ -21,7 +21,7 @@ mod shortcuts;
 mod storage;
 
 pub(crate) use accessibility::AccessibilitySettingsHandlers;
-pub(crate) use pin::{PinGateInputs, render_pin_gate};
+pub(crate) use pin::{PinGateInputs, PinGateSwitchHandler, render_pin_gate};
 pub(crate) use playback::{
     AudioSettingsHandlers, CaptureSettingsHandlers, PlaybackSettingsHandlers, SubtitleStyleHandlers,
 };

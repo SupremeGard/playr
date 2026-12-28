@@ -247,6 +247,14 @@ impl VistoraView {
                 entity.update(cx, |view, cx| view.submit_pin_gate(window, cx));
             })
         };
+        let on_switch: pages::settings::PinGateSwitchHandler = {
+            let entity = entity.clone();
+            Rc::new(move |slug, _window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.switch_profile_from_pin_gate(slug, cx);
+                });
+            })
+        };
         Some(
             pages::settings::render_pin_gate(
                 &pages::settings::PinGateInputs {
@@ -255,7 +263,10 @@ impl VistoraView {
                     corrupt: gate.corrupt,
                     verifying: gate.verifying,
                     input: &self.profiles_ctl.pin_gate_input,
+                    gated_slug: &gate.slug,
+                    profiles: &self.profiles_ctl.profiles,
                     on_unlock,
+                    on_switch,
                 },
                 cx,
             )

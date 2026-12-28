@@ -60,6 +60,8 @@ impl VistoraView {
                 }
             }
             ProfileAction::ApplyPin => self.apply_profile_pin(window, cx),
+            ProfileAction::ConfirmPinReset => self.confirm_reset_profile_pin(cx),
+            ProfileAction::CancelPinReset => self.cancel_pin_reset_confirmation(cx),
             ProfileAction::RemovePin => self.remove_profile_pin(window, cx),
             ProfileAction::Switch(slug) => {
                 self.switch_profile_flushing_pending(&slug, cx);

@@ -9,7 +9,9 @@ Last updated: 2026-12-28
 
 - Bug and security fixes, including Stage 0.5, are **not implemented**, except the explicitly
   approved H4 fix (implemented 2026-12-28; see Stage 3f H4 and
-  `docs/maintainability/evidence/h4/verification.md`), approved H3 fix (implemented
+  `docs/maintainability/evidence/h4/verification.md`), approved H4 lockout follow-up
+  (implemented 2026-12-28; see Stage 3f H4 lockout and
+  `docs/maintainability/evidence/h4-lockout/verification.md`), approved H3 fix (implemented
   2026-12-28; see High H3 and `docs/maintainability/evidence/h3/verification.md`), approved
   H2 fix (implemented 2026-12-28; see High H2 and
   `docs/maintainability/evidence/h2/verification.md`), and approved H1 fix (implemented
@@ -55,7 +57,7 @@ Last updated: 2026-12-28
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
 | 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
-| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e **DONE**; 3f **DONE (audit + proposals only)** | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; 3e moved inline tests out of seven more oversized files, inspected dead-code allowances (none removed), and deferred boundary tightening; 3f re-verified H4/M5 and added PIN audit findings with no source changes; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, `stage3d/`, `stage3e/`, and `stage3f/`; H4 **FIXED** 2026-12-28 (evidence in `docs/maintainability/evidence/h4/verification.md`). |
+| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e **DONE**; 3f **DONE (audit + proposals only)** | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; 3e moved inline tests out of seven more oversized files, inspected dead-code allowances (none removed), and deferred boundary tightening; 3f re-verified H4/M5 and added PIN audit findings with no source changes; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, `stage3d/`, `stage3e/`, and `stage3f/`; H4 **FIXED** 2026-12-28 (evidence in `docs/maintainability/evidence/h4/verification.md`); H4 lockout follow-up (corrupt boot-gate profile switching and confirmed corrupt PIN reset) **FIXED** 2026-12-28 (evidence in `docs/maintainability/evidence/h4-lockout/verification.md`). |
 | 3.5 Rename to Visto | **PLAN WRITTEN — NOT CARRIED OUT (keeping `playr`)** | [rename-plan.md](rename-plan.md); [availability evidence](evidence/stage3.5/availability.txt); [grep inventory](evidence/stage3.5/inventory.txt). Availability not free everywhere (npm/GitHub users/domains) and alias/migration tests absent, so safe choice per `temp/START.md` is to keep `playr`. |
 | 4 Prove it works | **DONE (Linux evidence recorded with corrected scope; macOS/Windows UNTESTED)** | Checklist `verification-checklist.md`; scripts `scripts/verify_runtime.py`, `scripts/runtime_benchmark.py`, `scripts/test_runtime_scripts.py`; Linux evidence `docs/maintainability/evidence/stage4/`; corrected Linux matrix (scoped PASS, UNTESTED, BLOCKED) in `evidence/stage4/matrix.md` and `matrix-correction.md`; see Stage 4 section. |
 | 5 Make it easy to try | **DONE (Linux docs/install/launch smoke verified; macOS/Windows UNTESTED; first-run message/behavior fixes approval-gated)** | `README.md` rewrite, clean screenshots in `docs/screenshots/`, per-OS installation guidance (Linux install commands verified, macOS/Windows UNTESTED), first-run review with live probes; evidence in `docs/maintainability/evidence/stage5/`. Documentation/evidence only: no production source, message, dependency, vendor or `temp/` changes. Feature status claims match the corrected Stage 4 matrix. |
@@ -550,9 +552,11 @@ Scope: read-only PIN/security audit of `crates/vistora/src/services/profile/prof
 containment/quarantine helpers, and docs. No Rust code, tests, Cargo files, dependencies,
 `vendor/`, `temp/`, or unsafe/FFI changed in the Stage 3f audit; no commits or pushes.
 Update 2026-12-28: the approved H4 fix is implemented separately (`store/metadata.rs` and
-tests; evidence in `docs/maintainability/evidence/h4/verification.md`). All other fixes below
-remain unimplemented and approval-gated per `temp/START.md`. Stage 3f audit evidence:
-`docs/maintainability/evidence/stage3f/verification.md`.
+tests; evidence in `docs/maintainability/evidence/h4/verification.md`), and the approved H4
+lockout follow-up is implemented separately (corrupt boot-gate profile switching and
+confirmed corrupt PIN reset; evidence in `docs/maintainability/evidence/h4-lockout/verification.md`).
+All other fixes below remain unimplemented and approval-gated per `temp/START.md`. Stage 3f
+audit evidence: `docs/maintainability/evidence/stage3f/verification.md`.
 
 ### Verified/adjusted Stage 0 findings
 
@@ -567,6 +571,22 @@ remain unimplemented and approval-gated per `temp/START.md`. Stage 3f audit evid
   tests cover malformed JSON, wrong top-level JSON types, unreadable metadata (Unix), missing
   metadata still unprotected, quarantine persistence, and locked boot. H4 only; 3f-1..3f-4
   remain unfixed. Evidence: `docs/maintainability/evidence/h4/verification.md`.
+- **Status: H4 lockout follow-up FIXED (approved, 2026-12-28).** The corrupt boot gate now
+  offers switches for every other listed profile (default labeled clearly; element ids
+  `pin-gate-switch-default` / `pin-gate-switch-<slug>`), uses
+  `switch_profile_flushing_pending` (set-default + restart), hides switches on protected
+  gates, shows switch errors in the gate message, and never writes the corrupt profile's
+  metadata. Settings → Profiles PIN reset for `PinStatus::Corrupt` now arms an explicit
+  confirmation step after matching/validating the new PIN (`profile-pin-reset-confirm`,
+  `profile-pin-reset-cancel`); only confirm re-validates current inputs and calls
+  `profile_service::set_pin`, cancel leaves metadata untouched, and armed state clears on
+  cancel, success, target switch, profile-list refresh, profile switch, and fresh boot.
+  `docs/REFERENCE.md` and the Profiles UI help now state PINs are a UI lock only, profile
+  files are unencrypted, filesystem access can bypass/remove/change a PIN or corrupt
+  metadata, and damaged PIN metadata fails closed and can be reset via the confirmed action
+  or manual fix. Regression tests cover corrupt gate switch success/failure, protected gate
+  no switches, reset validation/confirmation/cancel/mismatch/confirm reset, and state
+  clearing. Evidence: `docs/maintainability/evidence/h4-lockout/verification.md`.
 - `services/profile/profile_service/store/metadata.rs:154-169`: `read_metadata` maps malformed
   JSON or non-object JSON (`158-161`), invalid UTF-8/`InvalidData` (`163-166`), and every other
   read error including permission denied (`167`) to `Metadata::default()`. There is no
@@ -673,16 +693,21 @@ remain unimplemented and approval-gated per `temp/START.md`. Stage 3f audit evid
   message, but the gate sets a distinct damaged message (`state/profiles_state/pin.rs:39-44`,
   `pin_gate.rs:80-84`, `pages/settings/pin.rs:119-125`), and `accessors.rs:62-63` repeats the
   generic claim; align comments/docs or decide the message contract.
-- Corrupt recovery / no gate switch (adjusted, Low/Medium): `set_pin_in` allows resetting a
-  `PinCredential::Corrupt` profile without the current PIN (`pin_store.rs:56-78`), and the
-  Settings panel offers "Reset PIN" (`pages/settings/pin.rs:41,50-54`; `pin_panel.rs:116-133`).
-  Stage 0 said recovery was manual-edit only: the reset API/panel now exists, but when the
-  corrupt profile is the boot profile the gate shows only a message with no input or profile
-  switch (`pages/settings/pin.rs:89-135`; `app_render/overlays.rs:240-282` hides the shell).
-  The gate text "unlock another profile and reset..." (`pages/settings/pin.rs:124`) is
+- Corrupt recovery / no gate switch (adjusted, Low/Medium; **FIXED 2026-12-28 as H4
+  lockout**): `set_pin_in` allows resetting a `PinCredential::Corrupt` profile without the
+  current PIN (`pin_store.rs:56-78`), and the Settings panel offers "Reset PIN"
+  (`pages/settings/pin.rs:41,50-54`; `pin_panel.rs:116-133`). Stage 0 said recovery was
+  manual-edit only: the reset API/panel now exists, but when the corrupt profile is the boot
+  profile the gate shows only a message with no input or profile switch
+  (`pages/settings/pin.rs:89-135`; `app_render/overlays.rs:240-282` hides the shell). The
+  gate text "unlock another profile and reset..." (`pages/settings/pin.rs:124`) is
   unreachable without editing canonical settings/`PLAYR_PROFILE` or `profile.json`. Proposed
   fix: add explicit recovery actions on the gate (switch to another profile, start default) and
   keep corrupt reset deliberate; tests for gate recovery and cross-profile corrupt reset.
+  Implemented 2026-12-28: the corrupt gate lists switches for other profiles through the
+  existing switch/restart path with gate-visible errors, and corrupt reset requires an
+  explicit confirmation step before `profile_service::set_pin`; protected/unprotected PIN
+  flows are unchanged. Evidence: `docs/maintainability/evidence/h4-lockout/verification.md`.
 - No zeroization (confirmed, Low/Medium): no `zeroize` dependency/feature in the workspace or
   Vistora (`crates/vistora/Cargo.toml`; no project matches), and Argon2 0.6.0 default features
   do not enable its optional `zeroize` feature. PIN strings are cloned through
@@ -1117,6 +1142,9 @@ None found.
 **H4. VISTORA PIN gate fails open on corrupt/unreadable profile metadata. — FIXED (2026-12-28)**
 - Status: fixed in `crates/vistora/src/services/profile/profile_service/store/metadata.rs`
   (approved H4 fix); see Stage 3f H4 and `docs/maintainability/evidence/h4/verification.md`.
+  H4 lockout recovery (corrupt boot-gate profile switching and confirmed corrupt PIN reset)
+  also fixed 2026-12-28; see Stage 3f H4 lockout and
+  `docs/maintainability/evidence/h4-lockout/verification.md`.
 - File: `crates/playr-vistora/src/services/profile/profile_service/store/metadata.rs:154-168`,
   `services/profile/profile_service/model.rs:190-199`, `services/profile/profile_service/pin.rs:138-146`,
   `state/profiles_state/boot.rs:69-83`, `store/pin_store.rs:43-52`, `app_profiles/pin_gate.rs:76-78`.

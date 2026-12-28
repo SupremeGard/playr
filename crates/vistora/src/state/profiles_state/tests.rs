@@ -102,6 +102,7 @@ fn profiles_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::ProfilesS
         profile_pin_new,
         profile_pin_confirm,
         profile_pin_target: None,
+        pin_reset_armed: false,
         pin_panel_busy: false,
         storage_operation_in_progress: false,
         visibility: super::visibility_service::VisibilityPolicy::new(
