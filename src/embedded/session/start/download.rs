@@ -45,6 +45,14 @@ pub(crate) async fn create_download_session(
     create_engine_session(setup_dir, discovery, magnet).await
 }
 
+struct AddTorrentRequest<'a, C, I, T> {
+    probe: librqbit::ListOnlyResponse,
+    chosen_id: usize,
+    is_cancelled: &'a C,
+    is_interrupted: &'a I,
+    on_checking: &'a mut T,
+}
+
 pub(crate) async fn prepare_download_with_progress(
     session: &Arc<librqbit::Session>,
     opts: &DownloadSetupOptions<'_>,
@@ -67,11 +75,13 @@ pub(crate) async fn prepare_download_with_progress(
     let torrent = add_selected_torrent(
         session,
         &input,
-        probe,
-        chosen_id,
-        &is_cancelled,
-        &interrupted,
-        &mut on_checking,
+        AddTorrentRequest {
+            probe,
+            chosen_id,
+            is_cancelled: &is_cancelled,
+            is_interrupted: &interrupted,
+            on_checking: &mut on_checking,
+        },
     )
     .await?;
     let (file_path, unselected_paths) = torrent
@@ -105,15 +115,23 @@ pub(crate) async fn prepare_download_with_progress(
     })
 }
 
-async fn add_selected_torrent(
+async fn add_selected_torrent<C, I, T>(
     session: &Arc<librqbit::Session>,
     input: &SetupInput<'_>,
-    probe: librqbit::ListOnlyResponse,
-    chosen_id: usize,
-    is_cancelled: &impl Fn() -> bool,
-    is_interrupted: &impl Fn() -> bool,
-    on_checking: &mut impl FnMut(u64, u64),
-) -> Result<Arc<librqbit::ManagedTorrent>> {
+    request: AddTorrentRequest<'_, C, I, T>,
+) -> Result<Arc<librqbit::ManagedTorrent>>
+where
+    C: Fn() -> bool,
+    I: Fn() -> bool,
+    T: FnMut(u64, u64),
+{
+    let AddTorrentRequest {
+        probe,
+        chosen_id,
+        is_cancelled,
+        is_interrupted,
+        on_checking,
+    } = request;
     let mut options = add_options(input);
     options.only_files = Some(vec![chosen_id]);
     // Live limits are applied on the session so they can change while the
