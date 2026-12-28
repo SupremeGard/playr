@@ -36,7 +36,11 @@ impl VistoraView {
             if window.has_active_sheet(cx) {
                 window.close_sheet(cx);
             }
-            let _ = close_view.update(cx, |_, cx| cx.notify());
+            let _ = close_view.update(cx, |view, cx| {
+                view.player_ctl.last_back_at = None;
+                view.claim_player_root_focus(window, cx);
+                cx.notify();
+            });
         });
         let init = PlayerEpisodesInit {
             media,

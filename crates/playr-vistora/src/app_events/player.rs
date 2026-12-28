@@ -47,8 +47,9 @@ impl VistoraView {
         {
             return;
         }
-        self.wake_player_controls(Instant::now(), cx);
-        cx.notify();
+        if self.wake_player_controls(Instant::now(), cx) {
+            cx.notify();
+        }
     }
 
     pub(crate) fn on_player_shortcut_key_down(

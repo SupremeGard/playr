@@ -290,6 +290,10 @@ impl VistoraView {
         if window.has_active_sheet(cx) {
             if matches!(&command, PlayerCommand::Escape) {
                 window.close_sheet(cx);
+                self.player_ctl.last_back_at = None;
+                if matches!(self.page, Page::Player) {
+                    self.claim_player_root_focus(window, cx);
+                }
                 cx.notify();
             }
             return;
@@ -466,7 +470,7 @@ impl VistoraView {
         true
     }
 
-    pub(crate) fn wake_player_controls(&mut self, now: Instant, cx: &mut Context<Self>) {
+    pub(crate) fn wake_player_controls(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
         self.player_ctl.last_pointer_activity = now;
         let hidden = self.player_ctl.ui.chrome_progress <= 0.0
             && match self.player_ctl.chrome_phase {
@@ -479,6 +483,7 @@ impl VistoraView {
             self.player_ctl.ui.chrome_progress = 1.0;
             self.sync_player_controls_inset(cx);
         }
+        hidden
     }
 
     fn pick_player_subtitle_file(cx: &mut Context<Self>) {
@@ -523,7 +528,7 @@ impl VistoraView {
         }
     }
 
-    fn claim_player_root_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn claim_player_root_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.profiles_ctl.pin_locked()
             && !self.palette_ctl.palette.is_open()
             && !self.header_search_focused(window, cx)

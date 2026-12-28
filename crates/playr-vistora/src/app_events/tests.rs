@@ -1343,3 +1343,74 @@ fn header_controls_remain_visible_and_inside_window_at_tablet_width(cx: &mut Tes
     })
     .expect("tablet header geometry");
 }
+
+#[gpui_kit::test]
+fn escaping_episode_sheet_restores_root_focus_and_fullscreen_exit(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+
+    let harness = open_shell(cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            let capabilities = BackendCapabilities::native();
+            view.page = Page::Player;
+            view.player_ctl.backend.test_set_capabilities(capabilities);
+            view.player_ctl.player_media = Some(MediaRef {
+                id: "series".to_string(),
+                title: "Loop Trending Show".to_string(),
+                kind: MediaKind::Episode,
+                episode_label: Some("S01E02".to_string()),
+                play_target: Some("Loop Trending Show s01e02".to_string()),
+                ..MediaRef::default()
+            });
+            view.player_ctl.ui = PlayerUiState {
+                title: "Loop Trending Show".to_string(),
+                can_embed: true,
+                playing: true,
+                position_secs: 12.0,
+                duration_secs: 600.0,
+                episode_label: Some("S01E02".to_string()),
+                ..PlayerUiState::default()
+            };
+            cx.notify();
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        harness.view.update(cx, |view, cx| {
+            view.focus.focus(window, cx);
+        });
+        window.render_frame(cx);
+        window.press("f", cx);
+        window.render_frame(cx);
+        assert!(
+            harness.view.read(cx).player_is_fullscreen(),
+            "f enters fullscreen"
+        );
+        harness.view.update(cx, |view, cx| {
+            view.test_focus_avatar_trigger(window, cx);
+            view.open_player_episodes(window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.has_active_sheet(cx), "episodes sheet opens");
+        harness.view.update(cx, |view, _| {
+            view.player_ctl.last_back_at = Some(Instant::now());
+        });
+        window.press("k", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!window.has_active_sheet(cx), "first escape closes sheet");
+        assert!(
+            harness.view.read(cx).test_root_focused(window, cx),
+            "sheet close restores player root focus"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(
+            !harness.view.read(cx).player_is_fullscreen(),
+            "second escape exits fullscreen"
+        );
+    })
+    .expect("episode sheet escape flow");
+}

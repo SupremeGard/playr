@@ -62,6 +62,7 @@ pub(super) fn open_live_player_window_sized(
     cx.update(|cx| {
         view.update(cx, |view, cx| {
             view.test_seed_live_embedded_session_state(title, 12.0);
+            view.test_set_live_player_chrome_visible();
             cx.notify();
         });
     });
@@ -359,6 +360,10 @@ pub(super) fn show_full_chrome(
     context: &str,
 ) {
     window.render_frame(cx);
+    view.update(cx, |view, cx| {
+        view.test_set_live_player_chrome_visible();
+        cx.notify();
+    });
     window.simulate_mouse_move(point(px(pointer.0), px(pointer.1)), cx);
     window.render_frame(cx);
     let state = view.read(cx);
@@ -784,13 +789,15 @@ fn compact_playing_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
         assert_external_icon_only(window, &full, "1024x640 full chrome");
         assert_eq!(
             window.find("player-open-external").description(),
-            None,
-            "1024x640 compact external keeps its accessible name without a hover popup"
+            Some("OPEN IN EXTERNAL PLAYER"),
+            "1024x640 compact external keeps its accessible name and tooltip description"
         );
-        assert_eq!(
-            window.find("player-seek-forward").description(),
-            None,
-            "controller icon buttons do not attach native tooltip popups"
+        assert!(
+            window
+                .find("player-seek-forward")
+                .description()
+                .is_some_and(|description| description.starts_with("Forward 10 seconds")),
+            "controller icon buttons expose shortcut tooltip descriptions"
         );
 
         window.press("f", cx);
@@ -944,7 +951,7 @@ fn responsive_player_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
             } else if width >= 760. {
                 104.
             } else {
-                136.
+                156.
             };
             assert_pixels_close(
                 full.bar.size.height,
