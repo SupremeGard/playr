@@ -478,8 +478,9 @@ guard, validates the play target, then runs `teardown_player_session`;
 `reset_session` bumps `serve_generation`, so late serve outcomes after the
 handoff are rejected.
 
-Remaining tasks are intentionally detached and use stale-state or teardown
-guards:
+Remaining tasks are detached. Most use stale-state or teardown guards; the
+unguarded or silently discarded cases are recorded as known gaps in
+`docs/maintainability/STATUS.md` (Stage 3c and Stage 0 M4/L12/L14):
 
 - **Persistence (`app_persistence.rs`, `persistence/{writer,queue,flush}.rs`).**
   Off-thread coalesced writes (`PersistQueue::schedule`, `run_worker`,
@@ -502,8 +503,11 @@ guards:
   (`PinSubmitGate::Busy` while `verifying` or corrupt). Closed-view completion
   updates are ignored with debug logs (`spawn_background_task`,
   `spawn_storage_op`, `submit_pin_gate`, `switch_profile_flushing_pending`);
-  stale completions also check `expected_slug` and the current rename, delete,
-  or PIN target.
+  stale profile action completions check `expected_slug` and the current
+  rename, delete, or PIN target. Known gaps (STATUS Stage 3c/M4):
+  `spawn_storage_op` has no explicit captured profile/context check on
+  completion, and storage tasks are not awaited on quit (the `on_app_quit`
+  hook in `persistence/writer.rs` awaits only the persistence queue flush).
 - **External player wait (`app_playback/external.rs` +
   `services/playback/playback_service.rs`).** `play_external` calls
   `playback_service::play`, whose dedicated `std::thread` runs
@@ -531,29 +535,80 @@ guards:
   `advance_on_tick` sets `timer_started = false` and stops when `auto_rotate` is
   disabled; `this.update(...).unwrap_or(false)` stops the loop when the view is
   gone or the update fails.
-- **Feeds, details, episodes, search, and other background work.**
-  `app_loading/feeds.rs` (trending, explore, diagnostics, history),
-  `app_loading/details.rs` (TMDB enrichment, local-copy lookup, episodes),
-  `app_player/episodes.rs` (neighbor and autoplay lookups), and
-  `spawn_title_search` run bounded network/background work. Stale application
-  is guarded by explore generation (`apply_fetch_outcome`), details
-  selection/title checks (`apply_enrichment`, `apply_local_copy`,
-  `apply_episodes_result`), episode generation/title/completion checks
-  (`serve_generation_is_current`, `apply_episode_nav_flags`,
-  `nav_completion_media`, `autoplay_generation_consumed`), and search revision
-  checks (`apply_search_result`, `apply_search_failure`,
-  `apply_search_enrichment`). Trending, diagnostics, and history apply latest
-  results and ignore closed views. Search uses the stored `search_debounce_task`
-  with `search_debounce_should_fire` plus the `ShellSearchState` revision and
-  cancel token; the detached `spawn_title_search` task checks cancellation
-  between local, catalog, and enrichment stages, so cancellation prevents later
-  phases but cannot interrupt one in-flight blocking call. Remux preparation
-  (`start_local_remux`, `start_stream_remux_job`) observes `remux_cancel`,
-  checks `serve_generation_is_current`, and cleans up stale output; embedded
-  HTML write and local-direct probe tasks (`spawn_open_embedded_player_url`,
-  `start_local_direct_probe`) check `serve_generation` (via
-  `embedded_open_disposition` and `serve_generation_is_current`) and clean up
-  stale or closed-open temp files.
+- **Downloads (`app_downloads.rs`, `app_downloads/{actions,poll,share}.rs`).**
+  Detached tasks: `load_downloads` and `start_title_resolution` plus
+  `spawn_delete_download_folder` (`app_downloads.rs`), `cancel_download` and
+  `confirm_remove_keep` (`actions.rs`), and `submit_share` (`share.rs`).
+  `load_downloads` applies only when `profile_ctx` still matches the captured
+  context; `start_title_resolution` uses per-entry `pending_titles`
+  `ServeCancel` tokens and checks cancellation plus `Resolving` status;
+  `submit_share` gates overlap with `share_busy`. Known gaps (STATUS Stage
+  3c/M4/H6/L14): `finish_submit_share` and `finish_cancel_download` have no
+  stale profile or generation guard; `pending_titles` tokens are dropped
+  without `cancel()` on view drop and on remove keep/delete; closed-view
+  completions are silently dropped (`let _ = this.update`, or debug-logged
+  for background cleanup); folder cleanup failures are only debug-logged
+  and cancel still removes the entry; background stop/cleanup tasks are not
+  awaited; `poll.rs::ensure_download_poll` stores `poll_task` but never
+  clears the field after the loop exits; and a successful share handle
+  returned after view closure is dropped with the failed update closure,
+  whose backend `Drop` joins the share worker.
+- **Player capture, pickers, and speed hold (`app_player/capture.rs`,
+  `app_player/commands.rs`, `app_player/commands/audio_effects.rs`,
+  `app_player/speed_hold.rs`).** `begin_capture_action` detaches an outcome
+  receiver gated by `embedded_session_generation`
+  (`embedded_session_is_current`) and silently ignores a closed view.
+  `pick_player_subtitle_file` and `pick_player_audio_file` detach
+  `prompt_for_paths` awaits but capture no `embedded_session_generation` or
+  serve generation, so a late choice can load into a newer or closed
+  session; prompt errors and closed-view updates are silently dropped
+  (known gap, STATUS Stage 3c/M4). `press_player_speed_hold` detaches the
+  hold-delay timer; `SpeedHold` generations reject stale engages and reset
+  clears the hold, while closed-view update errors are silently ignored.
+- **Feeds, details, episodes, and search (`app_loading/feeds.rs`,
+  `app_loading/details.rs`, `app_player/episodes.rs`,
+  `app_loading/search.rs`).** `load_trending`, `start_explore_fetch`,
+  `load_diagnostics`, and `load_history` detach bounded network/background
+  work. `start_explore_fetch` checks the explore generation via
+  `apply_fetch_outcome`; details use selection/title checks
+  (`apply_enrichment`, `apply_local_copy`, `apply_episodes_result`); episodes
+  use generation/title/completion checks (`serve_generation_is_current`,
+  `apply_episode_nav_flags`, `nav_completion_media`,
+  `autoplay_generation_consumed`). Search uses the stored
+  `search_debounce_task` with `search_debounce_should_fire` plus the
+  `ShellSearchState` revision and cancel token; the detached
+  `spawn_title_search` task checks cancellation between local, catalog, and
+  enrichment stages, so cancellation prevents later phases but cannot
+  interrupt one in-flight blocking call. Known gap (STATUS Stage 3c/M4):
+  `load_trending`, `load_diagnostics`, and `load_history` have no
+  profile/generation guard, so an older in-flight load can overwrite a newer
+  result; closed-view completions are silently discarded (`let _ =` /
+  `.ok()` / `unwrap_or_default`).
+- **Embedded open, direct probe, remote prepare, and remux
+  (`app_playback/embedded.rs`, `app_playback/embedded_html.rs`,
+  `app_playback/embedded_remote.rs`, `app_remux.rs`,
+  `app_remux/stream.rs`).** `spawn_open_embedded_player_url` (HTML write
+  task) and `spawn_direct_media_open` check `serve_generation` in their
+  completion handlers; the HTML task cleans its temp file on a closed view,
+  while the direct task logs a closed-view debug message.
+  `start_local_direct_probe` and `start_direct_crop_probe` check
+  `serve_generation_is_current` before applying; `prepare_remote_embedded_open`
+  checks it in `finish_remote_embedded_open` and drops stale proxy/served
+  handles. `spawn_player_html_cleanup` and `spawn_player_subtitle_cleanup`
+  are detached background cleanup tasks with no UI update. Local and stream
+  remux preparation (`start_local_remux`, `start_stream_remux_job`) observe
+  `remux_cancel` and `serve_generation_is_current` via
+  `take_current_prepared_remux`; closed-view cleanup is debug-logged, and
+  `PreparedRemuxGuard` / `cleanup_prepared_remux` clean stale output. Known
+  gap (STATUS Stage 3c/M4/L12): cleanup runs synchronously on the UI thread
+  when the guard drops or stale results are taken
+  (`cleanup_remux_output`, `cleanup_player_subtitle_file`), and
+  `load_subtitle_path` / `local_playback_subtitles` subtitle materialization
+  plus `finish_stream_remux` subtitle copy run synchronously in UI handlers;
+  the `embedded_html` cleanup tasks themselves are detached background work.
+- **Test seam (`app_remux/test_seam.rs`).** `spawn_view_update` detaches a
+  test-only completion task compiled only with the `vistora-tests` feature
+  and logs closed views at debug; it is not part of the production binary.
 - **Range-proxy workers (`services/playback/range_proxy.rs`,
   `range_proxy/server.rs`).** `RangeProxySession::start` spawns the named
   `vistora-media-proxy` accept thread, and each accepted loopback connection
@@ -562,7 +617,9 @@ guards:
   `PreparedProgressive.source_proxy`, not stored as a GPUI task. Its `Drop`
   sets shutdown, wakes the accept loop, shuts down tracked active sockets,
   clears upstreams, and joins the accept thread; detached connection workers
-  observe shutdown through those sockets. Test-only `live_session_count()`
+  observe shutdown through those sockets. The join is synchronous on the
+  dropping thread, including UI teardown when `source_proxy` is cleared
+  (known gap, STATUS Stage 3c/M4). Test-only `live_session_count()`
   asserts cleanup.
 - **Progressive stream server
   (`services/playback/remux_service/progressive.rs`).** Each progressive
@@ -570,8 +627,15 @@ guards:
   running the loopback server and remux media child. Shell handles are still
   tracked by `progressive_monitor_task` and the cleanup paths above;
   `ProgressiveSession::drop` signals its `shutdown` flag and `RemuxCancel`
-  and drops the join handle without joining, while the rest of the server
-  exits on those flags (test-only `shutdown_and_join` joins it).
+  and joins the stream thread (test-only `shutdown_and_join` does the same
+  explicitly). Because `PlayerShellState::cleanup_tracked_remux` and reset
+  cleanup run in UI handlers, that join is synchronous UI-thread teardown
+  (known gap, STATUS Stage 3c/M4).
+
+The detached-task gaps above are unfixed and approval-gated; file:line
+evidence, proposed fixes, and tests are in
+`docs/maintainability/STATUS.md` (Stage 3c) and
+`docs/maintainability/evidence/stage3c/verification.md`.
 
 ### Redesign implementation (issue #79, T9)
 

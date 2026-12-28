@@ -43,7 +43,7 @@ Last updated: 2026-12-28
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
 | 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
-| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c–3f NOT STARTED | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, and `stage3b-2/`. |
+| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d–3f NOT STARTED | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, and `stage3c/`. |
 | 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
 | 4 Prove it works | NOT STARTED | |
 | 5 Make it easy to try | NOT STARTED | |
@@ -327,6 +327,99 @@ changes. Evidence: `docs/maintainability/evidence/stage3b-2/verification.md`.
   screenshots are not applicable and none were reused. Not run: VISTORA UI integration suites
   and real-window launch, macOS/Windows runners, GitHub Actions. Next per plan: **Stage 3c**
   (`.detach()` task lifecycle, cancellation, and error propagation).
+
+## Stage 3c: `.detach()` task lifecycle, cancellation, and error propagation (DONE 2026-12-28; review + docs only)
+
+Scope: read-only review of `crates/vistora/src` plus documentation updates only (this STATUS,
+`docs/vistora-architecture.md` Async task lifetime policy, and
+`docs/maintainability/evidence/stage3c/verification.md`). No Rust code, tests, Cargo files,
+dependencies, `vendor/`, unsafe/FFI, or `temp/` changed; all bug/cancellation fixes remain
+unimplemented and approval-gated per `temp/START.md`.
+
+- `.detach()` inventory (Stage 3c evidence): 45 matches in 26 files under `crates/vistora/src`;
+  44 production sites and 1 test-only feature seam (`app_remux/test_seam.rs:45`, compiled only
+  with `vistora-tests`); 0 matches in `crates/vistora/tests` or `#[cfg(test)]` modules.
+  Existing docs named 29 production sites; 15 production sites and the downloads `poll_task`
+  lifecycle were missing or not explicit. The policy section now lists all groups.
+- Verified M4 findings (exact lines in the evidence file):
+  - Downloads: 7 detached sites (`app_downloads.rs:124,394,517`,
+    `app_downloads/actions.rs:334,392,398`, `app_downloads/share.rs:118`). `load_downloads`
+    checks `expected_ctx` before applying; `finish_submit_share` and `finish_cancel_download`
+    have no stale profile/generation guard; `pending_titles` tokens are dropped without
+    `cancel()` on view drop (no `Drop` for `DownloadsState`/`VistoraView` beyond
+    `system_integration.shutdown`) and on remove keep/delete (`actions.rs:387,442`).
+    `ensure_download_poll` stores `poll_task` (`poll.rs:52`) and never clears it after exit
+    (L14). Background cancel/cleanup errors are debug-only and cancel still removes the entry
+    (`actions.rs:325-332,338-344`); background stop tasks are detached unawaited (`392,398`).
+    On closed view `submit_share` drops the returned `TorrentShareHandle` with the failed
+    update closure; backend `Drop` joins its worker (`crates/playr/src/download/share/handle.rs:306-310`).
+  - Feeds/trending/diagnostics/history: `load_trending` (`feeds.rs:13-58`), `load_diagnostics`
+    (`161-212`), and `load_history` (`214-247`) have no profile/generation guard and silently
+    discard closed-view updates (`let _ = this.update`); only `start_explore_fetch` has an
+    explore-generation guard (`149-151`). An older in-flight load can overwrite a newer load.
+  - Pickers: `pick_player_subtitle_file` (`app_player/commands.rs:489-517`) and
+    `pick_player_audio_file` (`commands/audio_effects.rs:250-291`) detach
+    `prompt_for_paths` awaits with no `embedded_session_generation`/serve generation check;
+    late choices load into the current/new session, prompt errors are silently dropped
+    (`Err(_) => return`), and closed views are silent. `capture.rs:146-155` does have
+    `embedded_session_is_current`; `speed_hold.rs:46` has `SpeedHold` generation checks; both
+    plus capture were missing from the policy doc.
+  - Storage: `spawn_storage_op` (`app_profiles/storage.rs:309-374`) is detached and its
+    completion (`356-371`) has no explicit captured profile/ctx/generation check; busy state
+    (`profiles_state.rs:216-227`) blocks overlapping UI actions, but `on_app_quit`
+    (`persistence/writer.rs:25-40`) awaits only persistence `flush_pending`, not detached
+    storage import/export/clear work, so quit/restart can interrupt an in-flight import.
+  - UI-thread remux/subtitle work: `take_current_prepared_remux` (`app_remux.rs:98-109`) and
+    `PreparedRemuxGuard::drop` (`app_remux/stream.rs:43-49`) call `cleanup_prepared_remux`
+    (`51-64`) synchronously in UI handlers; `cleanup_tracked_remux`
+    (`player_shell/state.rs:128-138`) synchronously cleans remux output and joins progressive
+    teardown; `load_subtitle_path` (`app_playback/embedded_html.rs:506-541`) materializes
+    subtitles synchronously on UI (embedded HTML/subtitle cleanup tasks at `543-550` are now
+    detached background work, so the previous L12 wording referenced cleanup that is already
+    off-thread); `finish_player_subtitle_download` (`app_player/subtitle_search.rs:307-371`)
+    cleans downloaded subtitle files synchronously at `320,327,357,366`; additionally
+    `finish_stream_remux` copies subtitles synchronously (`app_remux/stream.rs:443`) and
+    `local_playback_subtitles` (`app_remux.rs:159-214`, called from `embedded.rs:43` and
+    `app_remux.rs:229,322`) prepares sidecars synchronously.
+  - Closed-view error handling: most detached tasks silently discard completion errors via
+    `let _ = this.update`/`.ok()`/`unwrap_or_default`; only `app_profiles.rs:27-29`,
+    `storage.rs:369-371`, `pin_gate.rs:63-65`, profile-switch `app_persistence.rs:191-193`,
+    remux/stream/embedded remote/open completions, and test seam log at debug. `app_persistence`
+    worker ignores closed views per existing doc.
+- New Stage 3c findings (all unfixed, approval-gated; proposed details/tests in evidence):
+  - **3c-1 (Medium, doc mismatch + UI-thread join):** `ProgressiveSession::drop`
+    (`services/playback/remux_service/progressive.rs:205-231`) signals shutdown and joins the
+    stream thread, contradicting the architecture doc's previous "drops the join handle
+    without joining" claim; `cleanup_tracked_remux` (`player_shell/state.rs:131`) triggers
+    this on the UI thread. `RangeProxySession::drop`
+    (`services/playback/range_proxy.rs:146-155`) similarly joins its accept thread when
+    `source_proxy` is cleared on the UI path. Proposed fix: perform shutdown/join off the UI
+    thread or retain/detach join handles for background cleanup; test non-blocking teardown.
+  - **3c-2 (Low/Medium, closed-view share cleanup):** if `submit_share` completes after the
+    view closes (`app_downloads/share.rs:114-116`), the `TorrentShareHandle` in `result` is
+    dropped on the failed update path and backend `Drop` joins its worker
+    (`crates/playr/src/download/share/handle.rs:306-310`), extending H6 to closed-view
+    completion. Proposed fix: hand cleanup to background work or avoid joining in `Drop`;
+    test closed-view share completion.
+  - **3c-3 (Low/Medium, cancellation/error propagation):** remove keep/delete drops
+    `pending_titles` tokens without calling `cancel()` (`actions.rs:387,442`), leaving
+    background title resolution running; `cancel_download` removes the entry even when folder
+    cleanup fails (`actions.rs:325-344`, debug log only). Proposed fix: cancel tokens on all
+    removal/view-teardown paths and surface or retain state on cleanup failure; add tests.
+  - **3c-4 (Low, additional sync subtitle work):** `finish_stream_remux` synchronous subtitle
+    copy (`stream.rs:443`) and `local_playback_subtitles` synchronous sidecar
+    materialization (`app_remux.rs:159-214,229,322`, `embedded.rs:43`) are additional
+    UI-thread file I/O beyond the M4/L12 list. Proposed fix: move copy/materialization to the
+    existing background prepare path; test via injected slow/blocking helper.
+- Documentation updated: `docs/vistora-architecture.md` policy now names all detached groups
+  (downloads, capture/pickers/speed-hold, feeds/details/episodes/search, embedded open/direct/
+  remote prepare/cleanup/remux, test seam, progressive/range-proxy joins) and marks known
+  gaps pointing to this STATUS; no behavior claims changed to fixed.
+- Checks (docs-only): results recorded in
+  `docs/maintainability/evidence/stage3c/verification.md`. No Rust test/clippy run because no
+  Rust or Cargo file changed; screenshots not applicable. Next per plan: **Stage 3d**
+  (rendering performance measurement before/after), after approval of this review and any
+  proposed 3c fixes.
 
 ## Stage 0: Executive summary
 
@@ -837,7 +930,8 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
 - Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
 - Stage 5 behavior/error-message changes.
 - Stage 2b review, Stage 2c cleanup, Stage 3a player-test extraction, Stage 3b-1 downloads
-  extraction, and Stage 3b-2 remux/storage complexity extraction are complete; all Stage 2b
-  findings (including N1-N3) and Stage 0 findings (H5, H6, and M4 included) remain unfixed
-  per START.md and await approval. Next per plan: **Stage 3c** (`.detach()` task lifecycle,
-  cancellation, and error propagation).
+  extraction, Stage 3b-2 remux/storage complexity extraction, and Stage 3c `.detach()` task
+  lifecycle/cancellation/error review (docs-only, no fixes) are complete; all Stage 2b
+  findings (including N1-N3), Stage 3c findings 3c-1 to 3c-4, and Stage 0 findings (H5, H6,
+  M4, L12, L14 included) remain unfixed per START.md and await approval. Next per plan:
+  **Stage 3d** (rendering performance).
