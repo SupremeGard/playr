@@ -79,8 +79,10 @@ byte-identical. Originals in `docs/maintainability/evidence/stage3b-1/` and
 No live GitHub release installer download was performed (documented untested in README).
 macOS and Windows builds/archives/runs were not performed (documented UNTESTED). The
 WebView-channel release archive was not built. Full Rust test/clippy matrix was not
-re-run for this docs-only change; Stage 4 matrix results remain the reference and
-the changed files contain no Rust or Cargo changes.
+re-run for this docs-only change; the corrected Stage 4 matrix remains the reference
+(`docs/maintainability/evidence/stage4/matrix.md` and
+`docs/maintainability/evidence/stage4/matrix-correction.md`), and the changed files contain no
+Rust or Cargo changes.
 
 ## First-run CLI probes
 

@@ -57,8 +57,8 @@ Last updated: 2026-12-28
 | 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
 | 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e **DONE**; 3f **DONE (audit + proposals only)** | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; 3e moved inline tests out of seven more oversized files, inspected dead-code allowances (none removed), and deferred boundary tightening; 3f re-verified H4/M5 and added PIN audit findings with no source changes; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, `stage3d/`, `stage3e/`, and `stage3f/`; H4 **FIXED** 2026-12-28 (evidence in `docs/maintainability/evidence/h4/verification.md`). |
 | 3.5 Rename to Visto | **PLAN WRITTEN — NOT CARRIED OUT (keeping `playr`)** | [rename-plan.md](rename-plan.md); [availability evidence](evidence/stage3.5/availability.txt); [grep inventory](evidence/stage3.5/inventory.txt). Availability not free everywhere (npm/GitHub users/domains) and alias/migration tests absent, so safe choice per `temp/START.md` is to keep `playr`. |
-| 4 Prove it works | **DONE (Linux verified; macOS/Windows UNTESTED)** | Checklist `verification-checklist.md`; scripts `scripts/verify_runtime.py`, `scripts/runtime_benchmark.py`, `scripts/test_runtime_scripts.py`; Linux evidence `docs/maintainability/evidence/stage4/`; see Stage 4 section. |
-| 5 Make it easy to try | **DONE (Linux verified; macOS/Windows UNTESTED; first-run message/behavior fixes approval-gated)** | `README.md` rewrite, clean screenshots in `docs/screenshots/`, per-OS installation guidance (Linux verified, macOS/Windows UNTESTED), first-run review with live probes; evidence in `docs/maintainability/evidence/stage5/`. Documentation/evidence only: no production source, message, dependency, vendor or `temp/` changes. |
+| 4 Prove it works | **DONE (Linux evidence recorded with corrected scope; macOS/Windows UNTESTED)** | Checklist `verification-checklist.md`; scripts `scripts/verify_runtime.py`, `scripts/runtime_benchmark.py`, `scripts/test_runtime_scripts.py`; Linux evidence `docs/maintainability/evidence/stage4/`; corrected Linux matrix (scoped PASS, UNTESTED, BLOCKED) in `evidence/stage4/matrix.md` and `matrix-correction.md`; see Stage 4 section. |
+| 5 Make it easy to try | **DONE (Linux docs/install/launch smoke verified; macOS/Windows UNTESTED; first-run message/behavior fixes approval-gated)** | `README.md` rewrite, clean screenshots in `docs/screenshots/`, per-OS installation guidance (Linux install commands verified, macOS/Windows UNTESTED), first-run review with live probes; evidence in `docs/maintainability/evidence/stage5/`. Documentation/evidence only: no production source, message, dependency, vendor or `temp/` changes. Feature status claims match the corrected Stage 4 matrix. |
 
 ## Stage 1: Separate architecture (DONE 2026-12-28)
 
@@ -799,7 +799,7 @@ everywhere the project publishes and the alias and data migration tests pass.
   plan: **Stage 4** (prove it works: cross-platform verification checklist and benchmark
   scripts).
 
-## Stage 4: Prove it works (DONE 2026-12-28; Linux verified, macOS/Windows UNTESTED)
+## Stage 4: Prove it works (DONE 2026-12-28; Linux evidence recorded with corrected scope, macOS/Windows UNTESTED)
 
 Scope: new documentation, scripts and evidence only. No production source, tests, Cargo
 files, dependencies, `vendor/`, `unsafe`/`FFI`, or bug/security fixes were changed; no commits
@@ -827,17 +827,29 @@ or pushes. Deliverables:
 - Minimal pointers added to `docs/REFERENCE.md` and `docs/VALIDATION.md`.
 - Linux evidence in `docs/maintainability/evidence/stage4/`: `environment.txt`,
   `benchmarks.md` + `benchmark-results.json` + attach reports, `features.md`, `matrix.md`,
-  `verify-runtime.{json,md}`, screenshots (`playback-subtitles.png`, `seeking.png`,
-  `fullscreen.png`, `4k.png`), logs, static checks and packaging/install outputs.
+  `matrix-correction.md`, `verify-runtime.{json,md}`, screenshots (`playback-subtitles.png`,
+  `seeking.png`, `fullscreen.png`, `4k.png`), logs, static checks and packaging/install outputs.
 
 Linux results (actual runs, 2026-12-28, Hyprland/Wayland, native libmpv + VAAPI, release
 binaries rebuilt from the working tree; see environment/evidence):
 
-- Feature matrix Linux: Playback PASS, 4K playback PASS, Subtitles PASS, Seeking PASS,
-  Sleep/resume PASS (app-level; OS suspend/resume BLOCKED, not attempted), Torrents PASS
-  (loopback engine/CLI tests; live VISTORA torrent UI/public DHT not exercised), Downloads
-  PASS (CLI loopback + tests; live GUI download not exercised), Profiles PASS (CLI/tests;
-  live picker/PIN click-through not driven), Fullscreen PASS. macOS/Windows UNTESTED.
+- Matrix correction (2026-12-28, per user instruction): anything not actually exercised is
+  UNTESTED or BLOCKED, not PASS. The first matrix labeled every row with a passing subcheck
+  PASS. Corrected Linux statuses: Playback PASS for native libmpv video playback only, with
+  WebView live playback and audible audio UNTESTED; 4K playback PASS for native 3840x2160
+  decode and scale on the 1920x1080 display only, with native 4K display and WebView 4K
+  UNTESTED; Subtitles PASS for sidecar SRT rendering only, with subtitle menu toggle and
+  file-picker UNTESTED; Seeking PASS for keyboard Left/Right 10 s seek only, with
+  pointer/drag seek UNTESTED; Sleep/resume BLOCKED because OS suspend/resume was not
+  attempted, with display-sleep inhibit, sleep timer tests, and resume-position subchecks
+  PASS; Torrents BLOCKED because the host has no VPN interface and live VISTORA torrent
+  UI/public DHT/tracker and real VPN-gated playback were not exercised, with loopback engine
+  and CLI VPN refusal tests PASS; Downloads UNTESTED for live VISTORA GUI and embedded
+  torrent downloads, with CLI loopback link download SHA-256 PASS; Profiles UNTESTED for
+  live VISTORA profile picker/PIN, with CLI scoping/backup probes and tests PASS; Fullscreen
+  PASS for live `f`/Escape toggle and Hyprland window state. macOS/Windows UNTESTED. Raw
+  logs/results are unchanged; rationale and evidence list are in
+  `docs/maintainability/evidence/stage4/matrix-correction.md`.
 - Real-window: `Probe Film (2026).mp4` (1280x720/30 s) played via native libmpv with
   `wayland-gpu`, `hardware decode: vaapi`, subtitle cue visible (`playback-subtitles.png`);
   `Left`/`Right` seek measured via MPRIS 25.200 -> 15.200 -> 25.633 s (`seeking.png`), history
@@ -871,7 +883,7 @@ binaries rebuilt from the working tree; see environment/evidence):
   tests remain BLOCKED. All earlier security/bug findings remain unimplemented and
   approval-gated.
 
-## Stage 5: Make it easy to try (DONE 2026-12-28; Linux verified, macOS/Windows UNTESTED; first-run fixes approval-gated)
+## Stage 5: Make it easy to try (DONE 2026-12-28; Linux docs/install/launch smoke verified, macOS/Windows UNTESTED; first-run fixes approval-gated)
 
 Scope: `README.md`, new `docs/screenshots/` image copies, Stage 5 evidence docs, and this
 STATUS record. No production source, tests, Cargo files, dependencies, `vendor/`, `unsafe`/FFI,
@@ -880,7 +892,8 @@ checked and consistent); no commits or pushes.
 
 - **README** (`README.md`) rewritten: overview of `playr` CLI/core (`crates/playr`) and VISTORA
   desktop (`crates/vistora`, binary `vistora`), real screenshots, features, requirements, quick
-  start, first-run notes, supported-platform matrix (Linux tested; macOS/Windows UNTESTED),
+  start, first-run notes, supported-platform matrix (Linux CLI tested; VISTORA partially
+  tested with untested and blocked components named; macOS/Windows UNTESTED),
   per-OS installation (Linux verified commands; macOS/Windows exact candidate commands marked
   UNTESTED), CLI examples, VISTORA desktop instructions, architecture/workspace layout,
   development/check commands, packaging limits, and documentation links. All local

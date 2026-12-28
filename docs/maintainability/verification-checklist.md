@@ -151,22 +151,24 @@ Platform notes:
 
 Statuses below are filled only from runs recorded in this stage. Linux results come from the
 Linux host described in `docs/maintainability/evidence/stage4/environment.txt`; macOS and
-Windows were not run here and stay UNTESTED.
+Windows were not run here and stay UNTESTED. Linux cells name the exercised scope and mark
+untested or blocked required subchecks as UNTESTED or BLOCKED; see
+`docs/maintainability/evidence/stage4/matrix-correction.md`.
 
 | Feature | Linux | macOS | Windows |
 | --- | --- | --- | --- |
-| Playback | PASS | UNTESTED | UNTESTED |
-| 4K playback | PASS | UNTESTED | UNTESTED |
-| Subtitles | PASS | UNTESTED | UNTESTED |
-| Seeking | PASS | UNTESTED | UNTESTED |
-| Sleep/resume | PASS | UNTESTED | UNTESTED |
-| Torrents | PASS | UNTESTED | UNTESTED |
-| Downloads | PASS | UNTESTED | UNTESTED |
-| Profiles | PASS | UNTESTED | UNTESTED |
-| Fullscreen | PASS | UNTESTED | UNTESTED |
+| Playback | PASS, native libmpv video playback only. WebView live playback UNTESTED. Audible audio UNTESTED. | UNTESTED | UNTESTED |
+| 4K playback | PASS, native 3840x2160 decode and scale on a 1920x1080 display only. Native 4K display UNTESTED. WebView 4K UNTESTED. | UNTESTED | UNTESTED |
+| Subtitles | PASS, sidecar SRT rendering only. Subtitle menu toggle and file-picker UNTESTED. | UNTESTED | UNTESTED |
+| Seeking | PASS, keyboard Left/Right 10 s seek only. Pointer/drag seek UNTESTED. | UNTESTED | UNTESTED |
+| Sleep/resume | BLOCKED, OS suspend/resume not attempted. App-level display-sleep inhibit, sleep timer tests, and resume-position subchecks PASS. | UNTESTED | UNTESTED |
+| Torrents | BLOCKED, no VPN interface. Live VISTORA torrent UI, public DHT/tracker, and real VPN-gated playback UNTESTED. Loopback tests and CLI VPN refusal PASS. | UNTESTED | UNTESTED |
+| Downloads | UNTESTED, live VISTORA GUI download/progress/pause/cancel and embedded torrent downloads not exercised. CLI loopback link download SHA-256 check PASS. | UNTESTED | UNTESTED |
+| Profiles | UNTESTED, live VISTORA profile picker/PIN interaction not exercised. CLI profile scoping/backup probes and automated tests PASS. | UNTESTED | UNTESTED |
+| Fullscreen | PASS, live `f`/Escape toggle and Hyprland window state verified. | UNTESTED | UNTESTED |
 
-Detailed scope/notes for every Linux status live in `docs/maintainability/evidence/stage4/features.md`
-and `matrix.md`.
+Detailed scope/notes for every Linux status live in `docs/maintainability/evidence/stage4/features.md`,
+`matrix.md`, and `matrix-correction.md`.
 
 ## Feature checks
 
@@ -209,7 +211,7 @@ process-list check after close.
 
 | Platform | Status | Environment / notes |
 | --- | --- | --- |
-| Linux | PASS | 2026-12-28 Hyprland/Wayland native libmpv + VAAPI real-window playback; CLI handoff (stub/mpv) passed; see `evidence/stage4/features.md` and `playback-subtitles.png`. WebView live and audible output not verified (sink muted). |
+| Linux | PASS, native libmpv video only | 2026-12-28 Hyprland/Wayland native libmpv + VAAPI real-window playback; CLI handoff (stub/mpv) passed; see `evidence/stage4/features.md` and `playback-subtitles.png`. WebView live playback UNTESTED. Audible audio UNTESTED because the sink was muted at volume 0.00. |
 | macOS | UNTESTED | Run the steps on a macOS GUI session; record display/compositor/audio and whether native or WebView was used. |
 | Windows | UNTESTED | Run the steps in PowerShell; record GPU, WebView2 or bundled libmpv, and audio device. |
 
@@ -240,7 +242,7 @@ with decode/presentation lines, attach benchmark JSON/markdown, process cleanup 
 
 | Platform | Status | Environment / notes |
 | --- | --- | --- |
-| Linux | PASS | 2026-12-28 3840x2160 fixture played real-window native (Wayland GPU, VAAPI, `4k.png`); display is 1920x1080 scaled; steady attach 0.037 cores / 328.5 MiB; see `evidence/stage4/features.md`. |
+| Linux | PASS, native 3840x2160 decode and scale only | 2026-12-28 3840x2160 fixture played real-window native (Wayland GPU, VAAPI, `4k.png`); display is 1920x1080 scaled; steady attach 0.037 cores / 328.5 MiB; see `evidence/stage4/features.md`. Native 4K display UNTESTED. WebView 4K UNTESTED. |
 | macOS | UNTESTED | Run on real macOS hardware/display; record whether bundled libmpv uses VideoToolbox or software decode. |
 | Windows | UNTESTED | Run on real Windows hardware; record whether bundled libmpv uses hardware decode and check WebView2 vs native. |
 
@@ -270,7 +272,7 @@ observation, process cleanup check.
 
 | Platform | Status | Environment / notes |
 | --- | --- | --- |
-| Linux | PASS | 2026-12-28 sidecar SRT cue rendered real-window in `playback-subtitles.png`, `seeking.png`, and `fullscreen.png`; 117 subtitle-named library tests passed; see `evidence/stage4/features.md`. |
+| Linux | PASS, sidecar SRT rendering only | 2026-12-28 sidecar SRT cue rendered real-window in `playback-subtitles.png`, `seeking.png`, and `fullscreen.png`; 117 subtitle-named library tests passed; see `evidence/stage4/features.md`. Live subtitle menu toggle and file-picker UNTESTED. |
 | macOS | UNTESTED | Verify sidecar discovery and rendering in the real window; record any font/fallback differences. |
 | Windows | UNTESTED | Verify sidecar discovery and rendering in the real window; record any font/fallback differences. |
 
@@ -300,7 +302,7 @@ and after, history entry if stopped, test output if run.
 
 | Platform | Status | Environment / notes |
 | --- | --- | --- |
-| Linux | PASS | 2026-12-28 live MPRIS positions 25.200 s -> Left 15.200 s -> Right 25.633 s; `seeking.png` shows 0:25/0:30; 39 seek-named library tests and `vistora_ui` passed. |
+| Linux | PASS, keyboard Left/Right 10 s seek only | 2026-12-28 live MPRIS positions 25.200 s -> Left 15.200 s -> Right 25.633 s; `seeking.png` shows 0:25/0:30; 39 seek-named library tests and `vistora_ui` passed. Pointer/drag seek UNTESTED. |
 | macOS | UNTESTED | Run the same keyboard/pointer seek steps; MPRIS is Linux-only, so use screenshots/time display as evidence. |
 | Windows | UNTESTED | Run the same keyboard/pointer seek steps; use screenshots/time display as evidence. |
 
@@ -344,7 +346,7 @@ note or BLOCKED reason.
 
 | Platform | Status | Environment / notes |
 | --- | --- | --- |
-| Linux | PASS | 2026-12-28 display-sleep inhibit/release live logs, 14 sleep-timer-named library tests passed, resume from saved `position_secs: 10` started at 10.6 s after relaunch. OS suspend/resume not attempted on this desktop host (BLOCKED sub-check); see `evidence/stage4/features.md`. |
+| Linux | BLOCKED | App-level subchecks PASS: 2026-12-28 display-sleep inhibit/release live logs, 14 sleep-timer-named library tests passed, resume from saved `position_secs: 10` started at 10.6 s after relaunch. OS suspend/resume NOT attempted on this desktop host, so the row is BLOCKED; see `evidence/stage4/features.md`. |
 | macOS | UNTESTED | Verify sleep timer/resume in real window and IOKit display assertion; OS suspend only on a disposable machine. |
 | Windows | UNTESTED | Verify sleep timer/resume in real window and `SetThreadExecutionState`; OS suspend only on a disposable machine. |
 
@@ -384,7 +386,7 @@ VPN interface state.
 
 | Platform | Status | Environment / notes |
 | --- | --- | --- |
-| Linux | PASS | 2026-12-28 `playr` library 663 passed (42 torrent-named incl. loopback tracker/seeder transfer tests); VISTORA 17 torrent-named tests passed; CLI VPN gate refusal PASS. Live VISTORA torrent UI/public DHT not exercised; see `evidence/stage4/features.md`. |
+| Linux | BLOCKED | Loopback/synthetic checks PASS: 2026-12-28 `playr` library 663 passed (42 torrent-named incl. loopback tracker/seeder transfer tests); VISTORA 17 torrent-named tests passed; CLI VPN gate refusal PASS. Live VISTORA torrent UI, public DHT/tracker, and real VPN-gated playback NOT exercised; host had no VPN interface and checklist rules disallow public trackers/DHT in automated checks; see `evidence/stage4/features.md`. |
 | macOS | UNTESTED | Record VPN interface and run a loopback/legal torrent fixture; verify native/WebView playback path if used. |
 | Windows | UNTESTED | Record VPN interface (including PowerShell VPN probe behavior) and run a loopback/legal torrent fixture. |
 
@@ -425,7 +427,7 @@ and process cleanup.
 
 | Platform | Status | Environment / notes |
 | --- | --- | --- |
-| Linux | PASS | 2026-12-28 loopback CLI download SHA-256 matched in `verify_runtime.py` and 5 benchmark runs (16 MiB synthetic payload; wall 8.208 s, CPU 0.745 cores, RSS 82.8 MiB); 52 VISTORA/50 playr download-named tests passed. Live VISTORA GUI download not exercised; see `evidence/stage4/features.md`. |
+| Linux | UNTESTED | CLI loopback link download PASS: 2026-12-28 loopback CLI download SHA-256 matched in `verify_runtime.py` and 5 benchmark runs (16 MiB synthetic payload; wall 8.208 s, CPU 0.745 cores, RSS 82.8 MiB); 52 VISTORA/50 playr download-named tests passed. Live VISTORA GUI download/progress/pause/cancel and embedded torrent downloads NOT exercised; full feature UNTESTED; see `evidence/stage4/features.md`. |
 | macOS | UNTESTED | Run the loopback CLI/GUI steps with `shasum -a 256`; check `PLAYR_VISTORA_DOWNLOAD_DIR` under disposable HOME. |
 | Windows | UNTESTED | Run PowerShell equivalents; check `Get-FileHash`, `PLAYR_VISTORA_DOWNLOAD_DIR`, and WebView/native download path. |
 
@@ -460,7 +462,7 @@ anything sensitive), UI test output, screenshots of profile menu/PIN gate with c
 
 | Platform | Status | Environment / notes |
 | --- | --- | --- |
-| Linux | PASS | 2026-12-28 isolated profile history scoping and backup roundtrip PASS in `verify_runtime.py`; 186 profile-named/64 pin-named library tests and `vistora_ui` passed. Live picker/PIN click-through not driven; PIN security findings remain open. |
+| Linux | UNTESTED | CLI probes PASS: 2026-12-28 isolated profile history scoping and backup roundtrip PASS in `verify_runtime.py`; 186 profile-named/64 pin-named library tests and `vistora_ui` passed. Live VISTORA profile picker/PIN click-through NOT driven, so live feature UNTESTED; PIN security findings remain open; see `evidence/stage4/features.md`. |
 | macOS | UNTESTED | Verify profile picker/PIN gate in a real window; check state paths under disposable HOME. |
 | Windows | UNTESTED | Verify profile picker/PIN gate in a real window; check `LOCALAPPDATA`/state paths under disposable USERPROFILE. |
 

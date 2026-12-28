@@ -9,6 +9,14 @@ VLC 3.0.24, yt-dlp 2026.12.14.235905, Intel UHD 630 + NVIDIA GTX 1650, PipeWire/
 sink `alsa_output.pci-0000_00_1f.3.analog-stereo` at volume 0.00, no VPN interface, `lua5.4`
 missing, `xdotool`/`wmctrl` missing).
 
+Status correction, 2026-12-28: the first version of this file labeled each Linux feature row
+PASS when any subcheck passed. That overclaimed rows with untested or blocked subchecks.
+Statuses and section headings now name only the exercised scope. Rows with unexercised required
+subchecks are UNTESTED or BLOCKED, and partial subchecks that passed stay noted separately.
+Factual observations and raw logs, screenshots, JSON, and test output were not changed. See
+`matrix.md` for the corrected matrix and `matrix-correction.md` for the rationale and evidence
+list.
+
 Release binaries rebuilt from the working tree for this stage (no source changes):
 
 ```bash
@@ -83,7 +91,7 @@ Generated fixtures: `Probe Film (2026).mp4` (1280x720, 30 s, H.264/AAC, 17 MiB) 
 `Probe Film (2026).srt`, and `FourK Film (2026).mp4` (3840x2160, 10 s, H.264/AAC, 38 MiB);
 `ffprobe` confirmed dimensions, codec `h264`, frame rate 30/1, duration 30.0 s / 10.0 s.
 
-### Playback and Subtitles — PASS
+### Playback and Subtitles — Playback PASS for native libmpv video only; Subtitles PASS for sidecar SRT rendering only
 
 - Launched `target/release/vistora`; after the local library scan (`vistora-library-index.json`
   contained both movies), searched for the fixture through the header search and pressed Return.
@@ -106,8 +114,12 @@ Generated fixtures: `Probe Film (2026).mp4` (1280x720, 30 s, H.264/AAC, 17 MiB) 
   `online_subtitle_search_download_loads_and_returns_to_tracks`).
 - WebView real-window playback was not exercised in this session; only the native-player
   release was launched live.
+- Corrected status (2026-12-28): Playback PASS only for native libmpv video playback. WebView
+  live playback UNTESTED; audible audio UNTESTED because the host sink was muted at volume
+  0.00. Subtitles PASS only for sidecar SRT cue rendering; live subtitle menu toggle and
+  file-picker interactions UNTESTED.
 
-### 4K playback — PASS
+### 4K playback — PASS for native 3840x2160 decode and scale on 1920x1080 display only; native 4K display and WebView 4K UNTESTED
 
 - `ffprobe` on `FourK Film (2026).mp4`: `h264`, `3840x2160`, `30/1`, 10 s.
 - Real-window playback log (`logs/vistora-session1.log` / `logs/vistora-4k-attach.log`) shows
@@ -121,7 +133,7 @@ Generated fixtures: `Probe Film (2026).mp4` (1280x720, 30 s, H.264/AAC, 17 MiB) 
   (`attach-4k-startup.json`), showing the startup/decode initialization transient. The host
   display is 1920x1080, so this proves 4K decode/scale playback, not native 4K panel output.
 
-### Seeking — PASS
+### Seeking — PASS for keyboard Left/Right 10 s seek only; pointer/drag seek UNTESTED
 
 - Live MPRIS position polling during `Probe Film` playback: before `25.200` s, after Left
   `15.200` s, after Right `25.633` s (10 s steps plus elapsed playback time).
@@ -141,7 +153,7 @@ Generated fixtures: `Probe Film (2026).mp4` (1280x720, 30 s, H.264/AAC, 17 MiB) 
   window left 0 `vistora` processes (`pgrep -x vistora` empty).
 - 5 VISTORA library tests with `fullscreen` in the name passed; `vistora_ui` passed.
 
-### Sleep/resume — PASS (app-level; OS suspend/resume BLOCKED)
+### Sleep/resume — BLOCKED for OS suspend/resume; app-level display-sleep inhibit, sleep timer tests, and resume-position subchecks PASS
 
 - Display-sleep inhibitor: live log cookies `185290991`, `185290992`, `185290993`, `185290994`,
   and `185291005` show `display sleep inhibited for playback cookie=N`; the matching
@@ -160,7 +172,7 @@ Generated fixtures: `Probe Film (2026).mp4` (1280x720, 30 s, H.264/AAC, 17 MiB) 
 - OS suspend/resume was not attempted on this desktop host; it is BLOCKED here and remains a
   manual check in the checklist for a disposable machine.
 
-### Torrents — PASS (automated loopback engine/CLI; live GUI torrent not exercised)
+### Torrents — BLOCKED for live VISTORA torrent UI, public DHT/tracker, and real VPN-gated playback; loopback engine and CLI tests PASS
 
 - `cargo test -p playr --locked --lib`: 663 passed, including 42 torrent-named tests and loopback
   fixture tests such as `download::tests::torrent_tests::local_mode_downloads_via_loopback_tracker_and_seeder`,
@@ -170,11 +182,13 @@ Generated fixtures: `Probe Film (2026).mp4` (1280x720, 30 s, H.264/AAC, 17 MiB) 
 - VISTORA library run: 17 torrent-named tests passed (for example downloads/share state,
   export/validation, seeded policy). `verify_runtime.py` verified CLI VPN gate refusal for a
   synthetic magnet with an absent `--vpn-iface` (exit 2, `VPN is not connected`).
-- Limits: no public tracker/DHT/UPnP network test was performed; the live VISTORA Downloads
-  torrent UI with a local seeder was not driven in this session. Manual steps are in the
-  checklist; the embedded engine behavior above is from the repository's loopback fixtures.
+- Limits: no public tracker/DHT/UPnP network test was performed; the host has no VPN interface,
+  public tracker/DHT checks are disallowed by the checklist rules, and the live VISTORA
+  Downloads torrent UI with a local seeder was not driven in this session. Manual steps are in
+  the checklist; the embedded engine behavior above is from the repository's loopback fixtures.
+  Row status is BLOCKED for the live torrent scope; loopback and CLI subchecks PASS separately.
 
-### Downloads — PASS (CLI loopback and library tests; live GUI download not exercised)
+### Downloads — UNTESTED for live VISTORA GUI and embedded torrent downloads; CLI loopback link download PASS
 
 - `verify_runtime.py` `cli-download-loopback`: `playr --download --to <tmp>
   http://127.0.0.1:<port>/Probe%20Film%20%282026%29.mp4` exit 0, SHA-256 matched the served
@@ -186,9 +200,10 @@ Generated fixtures: `Probe Film (2026).mp4` (1280x720, 30 s, H.264/AAC, 17 MiB) 
 - VISTORA library run: 52 tests with `download` in the name passed; playr library: 50 passed.
 - Limits: live VISTORA Downloads page progress/pause/cancel/export/share was not driven by UI
   automation; embedded torrent download resource use was not benchmarked. Download measurements
-  cover the CLI link path (playr + yt-dlp) only.
+  cover the CLI link path (playr + yt-dlp) only. Row status is UNTESTED for the full feature;
+  CLI loopback link download subcheck PASS only.
 
-### Profiles — PASS (CLI/isolated + tests; live picker/PIN UI click-through not driven)
+### Profiles — UNTESTED for live VISTORA profile picker/PIN; CLI scoping/backup probes and automated tests PASS
 
 - `verify_runtime.py`: isolated `PLAYR_PROFILE` scoping returned `Probe Default` for default,
   `Probe Alpha` for alpha, and empty for beta; v2 backup export/fresh import roundtrip restored
@@ -198,7 +213,9 @@ Generated fixtures: `Probe Film (2026).mp4` (1280x720, 30 s, H.264/AAC, 17 MiB) 
   `vistora_ui` suite passed, which includes shell/profile menu/PIN flows.
 - Limits: live profile picker/PIN entry was not driven with keyboard automation in the real
   window; the PIN security findings recorded in `STATUS.md` (H4, 3f-1 to 3f-4) remain
-  unimplemented and approval-gated, and this functional PASS makes no security-fix claim.
+  unimplemented and approval-gated, and this functional probe makes no security-fix claim. Row
+  status is UNTESTED for live VISTORA Profiles; CLI isolated and backup probes and automated
+  tests PASS separately.
 
 ## Benchmark details and limits
 

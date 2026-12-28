@@ -153,12 +153,16 @@ builds prefer Wayland when available.
 | Component | Linux | macOS | Windows |
 | --- | --- | --- | --- |
 | `playr` CLI + library | **Tested** on Linux x86_64 (Stage 4 probes; Stage 5 install, `doctor`, `setup`) | **UNTESTED** | **UNTESTED** |
-| VISTORA desktop | **Tested** on one Linux Wayland host (Stage 4 native-player real-window playback, 4K, subtitles, seeking, fullscreen, sleep inhibitor; Stage 5 Xvfb launch smoke) | **UNTESTED** | **UNTESTED** |
+| VISTORA desktop | **Partially tested** on one Linux Wayland host: Stage 4 native-player video playback, scaled 4K, sidecar subtitles, keyboard seeking, fullscreen, display-sleep inhibitor, and resume position; Stage 5 Xvfb launch smoke. WebView live playback, audible audio, OS suspend/resume, and live torrent/download/profile/PIN flows UNTESTED or BLOCKED. | **UNTESTED** | **UNTESTED** |
 
 - Linux status is limited to the recorded host (x86_64, Omarchy/Hyprland
   Wayland, Intel UHD 630 + NVIDIA GTX 1650, ffmpeg 9.1, VLC 3.0.24, mpv 0.42.0,
   yt-dlp 2026.12.14). Other distributions, architectures, and X11-only desktops
   are not tested here.
+- Stage 4 Linux statuses are scoped to exercised checks only; untested or blocked
+  components are marked UNTESTED or BLOCKED in
+  [matrix.md](docs/maintainability/evidence/stage4/matrix.md) and
+  [matrix-correction.md](docs/maintainability/evidence/stage4/matrix-correction.md).
 - macOS and Windows builds, archives, and runtime behavior were not built or
   run in this pass. They remain UNTESTED in the evidence and
   [verification-checklist.md](docs/maintainability/verification-checklist.md).
