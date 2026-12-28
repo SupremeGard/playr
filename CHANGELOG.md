@@ -9,6 +9,11 @@ API breaks explicitly.
 
 ### Changed
 
+- Split the workspace into `crates/playr` (CLI and core library) and
+  `crates/vistora` (desktop crate and `vistora` binary); the root manifest
+  is now workspace-only. Behavior, binary name, app identity, state paths,
+  and environment variables are unchanged. Install commands now target the
+  crate path or `--package playr`.
 - VISTORA UI tests no longer send the local-enter search flow to public
   catalog providers; `local_enter_flow` points provider URLs at loopback
   `MockServer` routes and asserts both Knaben and Archive requests reached
