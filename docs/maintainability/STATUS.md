@@ -1,0 +1,554 @@
+# Production readiness & maintainability status
+
+Repository: `playr` (CLI + core library `playr`, desktop app `playr-vistora` / binary `vistora`)
+Branch: `chore/maintainability-pass` (starting commit `66eb66d`)
+Plan: `temp/playr-production-readiness.md`, operating rules: `temp/START.md`
+Last updated: 2026-12-28
+
+## Decisions taken without approval (START.md safe choices)
+
+- Bug and security fixes, including Stage 0.5, are **not implemented**. Every finding below is
+  recorded with a proposed fix; none is an approved fix yet.
+- No new dependencies, extra crates, scope expansions, behavior/message/UI changes.
+- Stage 3.5 rename to `visto` has not been attempted yet; it will only be carried out if
+  `visto` is confirmed free everywhere the project publishes and alias/data migration tests pass.
+- No push, PR, history rewrite or user-data deletion.
+- User instruction (2026-12-28): operate as controller and delegate execution work to
+  `poteto-agent` subagents by default. Recorded in both project and global `AGENTS.md`.
+
+## Pstack skills and conflicts (session start report)
+
+- Available pstack skills: poteto-mode and its playbooks (`autonomous-run`, `multi-phase-plan`,
+  etc.), leaf principles, `no-comments`, `unslop`, `technical-writing`, plus project skills
+  `rust-best-practices`, `gpui-kit`, `gpui-kit-design-guides`.
+- Used this session: `poteto-mode` (`~/.config/opencode/pstack/skills/poteto-mode/SKILL.md`),
+  playbooks `autonomous-run` and `multi-phase-plan`, `rust-best-practices`, `gpui-kit`,
+  `gpui-kit-design-guides`; principles applied by delegates: Boundary Discipline,
+  Outcome-Oriented Execution, Sequence Work into Verifiable Units, Provenance/Verification.
+- Requested/unavailable: `deslop`, `control-ui`, `control-cli` (cursor-team-kit plugin not
+  installed); Cursor `/loop` and cloud agents (OpenCode has no equivalent) — skipped with
+  replacement by background subagent notifications and local execution.
+- Project-vs-general conflicts: `multi-phase-plan` says stop after writing a plan; `START.md`
+  overrides and requires continuing stage by stage. `START.md` also overrides the plan's
+  "wait for approval" gates. `rust-best-practices` says no `unsafe`; existing FFI/signal
+  `unsafe` is preserved because behavior/FFI must not change. `AGENTS.md` prefers lean-ctx,
+  but native tools are allowed for Cargo/Git/tests/builds; this session used native tools for
+  exact verification and read-only audit subagents. All three GPUI/rust skills were read.
+
+## Stage progress
+
+| Stage | Status | Notes |
+| --- | --- | --- |
+| 0 Audit | **DONE** | No code changes (only this record + user-requested AGENTS.md note). |
+| 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
+| 1 Separate architecture | NOT STARTED | Next. |
+| 2a / 2b / 2c CLI cleanup | NOT STARTED | |
+| 3a–3f VISTORA cleanup | NOT STARTED | |
+| 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
+| 4 Prove it works | NOT STARTED | |
+| 5 Make it easy to try | NOT STARTED | |
+
+## Stage 0: Executive summary
+
+The repository is already in good shape: the root `playr` crate has no GUI dependencies,
+`crates/playr-vistora` is a separate workspace member using `playr::backend` as its only core
+facade, CI is broad (Linux/macOS/Windows, MSRV, clippy feature matrix, headless UI suites,
+packaging verifiers, architecture guard, size budgets, deny policy), and all checks run
+locally passed except the Lua tests (blocked: `lua5.4` not installed). Security engineering is
+generally careful (loopback capability tokens, fail-closed VPN route checks, deletion plans,
+checksum-pinned tools, backup secret stripping).
+
+The architecture target is **not yet complete**: the root manifest is still both a package
+and workspace, `src/` and `tests/` are not under `crates/playr/`, and the desktop crate/folder
+is still `crates/playr-vistora` (`playr_vistora`) instead of `crates/vistora` (`vistora`).
+Stage 1 must fix that without changing the installed app binary name `vistora`, app identity,
+or state paths.
+
+Audit found **no Critical issue**. Notable High risks: VPN gate never rechecked during CLI
+magnet playback and seeding; moderation probe failures fail open; VISTORA PIN gate bypassed
+by corrupt profile metadata; filesystem/engine blocking work and handle joins on the GPUI
+main thread; plus Stage 1 breakage risks in workspace-root commands, architecture guard,
+size-budget paths, and package metadata.
+
+## Architecture overview (current state)
+
+- Root `Cargo.toml` mixes `[package] playr` and `[workspace]` (`members = ["crates/playr-vistora"]`).
+- Core/CLI sources live in root `src/` (116 files) and `tests/`; `playr` exposes `cli`, `error`,
+  `media`, `player`, `util`, `backend`, `run`; engine modules are `pub(crate)`.
+- `playr::backend` (`src/backend.rs`) is the curated facade, gated by `frontend-api` for VISTORA.
+- VISTORA sources live in `crates/playr-vistora/src/` (620 files), binary `vistora`, package
+  `playr-vistora`, lib `playr_vistora`, `vistora-tests` feature for UI tests. All core access
+  uses `playr::backend`; non-service UI uses only `playr::backend::normalize` (18 sites in 6
+  production files) and tests use a few read-only backend helpers.
+- Dependency direction is one-way: `playr-vistora` -> `playr`. Root package graph is GUI-free
+  (verified by `cargo tree`).
+- Build scripts/scripts/tests/CI/packaging are extensive and currently pass; they hardcode
+  old root/crate paths in many places (inventory in Stage 1 notes below).
+
+### What is already done
+
+- Workspace root with shared `[workspace.package]`, `[workspace.dependencies]`,
+  `[workspace.lints]`, `[patch.crates-io]`.
+- VISTORA separate member, `publish = false`, binary name `vistora`, tests feature.
+- One-way dependency and `playr::backend` usage (362 backend references in 96 files; 0
+  non-backend `playr::` paths in VISTORA).
+- Architecture guard (`scripts/check_architecture.py`), size-budget ratchet, packaging
+  verifiers, installers, deny policy, docs, CI workflows.
+
+## Findings by severity (Stage 0 audit)
+
+Every finding below is **unfixed** and awaits approval unless a later stage explicitly permits
+behavior-preserving cleanup. Proposed fixes are recorded, not implemented.
+
+### Critical
+
+None found.
+
+### High
+
+**H1. VPN gate is never rechecked during CLI magnet playback.**
+- File: `src/embedded/session.rs:109-132` (`play_magnet`), `src/embedded/session/start/setup.rs:140`,
+  `src/embedded/session.rs:236,299` (`recheck_vpn`/`VpnWatch`).
+- Problem: `ensure_preflight` calls `ensure_vpn` once before startup; `play_magnet` blocks in
+  `player.play_from` with no watchdog, while serve/download paths recheck every 2 s.
+- Impact: VPN drop during playback leaves torrent traffic on clearnet for the rest of the session.
+- Recommendation: spawn a VPN recheck watchdog for the session lifetime that stops the session
+  and fails closed (matching `src/download/torrent.rs:472-529`); preserve `AllowAbsent` and
+  add VPN-loss tests.
+
+**H2. VPN gate is never rechecked while seeding; VPN params are dead after startup.**
+- File: `src/download/share/handle.rs:320-321`, `src/download/share/worker.rs:21-22,320-402`.
+- Problem: `start_share_worker` checks VPN once; `run_seeding_loop` never calls `ensure_vpn`;
+  `ShareWorkerParams.vpn_iface`/`vpn_policy` are unread.
+- Impact: VPN drop while sharing seeds over clearnet indefinitely.
+- Recommendation: recheck on the download/serve interval, stop session and set
+  `ShareState::Failed` on loss; add `VpnPolicy::Required` test.
+
+**H3. Moderation fails open when yt-dlp probing fails or is skipped.**
+- File: `src/run/moderation.rs:265-267`, `src/run/playback.rs:67-74,86-89,167-172,188-201,211-216`.
+- Problem: `gate_best_effort_probe` maps any probe error to `Ok(())`; `decide` maps non-
+  `Unsupported` probe error to `Merge`; `--download` and `--pipe` rely on the same best-effort
+  probe; merged media path is played without a check.
+- Impact: a benign-looking URL whose `-g` probe fails but whose merge succeeds bypasses the
+  strict adult filter.
+- Recommendation: moderate resolved metadata/output before playback or fail closed on probe
+  failure; add test for probe failure followed by successful fetch.
+
+**H4. VISTORA PIN gate fails open on corrupt/unreadable profile metadata.**
+- File: `crates/playr-vistora/src/services/profile/profile_service/store/metadata.rs:154-168`,
+  `services/profile/profile_service/model.rs:190-199`, `services/profile/profile_service/pin.rs:138-146`,
+  `state/profiles_state/boot.rs:69-83`, `store/pin_store.rs:43-52`, `app_profiles/pin_gate.rs:76-78`.
+- Problem: `read_metadata` returns `Metadata::default()` (`PinCredential::None`) for malformed
+  JSON or any read error; boot only gates when `requires_unlock()`; `Unprotected` succeeds.
+- Impact: truncating/corrupting/unreadable `profile.json` bypasses PIN protection, contrary
+  to the documented fail-closed rule.
+- Recommendation: only `NotFound` maps to `None`; parse/shape/I/O errors map to `Corrupt` and
+  fail closed (quarantine preserving lock); add malformed/wrong-type/permission/missing tests.
+
+**H5. VISTORA downloads execute blocking engine/filesystem work on the GPUI main thread.**
+- File: `app_downloads/actions.rs:136-157,181-197`, `app_downloads.rs:95-115,311,489,509`,
+  `app_downloads/seeding.rs:23,63,69,83,317`, `app_downloads/actions.rs:366-371,441,463,503`,
+  `app_downloads/share.rs:48,182,230,246`, `app_downloads/poll.rs:276`.
+- Problem: `start_torrent`/`start_link` (`ensure_vpn` incl. bounded PowerShell on Windows,
+  `ensure_ytdlp` which may provision tools), seeding inspection/start, folder create/remove,
+  recursive walk/delete plans, `.torrent` reads/writes, JSON `save`, and metadata probes run
+  on the UI thread.
+- Impact: UI freezes during add/resume/seed/cancel/delete/export/unlock/boot auto-resume.
+- Recommendation: downloads controller/service owns engine handles and performs all blocking
+  work on background workers; UI dispatches commands and receives immutable DTO snapshots;
+  persist through off-thread queue.
+
+**H6. VISTORA drops/stops download and seed handles by joining workers on the UI thread.**
+- File: `app_downloads/actions.rs:456-463`, `app_downloads/share.rs:42-62`,
+  `app_downloads/seeding.rs:348-352`, `state/downloads_state.rs:136-157`; backend joins at
+  `src/download/torrent.rs:101-135`, `src/download/share/handle.rs:290-312`,
+  `src/download/link.rs:45-76`.
+- Problem: `stop_preserving_files`/`stop`/`cancel`/`Drop` join worker threads synchronously;
+  `pending_titles` tokens dropped without cancel; `DownloadsState` has no shutdown.
+- Impact: cancel/delete/remove/profile switch/app teardown can hang UI for engine grace period.
+- Recommendation: move handle ownership into service controller; all stop/cancel/join on
+  background worker; app-quit/profile-switch shutdown awaited; UI drop never joins.
+
+**H7. Stage 1 breakage risk: virtual workspace breaks root-command assumptions.**
+- File: `.github/workflows/ci.yml` root commands lines 48,51,54,57,60,63,66,118,124,129,134,
+  156,180,183,202,205; `.github/workflows/release.yml:136,138`; `README.md:30`
+  (`cargo install --path .`); `scripts/install.sh:13,51`.
+- Problem: after moving `playr` to `crates/playr` and making root workspace-only, commands
+  without `-p playr` build default/all members (or fail in musl release), and `--path .` breaks.
+- Impact: CI/release/install break in Stage 1.
+- Recommendation: add `-p playr` explicitly, set `default-members`, update install docs/hints
+  to `crates/playr` or `--package playr`, verify `cargo install --git` from URL.
+
+**H8. Stage 1 breakage risk: architecture guard hardcodes old layout.**
+- File: `scripts/check_architecture.py:28,55,523-524,741-750,770,774,785`;
+  `scripts/test_check_architecture.py:14,40,115,120,129-131,137,150-153,1122,1495,1640-1663`.
+- Problem: root `src` requirement, `is_core_source`, `GUARDED_MEMBER_DIRS`, `playr_vistora`
+  token; fails/misguards after move.
+- Impact: CI architecture job fails or stop enforcing boundaries.
+- Recommendation: update guard prefix/member handling and self-tests in the same Stage 1 unit.
+
+**H9. Stage 1 breakage risk: size-budget entries use old crate path.**
+- File: `size-budget.toml:8,14,20`.
+- Problem: post-rename entries no longer match `crates/vistora/...` and become unallowlisted
+  over-budget functions.
+- Impact: CI size-budget regression failure.
+- Recommendation: rename paths preserving budgets; also update hardcoded fixture paths in
+  `scripts/test_size_budget.py:137-154`.
+
+**H10. Stage 1 breakage risk: package metadata/packaging assumes files at crate root.**
+- File: root `Cargo.toml:1-20`, `src/lib.rs:1` (`include_str!("../README.md")`),
+  `scripts/test_packaging.py:1935-2008`, `scripts/package-vistora.py:38`,
+  `scripts/test_packaging.py:79-86,881,1049-1052,1170,1903`.
+- Problem: moving `src/` to `crates/playr/` puts README/LICENSE/notices/licenses outside the
+  package directory; `include_str!` breaks and `cargo package` content assumptions break.
+- Impact: docs build/publish/package tests fail.
+- Recommendation: decide crate packaging layout (copy/link required files or update
+  readme/include paths), verify `cargo package --list -p playr`, update packaging test paths.
+
+### Medium
+
+**M1. VISTORA backend types and engine handles leak across service boundary.**
+- File: `services/downloads_service.rs:14-22`, `state/downloads_state.rs:8-21,96-157`,
+  `services/profile/settings_service/mod.rs:13-14`, `settings_service/model.rs:15,54-55`,
+  `services/personalization/history_service.rs:12`, `persistence/payload.rs:3,52`,
+  `app_downloads/actions.rs`, `seeding.rs`, `poll.rs`, `share.rs`, `pages/settings.rs:11`.
+- Problem: backend handles/options/progress and `HistoryEntry`/`SubtitlePref`/policy enums
+  cross into state/UI; guard does not check re-exports.
+- Impact: breaks architecture "backend types never leak into render code", complicates 3e.
+- Recommendation: VISTORA-owned DTOs/enums, handles private to service controller; add guard
+  for service backend re-exports; translation at service boundary.
+
+**M2. VISTORA test hooks compile into non-test feature builds and are guard-exempt.**
+- File: `state/search_state.rs:2`, `state/search_state/enrichment_test_hook.rs:4`,
+  `app_playback.rs:4,10-12`, `app_playback/embedded_html_test_hook.rs:39-59`.
+- Problem: `vistora-tests` feature modules are treated as test-only by guard and read env /
+  expose test seams in non-`cfg(test)` builds.
+- Impact: env-controlled behavior in feature builds; guard blind spot.
+- Recommendation: gate with `#[cfg(all(test, feature = "vistora-tests"))]` or move to test
+  support module; if kept, explicit rationale + guard exception.
+
+**M3. VISTORA UI path probe bypasses guard; guard path-probe list incomplete.**
+- File: `app_downloads.rs:76` (`entry.folder.is_dir()` inside detached load update),
+  `scripts/check_architecture.py:53`.
+- Problem: production non-service UI probes filesystem and does it on UI thread; guard only
+  bans `exists`/`is_file`/`metadata`.
+- Impact: UI-thread I/O and future bypasses pass CI.
+- Recommendation: move folder-ready decision to service/background result; add
+  `is_dir`, `is_symlink`, `canonicalize`, `try_exists`, `read_dir`, `symlink_metadata` to guard
+  with tests.
+
+**M4. VISTORA detached task lifecycle/stale-state/error propagation gaps.**
+- File: inventory in Stage 0 audit; key sites `app_downloads.rs:122,415,524`,
+  `app_downloads/actions.rs:341,399,405`, `app_downloads/share.rs:125,128-163`,
+  `app_loading/feeds.rs:13-58,161-212,214-247`, `app_player/commands.rs:493-517`,
+  `app_player/commands/audio_effects.rs:252-291`, `app_profiles/storage.rs:275-315`,
+  `app_remux.rs:263-266`, `app_remux/stream.rs:50-59`, `player_shell/state.rs:128-137`,
+  `app_downloads/poll.rs:22-46`.
+- Problem: missing profile/generation guards, silent closed-view errors, no cancel on view
+  drop for downloads/`pending_titles`, late pickers affect new session, storage import not
+  awaited on quit, cleanup on UI thread, poll handle not cleared; doc missing many detaches.
+- Impact: stale UI overwrites, leaked tasks, UI stalls, incomplete import on quit.
+- Recommendation: unified tracked-task/controller pattern with cancel token + stale guard;
+  shutdown contract; log closed-view failures; update architecture doc.
+
+**M5. VISTORA PIN strength/throttling/recovery weaknesses.**
+- File: `services/profile/profile_service/pin.rs:7-10,22-24,79-124,105-131,175-193,203-210,229-239`,
+  `app_profiles/pin_panel.rs:99-152`, `state/profiles_state/pin.rs:39-48`,
+  `app_render/overlays.rs:266-282`, `pages/settings/pin.rs:119-125`.
+- Problem: minimum 4 chars; Argon2id default 19 MiB/t=2/p=1 allows offline brute force for
+  4-digit PIN against stolen `profile.json`; PHC accepts m up to 262144 KiB, t=20, p=16
+  (resource exhaustion); throttle in-memory only and resets on restart; pin panel changes not
+  throttled; corrupt `pin_phc` recovery only manual file edit and no profile switch on gate;
+  no zeroization.
+- Impact: stolen hash brute force or KDF DoS; restart resets throttle; locked-out users.
+- Recommendation (Stage 3f proposals): raise min length/parameters or document threat model,
+  tighten accepted PHC bounds, persist/tunable throttle, zeroize buffers, explicit recovery
+  path; preserve existing positive Argon2id/salt/owner-only/redaction properties.
+
+**M6. VISTORA rendering performance hot spots.**
+- File: `app.rs:313-402`, `app_handlers.rs:11-135`, `app_player/polling.rs:18-20,72-84,98,125,159,277`,
+  `player_backend.rs:762-777`, `player_backend/webview.rs:378-410`,
+  `app_render/page_shell.rs:155,188`, `app_events/player.rs:233-247`,
+  `app_downloads.rs:20`, `app_downloads/poll.rs:34-45,86-92,189-194,267-269`,
+  `pages/downloads/cards.rs:52,443-460`, `state/home_state.rs:58-76`,
+  `state/collections_state.rs:130-150`, `app_render/page_views.rs:376-398`,
+  `pages/player.rs:97-99,142-159,281-317,417-438`, `state/player_ui_state/menu.rs:655-676`,
+  `app.rs:115-144`.
+- Problem: single root rerender rebuilds all handlers; player poll notifies unconditionally
+  (100/200/700 ms, 2-3 `update`s/tick) and allocates channel/script/menu JSON per poll;
+  downloads poll triggers 5 Hz full-shell rerender even on other pages; per-render clones of
+  memoized derivations/members/summaries; `ShortcutHints` rebuilt per render; pointer move
+  notifies each move; render-time state mutation/fullscreen sync.
+- Impact: unnecessary CPU/allocations/full rerenders during playback, downloads, hover.
+- Recommendation: measure baseline first (Stage 3d), then notify only on actual change, cache
+  handlers/hints/menu derivations, isolate download progress, borrow memo values, throttle
+  pointer updates, move render-time mutation out of `Render`.
+
+**M7. VISTORA oversized files and inline test monoliths.**
+- File: `pages/player.rs:1-5173` (production 1-481; tests 482-5173, 56 tests, 91% tests);
+  `services/downloads_service.rs` 2334 (prod 1154), `services/playback/player_preferences.rs`
+  1718 (prod 1062), `player_keymap.rs` 1506 (prod 1049), `native/observed.rs` 1254 (prod 658),
+  `services/playback/bookmarks.rs` 1233 (prod 673), `pages/downloads.rs` 1211 (prod 931),
+  `services/playback/capture.rs` 1209 (prod 786), `native/ffi.rs` 1085 production.
+- Problem: oversized files reduce maintainability; size-budget passes only because it strips
+  test code.
+- Recommendation: Stage 3a move player tests; 3e split inline tests and split downloads service
+  by model/paths/storage/input/backend adapters; consider splitting preferences/keymap.
+
+**M8. VISTORA GPUI entity ownership / state management.**
+- File: `app.rs:63-102` (38-field `VistoraView`), `player_shell/mod.rs:64-146`,
+  `state/profiles_state.rs:112-127`, `state/downloads_state.rs:4-6,156`,
+  `state/settings_form_state.rs`, `state/player_shortcuts.rs:11`, `app.rs:78-80,306-310`,
+  `pages/player.rs:320-331`, `app_render/page_shell.rs`.
+- Problem: state modules import GPUI types; task handles split between stored and detached;
+  `Drop` only shuts down system integration; input entities in both controllers and
+  `_subscriptions`; shared `Rc<Cell>` mutated in layout/render.
+- Impact: stale handles/subscriptions risk, unclear cancellation ownership, complex teardown.
+- Recommendation: extract GPUI-free domain state/controllers, keep GPUI handles in view/child
+  entities, explicit shutdown, consider child page entities; separate crate only with
+  demonstrated benefit/approval.
+
+**M9. Temporary torrent/remux directories created non-exclusively under shared `/tmp`.**
+- File: `src/embedded/session/dir.rs:12-19`, `src/embedded/session/start/setup.rs:158-163`,
+  `src/run/temp.rs:23-33`.
+- Problem: `create_dir_all` accepts pre-existing parent/leaf, parent `/tmp/playr-torrent` shared,
+  `set_permissions(0o700)` failure ignored; compare exclusive hardening in
+  `src/player/capture/path.rs` and `src/tools/tempfiles.rs`.
+- Impact: multi-user temp exposure/tampering/planted symlink.
+- Recommendation: validate/create parent with exclusive ownership/mode, create leaf with
+  `DirBuilder::create`, verify owner/mode, fail closed if cannot enforce.
+
+**M10. `EmbeddedSession::drop` removes dir before stopping torrent/runtime.**
+- File: `src/embedded/session.rs:309-318,322-331`.
+- Problem: `finish_cleanup` cancels token, immediately `remove_dir_all`, then shuts down
+  runtime without waiting `stop_torrent_session`; `close()` waits.
+- Impact: cleanup race/residual files when dropped without `close()`.
+- Recommendation: use same stop -> delete -> shutdown order in drop path.
+
+**M11. Cancellation/timeout kills direct child only, not grandchildren.**
+- File: `src/subprocess.rs:297-302`, `src/download/link.rs:281-285,311-315`,
+  `src/ytdlp/output.rs:79-103`.
+- Problem: `Child::kill()` targets yt-dlp only; child ffmpeg merge can survive and hold pipes;
+  detached reader threads and unbounded joins on failure.
+- Impact: orphan processes/open temp files, stalled joins after cancel/timeout.
+- Recommendation: process-group spawn + group kill on Unix, capped reader-join time.
+
+**M12. yt-dlp reported output path not constrained to destination.**
+- File: `src/download/link.rs:419-451`, `src/ytdlp/commands.rs:230-241`.
+- Problem: accepts any existing reported path (absolute/relative-joined), no containment or
+  symlink check.
+- Impact: compromised/misbehaving yt-dlp or stray stdout can record/hand off arbitrary file.
+- Recommendation: canonicalize parent/file, require regular file inside canonical output dir,
+  reject symlinks and unexpected extension.
+
+**M13. Public discovery accepts loopback/private tracker URLs from untrusted magnets.**
+- File: `src/torrent/trackers.rs:31-69,284-300`, `src/torrent.rs:31-41`,
+  `src/run/moderation.rs` magnet parsing.
+- Problem: `normalize_tracker_url` syntax-only; public mode feeds magnet/knaben trackers into
+  session; `magnet_from_hash` inserts unvalidated hash strings.
+- Impact: local network/SSRF probing via malicious magnet/catalog entry.
+- Recommendation: reject loopback/private/link-local tracker hosts in Public mode (allow only
+  Local mode), validate infohash characters in `magnet_from_hash`.
+
+**M14. State lock reentrancy count-based, not thread-owned.**
+- File: `src/state_lock.rs:99-104`.
+- Problem: any second thread in same process receives guard while first holds OS lock.
+- Impact: concurrent writes from multiple frontend threads despite exclusive intent.
+- Recommendation: track owner thread ID, allow recursion only on owning thread; add two-thread
+  exclusion test.
+
+### Low
+
+**L1. Range capability token appears in player argv/process table.**
+- File: `src/embedded/range/auth.rs:35-43`, `src/embedded/session/start/setup.rs:344-354`,
+  `src/embedded/session.rs:117-127`.
+- Impact: another local user can read token from `/proc/<pid>/cmdline` and fetch stream.
+- Recommendation: pass URL by protected file/stdin where possible or document same-host trust.
+
+**L2. Watch history written world-readable by default.**
+- File: `src/history/persistence.rs:168-191`.
+- Problem: `FileMode::User`/`create_dir_all` leaves `history.json` umask permissions (typically
+  0644) and dirs 0755; backup uses `OwnerOnly`.
+- Impact: local users may read watch history on permissive home layouts.
+- Recommendation: `OwnerOnly` file + 0700 state/profile dirs.
+
+**L3. Protected-path canonicalization falls back to raw path.**
+- File: `src/download/delete.rs:179-191`.
+- Problem: `canonicalize(path).unwrap_or_else(|_| path.clone())` may fail to match protected
+  path and allow deletion.
+- Recommendation: canonicalize strictly or fail closed on resolution error.
+
+**L4. SSRF verdict URL guard is lexical only.**
+- File: `src/moderation_provider/ssrf.rs:27-160`, `src/moderation_provider.rs:120-155`.
+- Problem: hostnames not resolved; `http://attacker.example` resolving private passes.
+- Recommendation: resolve/pin public IPs or require/documented backend egress filtering.
+
+**L5. Relative `XDG_DATA_HOME` accepted for provisioned tools.**
+- File: `src/tools/paths.rs:11-34` (contrast `src/history/paths.rs:73-86`).
+- Impact: relative XDG can resolve `./playr/tools/...` under untrusted cwd and execute planted
+  binary.
+- Recommendation: ignore relative XDG paths / fall back to home.
+
+**L6. Share API accepts unvalidated tracker strings.**
+- File: `src/download/share/plan.rs:437-449`.
+- Problem: `normalize_trackers` only trims/dedupes; arbitrary schemes/userinfo bencoded.
+- Recommendation: reuse `normalize_tracker_url` and reject invalid entries.
+
+**L7. Share worker spawn error reports wrong variant/path.**
+- File: `src/download/share/handle.rs:341-347`.
+- Problem: spawn failure returns `ShareError::Inspect { path: output_folder }`.
+- Recommendation: use `Engine`/dedicated spawn variant.
+
+**L8. Backup import reads source without size cap and loose array shape validation.**
+- File: `src/backup.rs:449-450,584-643`.
+- Impact: oversized/malformed backup large allocation + loose structure import.
+- Recommendation: cap source size, validate versioned entry shapes strictly.
+
+**L9. `--allow-adult` help text vs enforced two-key gate mismatch (Stage 2a target).**
+- File: `src/cli.rs:120-126`, `src/moderation.rs:233-241`, `src/embedded/pick.rs:31-45`.
+- Problem: help says flag disables filter; `effective_allow_adult` also requires
+  `PLAYR_MODERATION_ADMIN=1`; torrent file selection uses only `admin_override()` and ignores
+  `--allow-adult`.
+- Recommendation: Stage 2a correct help text to describe actual enforced rule (no behavior
+  change); record `pick.rs` inconsistency separately for approval.
+
+**L10. `is_local_host` recognizes only subset of loopback forms.**
+- File: `src/media.rs:185-230`.
+- Impact: addresses like `127.0.0.2` or IPv4-mapped IPv6 sent through yt-dlp instead of direct.
+- Recommendation: cover 127.0.0.0/8 + mapped loopback or reuse SSRF helpers.
+
+**L11. Duplicate bencode keys silently accepted.**
+- File: `src/download/share/validation.rs:62-138,445-499`.
+- Impact: playr validator and librqbit may pick different first/last duplicate values
+  (`length`, `files.path`), weakening validation.
+- Recommendation: reject duplicate dictionary keys during validation.
+
+**L12. VISTORA additional synchronous cleanup on UI thread.**
+- File: `app_playback/embedded_html.rs:506-520`, `app_player/subtitle_search.rs:320-366`,
+  `player_shell/state.rs:128-137`, `app_remux/stream.rs:50-59`.
+- Recommendation: move subtitle materialization/cleanup and remux cleanup to background.
+
+**L13. VISTORA per-render WebView update call.**
+- File: `app.rs:140-142`, `player_backend/webview.rs:401-410`.
+- Recommendation: cache visibility or call only on lifecycle transitions.
+
+**L14. VISTORA downloads load swallows corrupt JSON as empty list; poll task not cleared.**
+- File: `services/downloads_service/storage.rs:294-302`, `app_downloads/poll.rs:22-46`.
+- Recommendation: surface load failure status; clear poll handle on loop exit.
+
+### Dead code / unused dependencies / size
+
+- `Engine::X1337` and `Error::NoMagnetOnPage` only test-constructed
+  (`src/error.rs:18-40,185-195`) — check public API compatibility before removal.
+- `ShareWorkerParams.vpn_iface`/`vpn_policy` unread (`src/download/share/worker.rs:21-22`) tied to H2.
+- `src/moderation_provider/frames.rs` only `#[cfg(test)]` (`src/moderation_provider.rs:249-251`).
+- `src/download.rs:4-9` `#[expect(dead_code, unused_imports)]` can mask dead code.
+- `cargo machete`: no unused dependencies. `cargo deny`: advisories/bans/licenses/sources OK
+  (two documented dated advisory ignores).
+- No direct unused dependency found; `sha1_smol` used via frontend-api/tests.
+- Oversized core files: `src/download/torrent.rs` 729, `src/download/share/validation.rs` 701,
+  `src/backup.rs` 647, `src/download/share/handle.rs` 609, `src/torrent/trackers.rs` 591,
+  `src/media_limit.rs` 573, `src/download/share/plan.rs` 544, `src/error.rs` 527,
+  `src/download/delete.rs` 521. Long functions noted: `run/playback.rs::play_inner` (~110),
+  `run.rs::run` (~85), `download/link.rs::run_attempt` (~90),
+  `subprocess/runner.rs::collect_output` (~100), `download/torrent.rs::run_torrent_monitor` (~75).
+- Duplication candidates: `delta_bps`, `RateTracker`/`ShareRateTracker`, `VerdictCache`,
+  size parsers, temp naming schemes, share stub/real blocks, archive fallback loops,
+  `continue_next`/`continue_latest`.
+- No binary-size budget exists; `size-budget.toml` is production source-size ratchet only.
+
+## Stage 0 CI results (Linux host, 2026-12-28)
+
+Environment: Linux, rustc/cargo 1.100.1, Python 3.14.10, ffmpeg/ffprobe n9.1, VLC 3.0.24,
+mpv 0.42.0, xvfb present, `DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-1`, cargo-deny 0.22.3,
+cargo-machete 0.10.1. **`lua5.4` missing**.
+
+| Command | Result |
+| --- | --- |
+| `git status` / branch | **PASS**: branch `chore/maintainability-pass` exists, tracks origin; start clean except untracked `temp/` and user-requested `AGENTS.md` edit |
+| `cargo fmt --all -- --check` | **PASS** |
+| `cargo clippy --all-targets --locked -- -D warnings` | **PASS** |
+| `cargo clippy --no-default-features --lib --locked -- -D warnings` | **PASS** |
+| `cargo clippy --all-targets --locked --features frontend-api -- -D warnings` | **PASS** |
+| `cargo clippy --no-default-features --features frontend-api --all-targets --locked -- -D warnings` | **PASS** |
+| `cargo tree --locked --workspace --exclude playr-vistora --edges all` leak grep | **PASS**: no GUI crates |
+| `cargo test --no-default-features --locked --lib` | **PASS**: 620 passed |
+| `cargo test --locked --features frontend-api --lib` | **PASS**: 661 passed |
+| `cargo test --no-default-features --features frontend-api --locked --lib` | **PASS**: 620 passed |
+| `INSTA_UPDATE=no cargo test --locked` | **PASS**: 661 lib + 0 bin + 110 CLI + 7 doc tests |
+| `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` | **PASS** |
+| `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --features frontend-api` | **PASS** |
+| `cargo build --release --locked` | **PASS** |
+| `python3 scripts/check_architecture.py` | **PASS**: 736 files, 0 violations |
+| `python3 scripts/test_check_architecture.py` | **PASS**: 40 tests |
+| `python3 scripts/size-budget.py` | **PASS**: 0 file, 3 function entries; 836 files, 5974 functions |
+| `python3 scripts/test_size_budget.py` | **PASS**: 27 tests |
+| `python3 scripts/test_packaging.py` | **PASS**: 56 tests |
+| `python3 scripts/generate_third_party_notices.py --check` | **PASS** |
+| `python3 scripts/test_playback_tools.py` | **PASS**: 16 tests |
+| `python3 scripts/test_installers.py` | **PASS**: 19 tests |
+| `sh -n scripts/install.sh` / `sh -n packaging/vlc/install.sh` | **PASS** |
+| `cargo deny check` | **PASS** (advisories/bans/licenses/sources ok; warning: ignored RUSTSEC-2026-0724 not encountered) |
+| `cargo machete` | **PASS**: no unused dependencies |
+| VISTORA clippy default / `vistora-tests` / `native-player` / `native-player,vistora-tests` | **PASS** (all 4) |
+| VISTORA docs default / `native-player` | **PASS** |
+| VISTORA lib tests default / `vistora-tests` / `native-player` / `native-player,vistora-tests` under `xvfb-run -a` | **PASS**: 1627 / 1848 / 1756 / 1978 passed, 1 ignored each |
+| `xvfb-run -a ... --test vistora_ui` | **PASS**: 1 passed (136.62 s) |
+| `xvfb-run -a ... --test vistora_redesign_ui` | **PASS**: 1 passed (471.81 s) |
+| `xvfb-run -a ... --test vistora_player_fallback` | **PASS**: 1 passed (24.78 s) |
+| `xvfb-run -a ... --test vistora_embedded_open` | **PASS**: 1 passed (19.66 s) |
+| `xvfb-run -a ... --features native-player,vistora-tests --test vistora_embedded_open` | **PASS**: 1 passed (18.45 s) |
+| `lua5.4 packaging/vlc/test_json.lua` / `test_extension.lua` | **BLOCKED**: `lua5.4` not installed |
+
+Skipped/untested: macOS and Windows CI jobs (platform limit; left UNTESTED); live GUI
+screenshots not yet taken (will capture in later visible stages); network-dependent tests not
+run separately beyond normal suite.
+
+## Implementation plan and expected commits
+
+Substages follow the plan's fixed order; each is a separate verified commit:
+
+- **Stage 1** (`refactor: split workspace into crates/playr and crates/vistora` plus script/doc
+  updates in same logical commits): move core to `crates/playr/`, rename desktop crate/folder to
+  `crates/vistora` (`vistora` lib), make root workspace-only, update paths in CI/release/scripts/
+  packaging/docs/guard/size-budget/tests, preserve binary `vistora`, app identity, `PLAYR_*`
+  env vars and state paths. Minimal `playr::backend` re-exports only if required, no logic.
+  Verify workspace build, `cargo build -p playr`, `cargo tree` GUI isolation, `cargo install`
+  from path/Git if documented, CI checks, release/packaging scripts. Expected evidence dir
+  `docs/maintainability/evidence/stage1/`.
+- **Stage 2a**: fix `--allow-adult` help text only; remove dead code/unused deps found (each
+  explained); commit per logical unit. Evidence `evidence/stage2a/`.
+- **Stage 2b**: reviewed split into `2b-1` (path/temp/deletion/backup/loopback/network
+  boundaries) and `2b-2` (downloads/torrent/VPN/error cleanup) to keep behavior-preserving
+  units verifiable; no message/exit-code changes; security fixes require approval and stay
+  recorded unless already safe behavior-preserving cleanup. Evidence `evidence/stage2b/`.
+- **Stage 2c**: reduce duplication, module structure, test gaps, docs; CLI evidence
+  `evidence/stage2c/`.
+- **Stage 3a**: move `pages/player.rs` inline tests (56 tests, lines 482-5173) into
+  feature-gated test module tree unchanged. CLI/headless test evidence + screenshots where
+  visible.
+- **Stage 3b** (split `3b-1` downloads extraction, `3b-2` remaining `VistoraView` complexity):
+  controller/service split, DTO boundary, background work; no UI redesign. Measure/capture
+  visible downloads page before/after.
+- **Stage 3c**: `.detach()` task lifecycle/cancellation/error propagation/shutdown; update
+  architecture doc detached-task inventory.
+- **Stage 3d**: rendering performance measurement before/after (baseline script/counters,
+  evidence numbers), then fixes.
+- **Stage 3e**: dead code, oversized file/test splits, guard tightening/module boundaries.
+- **Stage 3f**: PIN security audit proposals only (no behavior changes without approval).
+- **Stage 3.5**: plan first, check `visto` availability across published channels; only rename
+  if free and alias/data migration tests pass; otherwise keep `playr` and record.
+- **Stage 4**: verification checklist + benchmark scripts for Linux/macOS/Windows; run Linux
+  feasible checks and record runtime environment; mark others UNTESTED/BLOCKED honestly.
+- **Stage 5**: README/installation/first-run review with verified methods only; propose
+  behavior/error changes for approval rather than implementing.
+
+Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from real runs only.
+
+## Open questions / waiting for user decision
+
+- Approve or reject each High/Medium/Low finding fix above (Stage 0.5 / security fixes).
+- Approve any proposed new dependency, extra crate, or GPUI-free service crate extraction.
+- Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
+- Stage 5 behavior/error-message changes.
+- Next stage: **Stage 1** (starts automatically per START.md; no approval wait).
