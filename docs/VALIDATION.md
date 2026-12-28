@@ -583,3 +583,37 @@ the end-of-series validation pass.
   `pr13-sleep-set-small.png`, `pr13-sleep-fired-small.png`,
   `pr13-reopen2-small.png`). Real minute-countdown wakeup and an actual
   episode-sequence boundary remain covered by fake-clock/unit tests.
+- PR-14 `6562af9` rebindable shortcuts, overlay, and accessibility: unit and
+  headless UI coverage added for GPUI key normalization, reserved-key
+  rejection, deterministic conflict handling, presets, unbind/reset and
+  persistence; `?` overlay focus, close, and Escape flows; text scale, high
+  contrast, reduce motion, 44px hit targets, accessible labels/tooltips, and
+  header geometry at desktop, tablet, and phone widths. The cleanup pass added
+  and fixed a tablet-width header geometry regression test around the 820px
+  breakpoint and restored player shortcuts from focused header controls.
+- PR-15 `654d839` public torrent discovery and transfer lifecycle: loopback
+  tracker/seeder tests cover persistent DHT/listen-port configuration, tracker
+  validation/deduping, UPnP/uTP settings, Local-mode stripping of public
+  trackers, metadata deadline handling, verified completion gating, resume
+  recheck, and viewing-resume keys. Public DHT, external tracker, UPnP, and uTP
+  live behavior is not verified on this host and remains runner/network-gated.
+- PR-16 `7f60dbb` torrent sharing, seeding policy, and transfer controls:
+  deterministic share-plan/hash/verification tests, magnet export, stored
+  `.torrent` validation/atomic export, safe deletion plans, seeding preference
+  persistence, pause/resume, and bandwidth-limit tests passed. An isolated live
+  Downloads run showed Share…, `Seeding: Ask`, download/upload limit controls,
+  and responsive layout. Earlier capture files were removed in the
+  `/tmp/opencode` cleanup; the final validation pass captures fresh evidence.
+- PR-17 `679b429` display wake inhibition and MPRIS controls: Linux live
+  verification used an isolated `/tmp/opencode/pr17-run` state and
+  `/tmp/opencode/pr17-media/Test.Film.2026.mp4`. `gdbus` introspection and
+  `GetAll` returned `org.mpris.MediaPlayer2.vistora` at
+  `/org/mpris/MediaPlayer2`; playback reported `Playing`, title `Test Film`,
+  album `Local Library`, track id `/com/vistora/MediaPlayer2/Track/1`, and live
+  duration/position. Remote `PlayPause`, `Play`, `Seek`, `SetPosition`, and
+  `Stop` produced the expected `PlayerCommand` flow. ScreenSaver `Inhibit`
+  returned cookie `170896981/2`, and `UnInhibit` ran on pause, end-of-file, and
+  Stop. A clean window close left 0 Vistora processes, removed the MPRIS bus
+  name, and left 0 PipeWire sink inputs. Evidence: `/tmp/opencode/pr17.log`,
+  `/tmp/opencode/pr17-*.png`. macOS/Windows Now Playing/SMTC adapters and
+  runtime testing remain unverified; only Linux MPRIS is functional.
