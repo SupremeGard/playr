@@ -43,7 +43,7 @@ Last updated: 2026-12-28
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
 | 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
-| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d–3f NOT STARTED | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, and `stage3c/`. |
+| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e–3f NOT STARTED | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, and `stage3d/`. |
 | 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
 | 4 Prove it works | NOT STARTED | |
 | 5 Make it easy to try | NOT STARTED | |
@@ -420,6 +420,49 @@ unimplemented and approval-gated per `temp/START.md`.
   Rust or Cargo file changed; screenshots not applicable. Next per plan: **Stage 3d**
   (rendering performance measurement before/after), after approval of this review and any
   proposed 3c fixes.
+
+## Stage 3d: Rendering performance (DONE 2026-12-28)
+
+Scope `crates/vistora` only (plus these records). No UI, behavior, message, dependency,
+vendor, or unsafe/FFI changes. No bug or security fixes; H5, H6, M1-M4, all other Stage 0
+findings, and Stage 2b N1-N3 remain unfixed per `temp/START.md`. Evidence:
+`docs/maintainability/evidence/stage3d/verification.md`.
+
+- Shortcut hint cache: added `ShortcutHintsCache` in `state/player_shortcuts.rs` holding the
+  last `ShortcutSettings` value plus `Rc<ShortcutHints>`. `SettingsFormState::shortcut_hints()`
+  serves player and mini-player renders in `app_render/page_shell.rs`, and
+  `PlayerPresentation::shortcut_hints` is `Rc<ShortcutHints>`. Equal settings return the same
+  cached pointer; any changed binding rebuilds fresh hints; hint content/tooltips are
+  unchanged. Tests pin cache hits, changed-binding updates, intact old snapshot, and revert.
+- WebView visibility sync: `WebViewBackend::presentation_visible` caches last synced
+  visibility so repeated same-value `sync_presentation_visible` calls return before
+  `webview.update`. `reset_synced_bridge_state` (called by `open_surface` and `detach_surface`)
+  clears it for created/replaced/dropped surfaces. First-call behavior, the
+  `view.visible() != visible` `set_visible` guard, and retry-on-error behavior are preserved.
+  Pure `should_sync_presentation_visibility` helper and lifecycle/cache tests added.
+- Measured release microbenchmark (100,000 calls on default settings, ignored tests, 5 runs
+  each, workspace release `opt-level="z"` + LTO; shared Linux host load ~3.6-4.9 on 12
+  threads): `ShortcutHints::from_settings` before median 48,113 ns/iter (range
+  46,216-48,458); after raw control median 49,507 ns/iter (range 47,745-50,658, +2.9% drift);
+  cached `ShortcutHintsCache::get` after median 938 ns/iter (range 667-1,072), 51.3x faster
+  than before (52.8x vs after control), ~47.2 µs saved per lookup. Microbenchmark of hint
+  derivation only, not end-to-end GPUI frame timing.
+- Skipped candidates documented in the evidence file: `shortcut_overlay_groups` rebuild,
+  per-call `ShortcutHints::tooltip` string formatting, `from_settings` Vec join on misses,
+  and broader M6 hotspots (player poll notifications/allocations, downloads poll full-shell
+  rerenders, per-render handlers, pointer moves, memo clones, render-time mutation).
+- Verification (all PASS): fmt; clippy default and `vistora-tests`; default lib tests (1635
+  passed, 3 ignored); `vistora-tests` lib tests (1857 passed, 3 ignored; first full run hit
+  the pre-existing timing-sensitive `dropping_wrapped_proxy_closes_session_listener` flake,
+  then 5 isolated reruns and a full rerun passed); rustdoc `-D warnings`; architecture guard
+  (737 files, 0 violations); guard self-tests (40); size-budget (0/3 baseline, 837 files/6009
+  functions; 4 new production functions, no budget changes); size-budget self-tests (27);
+  `git diff --check`.
+- No visible UI change; screenshots not applicable and none reused. Controller follow-up
+  verified `vistora_ui` (1 passed, 177.06 s) and `vistora_player_fallback` (1 passed, 33.27 s)
+  under Xvfb. Not run: `vistora_redesign_ui`/`vistora_embedded_open` (untouched paths),
+  macOS/Windows runners, GitHub Actions. No new bug or security findings. Next per plan:
+  **Stage 3e** (dead code, split oversized files, tighten module boundaries).
 
 ## Stage 0: Executive summary
 
@@ -930,8 +973,9 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
 - Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
 - Stage 5 behavior/error-message changes.
 - Stage 2b review, Stage 2c cleanup, Stage 3a player-test extraction, Stage 3b-1 downloads
-  extraction, Stage 3b-2 remux/storage complexity extraction, and Stage 3c `.detach()` task
-  lifecycle/cancellation/error review (docs-only, no fixes) are complete; all Stage 2b
-  findings (including N1-N3), Stage 3c findings 3c-1 to 3c-4, and Stage 0 findings (H5, H6,
-  M4, L12, L14 included) remain unfixed per START.md and await approval. Next per plan:
-  **Stage 3d** (rendering performance).
+  extraction, Stage 3b-2 remux/storage complexity extraction, Stage 3c `.detach()` task
+  lifecycle/cancellation/error review (docs-only, no fixes), and Stage 3d rendering
+  performance caching/measurement are complete; all Stage 2b findings (including N1-N3),
+  Stage 3c findings 3c-1 to 3c-4, and Stage 0 findings (H5, H6, M4, L12, L14 included)
+  remain unfixed per START.md and await approval. Next per plan: **Stage 3e** (dead code,
+  oversized file/test splits, module boundaries).

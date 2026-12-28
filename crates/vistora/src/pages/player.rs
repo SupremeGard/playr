@@ -83,7 +83,7 @@ pub(crate) struct PlayerPresentation {
     pub(crate) video_filter_input: Option<Entity<InputState>>,
     pub(crate) audio_effects_inputs: Option<AudioEffectsInputs>,
     pub(crate) goto_time_input: Option<Entity<InputState>>,
-    pub(crate) shortcut_hints: ShortcutHints,
+    pub(crate) shortcut_hints: Rc<ShortcutHints>,
 }
 
 pub(crate) fn render(

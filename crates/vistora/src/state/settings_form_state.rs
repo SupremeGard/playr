@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
 
@@ -9,7 +11,7 @@ use super::super::services::playback::player_preferences::{
     ReplayGainMode, SubtitleStyle, sanitize_seek_step_secs, sanitize_volume_ceiling,
 };
 use super::super::services::settings_service::{self, UserSettings};
-use super::player_shortcuts::ShortcutEditingState;
+use super::player_shortcuts::{ShortcutEditingState, ShortcutHints, ShortcutHintsCache};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StorageConfirm {
@@ -36,6 +38,7 @@ pub(crate) struct SettingsFormState {
     pub(crate) storage_confirm: Option<StorageConfirm>,
     pub(crate) storage_message: Option<String>,
     pub(crate) shortcuts_editing: ShortcutEditingState,
+    pub(crate) shortcut_hints_cache: ShortcutHintsCache,
     pub(crate) page_scroll: gpui_kit::ScrollHandle,
 }
 
@@ -57,6 +60,11 @@ impl SettingsFormState {
     pub(crate) fn has_tmdb_key_snapshot(&self) -> bool {
         use super::super::services::metadata_service;
         metadata_service::has_api_key_in_settings(self.settings.tmdb_api_key.as_deref())
+    }
+
+    #[must_use]
+    pub(crate) fn shortcut_hints(&self) -> Rc<ShortcutHints> {
+        self.shortcut_hints_cache.get(&self.settings.shortcuts)
     }
 
     pub(crate) fn collect_form(&self, fields: &SettingsFormFields<'_>) -> (UserSettings, bool) {

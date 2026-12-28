@@ -56,6 +56,7 @@ pub(crate) struct WebViewBackend {
     seek_preview: Option<SeekPreview>,
     controls_inset: Option<f32>,
     menu_sync: MenuSync,
+    presentation_visible: Option<bool>,
     #[cfg(test)]
     capabilities_override: Option<BackendCapabilities>,
     #[cfg(all(test, feature = "vistora-tests"))]
@@ -77,6 +78,7 @@ impl WebViewBackend {
             seek_preview: None,
             controls_inset: None,
             menu_sync: MenuSync::Unsynced,
+            presentation_visible: None,
             #[cfg(test)]
             capabilities_override: None,
             #[cfg(all(test, feature = "vistora-tests"))]
@@ -118,6 +120,7 @@ impl WebViewBackend {
         self.seek_preview = None;
         self.controls_inset = None;
         self.menu_sync = MenuSync::Unsynced;
+        self.presentation_visible = None;
     }
 
     fn update_menu_cache(&mut self, json: Option<&str>) -> Option<scripts::BridgeScript> {
@@ -399,14 +402,19 @@ impl PlayerBackend for WebViewBackend {
     }
 
     fn sync_presentation_visible(&mut self, visible: bool, cx: &mut App) {
-        let Some(webview) = &self.webview else {
+        if !should_sync_presentation_visibility(self.presentation_visible, visible) {
+            return;
+        }
+        let Some(webview) = self.webview.clone() else {
             return;
         };
+        let mut synced = self.presentation_visible;
         webview.update(cx, |view, _| {
-            if view.visible() != visible {
-                let _ = view.set_visible(visible);
+            if view.visible() == visible || view.set_visible(visible).is_ok() {
+                synced = Some(visible);
             }
         });
+        self.presentation_visible = synced;
     }
 
     fn progressive(&self) -> &ProgressiveState {
@@ -483,6 +491,36 @@ impl PlayerBackend for WebViewBackend {
     #[cfg(any(test, feature = "vistora-tests"))]
     fn test_last_subtitle_source(&self) -> Option<(Option<String>, bool)> {
         self.last_subtitle_source.clone()
+    }
+}
+
+#[must_use]
+fn should_sync_presentation_visibility(cached: Option<bool>, requested: bool) -> bool {
+    cached != Some(requested)
+}
+
+#[cfg(test)]
+mod presentation_visibility_tests {
+    use super::*;
+
+    #[test]
+    fn visibility_cache_skips_repeated_values_and_resets_with_surface_lifecycle() {
+        assert!(should_sync_presentation_visibility(None, true));
+        assert!(should_sync_presentation_visibility(None, false));
+        assert!(!should_sync_presentation_visibility(Some(true), true));
+        assert!(!should_sync_presentation_visibility(Some(false), false));
+        assert!(should_sync_presentation_visibility(Some(true), false));
+        assert!(should_sync_presentation_visibility(Some(false), true));
+
+        let mut backend = WebViewBackend::new();
+        assert_eq!(backend.presentation_visible, None);
+        backend.presentation_visible = Some(true);
+        backend.reset_synced_bridge_state();
+        assert_eq!(backend.presentation_visible, None);
+
+        backend.presentation_visible = Some(false);
+        backend.detach_surface();
+        assert_eq!(backend.presentation_visible, None);
     }
 }
 

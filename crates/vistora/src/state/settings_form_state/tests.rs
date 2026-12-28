@@ -78,6 +78,7 @@ fn settings_form_state_fixture(cx: &mut gpui_kit::TestAppContext) -> super::Sett
         storage_confirm: None,
         storage_message: None,
         shortcuts_editing: super::ShortcutEditingState::default(),
+        shortcut_hints_cache: super::ShortcutHintsCache::new(),
         page_scroll: gpui_kit::ScrollHandle::new(),
     }
 }

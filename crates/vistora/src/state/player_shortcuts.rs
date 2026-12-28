@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use crate::services::playback::player_keymap::{
     KeyChord, KeyModifiers, RebindOutcome, ShortcutAction, ShortcutGroup, ShortcutRejection,
@@ -187,6 +189,44 @@ impl ShortcutHints {
         self.hint(action)
             .map_or_else(|| label.to_string(), |hint| format!("{label} ({hint})"))
     }
+}
+
+#[derive(Debug)]
+pub(crate) struct ShortcutHintsCache {
+    cached: RefCell<Option<ShortcutHintsCacheEntry>>,
+}
+
+impl ShortcutHintsCache {
+    #[must_use]
+    pub(crate) const fn new() -> Self {
+        Self {
+            cached: RefCell::new(None),
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn get(&self, settings: &ShortcutSettings) -> Rc<ShortcutHints> {
+        if let Some(entry) = self
+            .cached
+            .borrow()
+            .as_ref()
+            .filter(|entry| entry.settings == *settings)
+        {
+            return Rc::clone(&entry.hints);
+        }
+        let hints = Rc::new(ShortcutHints::from_settings(settings));
+        *self.cached.borrow_mut() = Some(ShortcutHintsCacheEntry {
+            settings: settings.clone(),
+            hints: Rc::clone(&hints),
+        });
+        hints
+    }
+}
+
+#[derive(Debug)]
+struct ShortcutHintsCacheEntry {
+    settings: ShortcutSettings,
+    hints: Rc<ShortcutHints>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -640,5 +680,92 @@ mod tests {
         editing.cancel_capture();
         assert_eq!(editing.capture, None);
         assert!(editing.feedback().is_none());
+    }
+
+    #[test]
+    fn shortcut_hints_cache_reuses_unchanged_settings_and_rebuilds_on_changes() {
+        let cache = ShortcutHintsCache::new();
+        let settings = ShortcutSettings::default();
+        let first = cache.get(&settings);
+        let repeated = cache.get(&settings.clone());
+        assert!(
+            Rc::ptr_eq(&first, &repeated),
+            "equal settings return the same cached allocation"
+        );
+        assert_eq!(
+            first.tooltip("Play", ShortcutAction::TogglePlay),
+            "Play (Space)"
+        );
+
+        let mut rebound = settings.clone();
+        rebound
+            .rebind(ShortcutAction::TogglePlay, chord("t"))
+            .expect("t free");
+        let updated = cache.get(&rebound);
+        assert!(!Rc::ptr_eq(&first, &updated), "changed bindings rebuild");
+        assert_eq!(updated.hint(ShortcutAction::TogglePlay), Some("T"));
+        assert_eq!(
+            updated.tooltip("Play", ShortcutAction::TogglePlay),
+            "Play (T)"
+        );
+        assert_eq!(
+            first.hint(ShortcutAction::TogglePlay),
+            Some("Space"),
+            "previous snapshot stays intact"
+        );
+        let repeated = cache.get(&rebound);
+        assert!(Rc::ptr_eq(&updated, &repeated));
+
+        let restored = cache.get(&settings);
+        assert!(!Rc::ptr_eq(&updated, &restored), "reverting rebuilds again");
+        assert_eq!(
+            restored.tooltip("Play", ShortcutAction::TogglePlay),
+            "Play (Space)"
+        );
+    }
+
+    #[test]
+    #[ignore = "manual release-mode microbenchmark; run with --release --ignored --nocapture"]
+    fn bench_shortcut_hints_from_settings() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const ITERATIONS: u32 = 100_000;
+        let settings = ShortcutSettings::default();
+        let start = Instant::now();
+        for _ in 0..ITERATIONS {
+            let hints = ShortcutHints::from_settings(black_box(&settings));
+            black_box(&hints);
+        }
+        let elapsed = start.elapsed();
+        let ns_per_iter = elapsed.as_nanos() / u128::from(ITERATIONS);
+        println!(
+            "bench_shortcut_hints_from_settings iterations={ITERATIONS} elapsed_ns={} ns_per_iter={ns_per_iter}",
+            elapsed.as_nanos()
+        );
+    }
+
+    #[test]
+    #[ignore = "manual release-mode microbenchmark; run with --release --ignored --nocapture"]
+    fn bench_shortcut_hints_cache_hit() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        const ITERATIONS: u32 = 100_000;
+        let settings = ShortcutSettings::default();
+        let cache = ShortcutHintsCache::new();
+        let warm = cache.get(&settings);
+        black_box(&warm);
+        let start = Instant::now();
+        for _ in 0..ITERATIONS {
+            let hints = cache.get(black_box(&settings));
+            black_box(&hints);
+        }
+        let elapsed = start.elapsed();
+        let ns_per_iter = elapsed.as_nanos() / u128::from(ITERATIONS);
+        println!(
+            "bench_shortcut_hints_cache_hit iterations={ITERATIONS} elapsed_ns={} ns_per_iter={ns_per_iter}",
+            elapsed.as_nanos()
+        );
     }
 }
