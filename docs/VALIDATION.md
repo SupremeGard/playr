@@ -692,3 +692,70 @@ tablet header geometry, and refreshed stale UI expectations.
   (`RefCell already borrowed`, `composition/wayland.rs:181`) after repeated
   seek-drag cancel events; the final evidence run and two other closes exited
   cleanly without a panic.
+
+### 2026-12-28 - Wayland close, zbus 5.19.1, profile-menu focus, offline local search
+
+Local work on branch `chore/maintainability-pass` in four commits (no push):
+
+- Wayland close repro and backport (`vendor/gpui-fast-linux` 0.1.22 with
+  upstream commit `4fa7df6f51`, PR #307): on Hyprland 0.57.2 Wayland with
+  `/tmp/opencode/vistora-unpatched`, hovering the header avatar until the
+  "Profile menu" tooltip popup opened and closing the active window through
+  the compositor panicked at
+  `gpui-fast-linux-0.1.22/src/fast/composition/wayland.rs:181` with
+  `RefCell already borrowed` (exit 134) in 3/3 runs. The patched 0.1.22
+  release exited 0 with no panic in 5/5 runs with the same steps; the final
+  release artifact was re-run with the tooltip screenshot verified and also
+  exited 0. Evidence: `/tmp/opencode/close-repro-before-{1,2,3}.log`,
+  `/tmp/opencode/close-repro-after-{1..5}.log`, and
+  `/tmp/opencode/close-repro/tooltip.png`.
+- zbus 5.19.0 to 5.19.1: reviewed the upstream `src/` diff and changelog
+  (`fields.rs` unknown header-field skipping, `header.rs` unknown-flag
+  handling, object-server node fixes) and updated the direct `zbus` pin and
+  `zbus_macros` to 5.19.1. With a temporary deny config dropping the
+  RUSTSEC-2026-0724 ignore, `cargo deny --workspace --all-features check`
+  failed on `zbus v5.19.1` because advisory metadata still lists only
+  `>=6.9.0` as patched; with the updated dated exception (expiry
+  2027-03-31), `cargo deny --workspace --all-features check` passed.
+- Profile menu focus: opening from the avatar or keyboard Enter now focuses
+  `Activity and stats`; Tab reaches `Local library` in 3 tabs; closing or
+  Escape restores focus to the avatar trigger. The redesign Shell flow was
+  updated to assert both paths.
+- `local_enter_flow` now points catalog providers at a loopback
+  `MockServer`, routes empty/error responses, asserts Knaben and Archive mock
+  requests were hit, and clears the environment after the flow.
+
+Measurements (single run each, same host, `DISPLAY=:0`,
+`cargo test -p playr-vistora --features vistora-tests --test
+vistora_redesign_ui --locked --quiet`):
+
+- Baseline HEAD `c797d52`: test 611.65s (command 613s; prior recorded
+  validation 615.43s).
+- After profile-menu focus only: test 569.98s (command 693s including test
+  rebuild).
+- After all four changes: test 497.52s (command 514s including test link),
+  114.13s (18.7%) below the measured baseline. Run-to-run spread was not
+  measured; removed work was grounded in the earlier gdb timing: the Shell
+  escape flow's 248-tab traversal and the `local_enter_flow` catalog timeout.
+
+Checks run on the final tree:
+
+- `cargo fmt --all -- --check` - pass.
+- `cargo clippy -p playr-vistora --features vistora-tests --all-targets
+  --locked -- -D warnings` and `--features native-player,vistora-tests` -
+  pass.
+- `cargo test -p playr-vistora --features vistora-tests --lib --locked
+  --quiet` - 1,848 passed, 1 ignored.
+- `cargo metadata --locked`, `cargo deny --workspace --all-features check`
+  (with the dated zbus exception), `cargo machete`,
+  `scripts/generate_third_party_notices.py --check` - pass.
+- `scripts/check_architecture.py` (736 files, 0 violations), `size-budget.py`
+  (836 files / 5,974 functions, 0 violations), `test_check_architecture.py`
+  (40 pass), `test_size_budget.py` (27 pass) - pass.
+- `cargo build --release -p playr-vistora --features native-player --locked`
+  - pass.
+
+Not verified: only the avatar tooltip popup was exercised in the live close
+repro; other popup types, X11, and non-Linux platforms were not live-tested,
+and the GPUI Kit upgrade path was not evaluated. The final redesign time is a
+single run and not a repeated median.

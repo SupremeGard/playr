@@ -7,7 +7,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, ElementId, Entity, TestAppContext, Window, px};
 use playr_vistora::test_api::{Page, SearchState, VistoraView};
 
-use super::core_flows::{WAIT, wait_for_id};
+use super::core_flows::{WAIT, clear_loopback_env, set_loopback_env, wait_for_id};
 use super::seed;
 use super::support::{
     assert_id_absent, assert_id_visible, click_id, element_bounds, element_label,
@@ -308,6 +308,19 @@ fn slash_layout_escape_and_row_flow(
 }
 
 fn local_enter_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Path) {
+    let mock = crate::mock_http::MockServer::start();
+    mock.reset_routes(
+        &[
+            ("v2/search", r#"{"hits":[]}"#),
+            ("list_movies", r#"{"status":"ok","data":{"movie_count":0}}"#),
+            ("advancedsearch.php", "not json"),
+            ("list=search", "not json"),
+            ("prop=pageimages", "not json"),
+        ],
+        &[],
+    );
+    let tv_cache = tempfile::tempdir().expect("local enter TVMaze cache tempdir");
+    set_loopback_env(&mock, tv_cache.path());
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window(cx);
     let poster_card_id = format!(
@@ -381,6 +394,15 @@ fn local_enter_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Pa
     })
     .expect("update_window failed");
     cx.run_until_parked();
+    assert!(
+        mock.count("v2/search") > 0,
+        "local search catalog used the loopback Knaben mock"
+    );
+    assert!(
+        mock.count("advancedsearch.php") > 0,
+        "local search catalog used the loopback Archive mock"
+    );
+    clear_loopback_env();
 }
 
 fn stale_focus_on_player_entry_flow(cx: &mut TestAppContext, state_root: &Path) {

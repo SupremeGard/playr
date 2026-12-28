@@ -43,7 +43,7 @@ pub fn core_flows(
     seed::select_profile(state_root, "");
 }
 
-fn set_loopback_env(mock: &MockServer, tv_cache: &Path) {
+pub(super) fn set_loopback_env(mock: &MockServer, tv_cache: &Path) {
     let base = mock.base();
     set_process_env(
         "PLAYR_KNABEN_URL",
@@ -74,7 +74,7 @@ fn set_loopback_env(mock: &MockServer, tv_cache: &Path) {
     set_process_env("PLAYR_TEST_ARTWORK_HOOK", Some("1"));
 }
 
-fn clear_loopback_env() {
+pub(super) fn clear_loopback_env() {
     for key in [
         "PLAYR_KNABEN_URL",
         "PLAYR_YTS_URL",
