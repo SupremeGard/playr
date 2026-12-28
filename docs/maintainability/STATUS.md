@@ -10,8 +10,11 @@ Last updated: 2026-12-28
 - Bug and security fixes, including Stage 0.5, are **not implemented**. Every finding below is
   recorded with a proposed fix; none is an approved fix yet.
 - No new dependencies, extra crates, scope expansions, behavior/message/UI changes.
-- Stage 3.5 rename to `visto` has not been attempted yet; it will only be carried out if
-  `visto` is confirmed free everywhere the project publishes and alias/data migration tests pass.
+- Stage 3.5 rename to `visto` is **plan only**; keeping `playr`. Availability is not confirmed
+  free everywhere the project publishes/references (npm/GitHub users/domains taken or unclear),
+  and no alias binary/shim, env alias layer, or state migration implementation/tests exist yet.
+  Plan: `docs/maintainability/rename-plan.md`; availability evidence:
+  `docs/maintainability/evidence/stage3.5/availability.txt`.
 - No push, PR, history rewrite or user-data deletion.
 - User instruction (2026-12-28): operate as controller and delegate execution work to
   `poteto-agent` subagents by default. Recorded in both project and global `AGENTS.md`.
@@ -44,7 +47,7 @@ Last updated: 2026-12-28
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
 | 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
 | 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e **DONE**; 3f **DONE (audit + proposals only)** | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; 3e moved inline tests out of seven more oversized files, inspected dead-code allowances (none removed), and deferred boundary tightening; 3f re-verified H4/M5 and added PIN audit findings with no source changes; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, `stage3d/`, `stage3e/`, and `stage3f/`. |
-| 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
+| 3.5 Rename to Visto | **PLAN WRITTEN — NOT CARRIED OUT (keeping `playr`)** | [rename-plan.md](rename-plan.md); [availability evidence](evidence/stage3.5/availability.txt); [grep inventory](evidence/stage3.5/inventory.txt). Availability not free everywhere (npm/GitHub users/domains) and alias/migration tests absent, so safe choice per `temp/START.md` is to keep `playr`. |
 | 4 Prove it works | NOT STARTED | |
 | 5 Make it easy to try | NOT STARTED | |
 
@@ -718,6 +721,50 @@ unimplemented and approval-gated per `temp/START.md`. Evidence:
   (`state/profiles_state/boot.rs:8-37`; tests `state/profiles_state/tests/boot.rs:192-362`;
   docs `docs/vistora-architecture.md:302-318`). No new PIN env or state-lock bypass found;
   Stage 2b M14 (state-lock reentrancy) remains a separate unfixed general finding.
+
+## Stage 3.5: Rename to Visto (PLAN WRITTEN 2026-12-28; NOT CARRIED OUT, keeping `playr`)
+
+Scope: documentation/evidence only (`docs/maintainability/rename-plan.md`,
+`docs/maintainability/evidence/stage3.5/{availability.txt,inventory.txt}`, this STATUS). No Rust
+code, tests, Cargo files, `temp/`, dependencies, `vendor/`, or `scripts/` changed; no commits or
+pushes. Per `temp/START.md`, the rename is carried out only if `visto` is confirmed free
+everywhere the project publishes and the alias and data migration tests pass.
+
+- Availability re-check (2026-12-28, unauthenticated `curl` with 5 s connect / 10 s max;
+  WHOIS 8 s; exact commands/outputs in `evidence/stage3.5/availability.txt`):
+  - crates.io: `visto` 404, `vistora` 404 (not found); `playr` 200 (existing crate, 27 versions).
+  - GitHub API: `repos/SupremeGard/visto` 404, `repos/SupremeGard/vistora` 404, and
+    `repos/SupremeGard/playr` also 404 unauthenticated (local remote is
+    `https://github.com/SupremeGard/playr.git`), so repo 404s cannot distinguish absent from
+    private; `users/visto` 200 (taken, id 7001228), `users/vistora` 200 (taken, login
+    `Vistora`), `orgs/visto`/`orgs/vistora` 404.
+  - npm: `visto` 200 (taken, 0.0.0 WIP), `vistora` 200 (taken, 1.0.9).
+  - PyPI: `visto` 404, `vistora` 404 (not found).
+  - Domains: `visto.io` registered 2022, expiry 2028, HTTP/HTTPS 200 parked lander;
+    `visto.app` DNS resolves, HTTP 301 -> HTTPS 200 parking page, WHOIS unavailable from this
+    host; `visto.com` registered 1997, Markmonitor, HTTP 301 to domain inquiry, HTTPS timed out
+    (curl exit 28); `visto.dev` DNS resolves but HTTP/HTTPS timed out (exit 28), WHOIS
+    unavailable. None shown available.
+  - Trademark clearance is the owner's job and was not checked.
+- Existing alias/migration status: no `playr` binary alias/shim, no env alias layer, no state
+  migration, and no alias/migration tests exist. Both carry-out gates fail, so the safe choice
+  is to keep `playr`.
+- Plan (`docs/maintainability/rename-plan.md`) records availability table/decision, target
+  names/frozen VISTORA identities (`vistora` binary, `com.playr.vistora`, AppStream id, icon),
+  scope for crate/binary/API/CLI/docs/env/state/data/cache/downloads/VLC/packaging/CI/tests,
+  exhaustive grep inventory (285 tracked files matched by `playr|PLAYR_`, 2199 lines; 439
+  `playr::` occurrences in 107 files; 56 raw `PLAYR_*` tokens, 54 actual identifiers; 1 false
+  positive in vendored `hls.min.js`), compatibility design (extra `playr` bin alias, env
+  alias precedence, byte-preserving copy/no-clobber state migration with locks/rollback,
+  tools/cache fallbacks, backup app-tag dual acceptance, VLC/installer aliases, legacy temp
+  cleanup), required pre-carry-out tests, sequencing (5-6 estimated commits, each verified),
+  and acceptance/rollback criteria.
+- Checks (docs-only): `git diff --check` PASS (no whitespace errors); no Cargo/test/build run
+  because no code or manifests changed. Inventory evidence was generated with `git grep`.
+- Not done / waiting on owner: no rename execution; availability/trademark/repo-publish
+  confirmation and full compatibility test implementation remain prerequisites. Next per
+  plan: **Stage 4** (prove it works: cross-platform verification checklist and benchmark
+  scripts).
 
 ## Stage 0: Executive summary
 
