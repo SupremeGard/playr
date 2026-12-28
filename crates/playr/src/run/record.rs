@@ -1,3 +1,5 @@
+//! Watch-history playback records and `--next`/`--continue` helpers.
+
 use std::path::{Path, PathBuf};
 
 use crate::cli::{Cli, FindArgs};
@@ -185,6 +187,49 @@ pub(super) fn verified_next_from_list(
         episode,
     })
 }
+/// Resolved title and episode context for `--next` or `--continue`.
+struct Resume<'a> {
+    history: PlayHistory,
+    title: &'a str,
+    season: Option<u32>,
+    episode: Option<u32>,
+}
+
+/// Replay a resolved continuation through the normal catalog search path.
+fn resume_find(
+    cli: &Cli,
+    player: &Player,
+    ytdlp: &YtDlp,
+    spec: &FormatSpec,
+    resume: Resume<'_>,
+) -> Result<()> {
+    let Resume {
+        history,
+        title,
+        season,
+        episode,
+    } = resume;
+    let args = FindArgs {
+        query: vec![title.to_string()],
+        list: false,
+        json: false,
+        pick: None,
+        serve_find: false,
+    };
+    super::find::find_with_episode(super::find::FindJob {
+        cli,
+        player,
+        ytdlp,
+        spec,
+        args: &args,
+        query: title,
+        search_query: title,
+        season,
+        episode,
+        history: Some(history),
+    })
+}
+
 pub(super) fn continue_next(
     cli: &Cli,
     player: &Player,
@@ -198,25 +243,18 @@ pub(super) fn continue_next(
     };
     let (season, episode) = resolve_next(&title, last_season, last_episode)?;
     eprintln!("playr: continuing \"{title}\" S{season:02}E{episode:02}");
-    let args = FindArgs {
-        query: vec![title.clone()],
-        list: false,
-        json: false,
-        pick: None,
-        serve_find: false,
-    };
-    super::find::find_with_episode(super::find::FindJob {
+    resume_find(
         cli,
         player,
         ytdlp,
         spec,
-        args: &args,
-        query: &title,
-        search_query: &title,
-        season: Some(season),
-        episode: Some(episode),
-        history: Some(history),
-    })
+        Resume {
+            history,
+            title: &title,
+            season: Some(season),
+            episode: Some(episode),
+        },
+    )
 }
 pub(super) fn latest_from_history(
     history: &crate::history::History,
@@ -250,25 +288,18 @@ pub(super) fn continue_latest(
         return Err(Error::NoWatchHistory);
     };
     eprintln!("playr: resuming \"{title}\"");
-    let args = FindArgs {
-        query: vec![title.clone()],
-        list: false,
-        json: false,
-        pick: None,
-        serve_find: false,
-    };
-    super::find::find_with_episode(super::find::FindJob {
+    resume_find(
         cli,
         player,
         ytdlp,
         spec,
-        args: &args,
-        query: &title,
-        search_query: &title,
-        season,
-        episode,
-        history: Some(history),
-    })
+        Resume {
+            history,
+            title: &title,
+            season,
+            episode,
+        },
+    )
 }
 
 #[cfg(test)]

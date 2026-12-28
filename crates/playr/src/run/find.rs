@@ -1,10 +1,13 @@
+//! Catalog search, archive fallback playback, and match selection.
+
 mod episode;
 mod listing;
 
 pub(super) use episode::pick_index;
 
 use super::catalog::{
-    CatalogLog, PrimarySource, ScreeningPolicy, SearchHits, archive_fallback_hits, screen_hit,
+    CatalogLog, PrimarySource, ScreenedArchive, ScreeningPolicy, SearchHits, archive_fallback_hits,
+    screen_archive_fallback, screen_hit,
 };
 use super::playback::{PlayTarget, play_inner};
 use super::record::PlayHistory;
@@ -158,38 +161,30 @@ impl CatalogPlay<'_> {
         else {
             return Ok(None);
         };
-        let mut last_source_error: Option<Error> = None;
-        for hit in &archive_hits {
-            let cli = self.cli;
-            let source = match screen_hit(
-                hit,
-                cli.quality,
-                allow_adult,
-                CatalogLog::Play,
-                ScreeningPolicy::PropagateUsage,
-            ) {
-                Ok(source) => source,
-                Err(error) if error.is_usage() => return Err(error),
-                Err(error) => {
-                    last_source_error = Some(error);
-                    continue;
-                }
-            };
-            let (start_secs, remembered_pref) = history.remembered(&hit.title);
-            let result = play_inner(
-                ytdlp,
-                &PlayTarget {
-                    cli,
-                    player: self.player,
-                    spec: self.spec,
-                    target: &source.url,
-                    start_secs,
-                },
-            );
-            history.record_if_played(cli, hit, &result, remembered_pref);
-            return Ok(Some(AttemptOutcome::Return(result.map(|_position| ()))));
-        }
-        Ok(last_source_error.map(AttemptOutcome::Next))
+        let (index, source) = match screen_archive_fallback(
+            &archive_hits,
+            self.cli.quality,
+            allow_adult,
+            CatalogLog::Play,
+        )? {
+            ScreenedArchive::Selected(index, source) => (index, source),
+            ScreenedArchive::Rejected(error) => return Ok(error.map(AttemptOutcome::Next)),
+        };
+        let hit = &archive_hits[index];
+        let cli = self.cli;
+        let (start_secs, remembered_pref) = history.remembered(&hit.title);
+        let result = play_inner(
+            ytdlp,
+            &PlayTarget {
+                cli,
+                player: self.player,
+                spec: self.spec,
+                target: &source.url,
+                start_secs,
+            },
+        );
+        history.record_if_played(cli, hit, &result, remembered_pref);
+        Ok(Some(AttemptOutcome::Return(result.map(|_position| ()))))
     }
 
     fn play_catalog(

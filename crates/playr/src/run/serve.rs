@@ -1,5 +1,8 @@
+//! Serve-mode catalog search, direct serving, and archive fallback.
+
 use super::catalog::{
-    CatalogLog, PrimarySource, ScreeningPolicy, archive_fallback_hits, screen_hit,
+    CatalogLog, PrimarySource, ScreenedArchive, ScreeningPolicy, archive_fallback_hits,
+    screen_archive_fallback, screen_hit,
 };
 use super::find;
 use super::playback::Source;
@@ -273,31 +276,12 @@ fn serve_archive_fallback(
     else {
         return Ok(ArchiveServe::Skipped(None));
     };
-    let mut last_source_error: Option<Error> = None;
-    for hit in &archive_hits {
-        let source = match screen_hit(
-            hit,
-            cli.quality,
-            allow_adult,
-            CatalogLog::Serve,
-            ScreeningPolicy::PropagateUsage,
-        ) {
-            Ok(source) => source,
-            Err(error) if error.is_usage() => return Err(error),
-            Err(error) => {
-                last_source_error = Some(error);
-                continue;
-            }
-        };
-        return Ok(ArchiveServe::Attempted(serve_direct_run_with_signals(
-            cli,
-            ytdlp,
-            spec,
-            &source.url,
-            signals,
-        )));
+    match screen_archive_fallback(&archive_hits, cli.quality, allow_adult, CatalogLog::Serve)? {
+        ScreenedArchive::Selected(_, source) => Ok(ArchiveServe::Attempted(
+            serve_direct_run_with_signals(cli, ytdlp, spec, &source.url, signals),
+        )),
+        ScreenedArchive::Rejected(error) => Ok(ArchiveServe::Skipped(error)),
     }
-    Ok(ArchiveServe::Skipped(last_source_error))
 }
 
 pub(super) fn serve_direct_run(

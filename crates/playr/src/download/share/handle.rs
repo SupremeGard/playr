@@ -1,7 +1,8 @@
+//! Share handles, progress snapshots, and start options for in-place seeding.
+
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-#[cfg(feature = "embedded-torrent")]
-use std::net::SocketAddr;
 #[cfg(feature = "embedded-torrent")]
 use std::num::NonZeroU32;
 #[cfg(feature = "embedded-torrent")]
@@ -11,7 +12,6 @@ use std::sync::{Arc, Mutex};
 #[cfg(feature = "embedded-torrent")]
 use std::thread::JoinHandle;
 
-#[cfg(feature = "embedded-torrent")]
 use crate::embedded::{TorrentDiscoveryConfig, VpnPolicy};
 
 #[cfg(feature = "embedded-torrent")]
@@ -22,7 +22,6 @@ use super::validation::inspect_seedable_torrent;
 use super::worker::{ShareWorkerParams, run_share_worker};
 use super::{ShareError, SharePlan};
 
-#[cfg(feature = "embedded-torrent")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// Observable state of an in-place share or seed.
 pub enum ShareState {
@@ -38,7 +37,6 @@ pub enum ShareState {
     Stopped,
 }
 
-#[cfg(feature = "embedded-torrent")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Snapshot of share/seed progress and upload telemetry.
 pub struct ShareProgress {
@@ -73,7 +71,6 @@ impl ShareProgress {
     }
 }
 
-#[cfg(feature = "embedded-torrent")]
 /// Options for starting an in-place share or stored-torrent seed.
 #[derive(Debug, Clone)]
 pub struct ShareStartOptions<'a> {
@@ -83,7 +80,8 @@ pub struct ShareStartOptions<'a> {
     pub vpn_iface: Option<&'a str>,
     /// VPN enforcement policy.
     pub vpn_policy: VpnPolicy,
-    /// Initial peers for explicit local transfers.
+    /// Initial peers for explicit local transfers; ignored when the embedded
+    /// engine is unavailable.
     pub initial_peers: Option<&'a [SocketAddr]>,
     /// Download rate limit in bytes per second.
     pub download_limit_bps: Option<u32>,
@@ -435,60 +433,6 @@ pub fn start_torrent_seed(
             .map_or_else(Vec::new, <[SocketAddr]>::to_vec),
     };
     start_share_worker(params, shared, options.vpn_iface, options.vpn_policy)
-}
-
-#[cfg(not(feature = "embedded-torrent"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Observable state of an in-place share or seed.
-pub enum ShareState {
-    /// Pieces are being verified before any announce.
-    Checking,
-    /// Verified and actively seeding.
-    Seeding,
-    /// Seeding is paused by the caller.
-    Paused,
-    /// Sharing failed.
-    Failed,
-    /// Sharing stopped cleanly.
-    Stopped,
-}
-
-#[cfg(not(feature = "embedded-torrent"))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-/// Snapshot of share/seed progress and upload telemetry.
-pub struct ShareProgress {
-    /// Current share lifecycle state.
-    pub state: ShareState,
-    /// Total content bytes.
-    pub total_bytes: u64,
-    /// Bytes verified against piece hashes.
-    pub verified_bytes: u64,
-    /// Bytes uploaded so far.
-    pub uploaded_bytes: u64,
-    /// Current upload rate in bytes per second.
-    pub upload_bps: u64,
-    /// Connected peers, when the engine reports them.
-    pub peers: Option<usize>,
-    /// Failure detail when the state is [`ShareState::Failed`].
-    pub error: Option<String>,
-}
-
-#[cfg(not(feature = "embedded-torrent"))]
-/// Options for starting an in-place share or stored-torrent seed.
-#[derive(Debug, Clone)]
-pub struct ShareStartOptions<'a> {
-    /// Discovery and persistent network-state configuration.
-    pub discovery: crate::embedded::TorrentDiscoveryConfig,
-    /// Required VPN interface name.
-    pub vpn_iface: Option<&'a str>,
-    /// VPN enforcement policy.
-    pub vpn_policy: crate::embedded::VpnPolicy,
-    /// Initial peers for explicit local transfers (ignored without the engine).
-    pub initial_peers: Option<&'a [std::net::SocketAddr]>,
-    /// Download rate limit in bytes per second.
-    pub download_limit_bps: Option<u32>,
-    /// Upload rate limit in bytes per second.
-    pub upload_limit_bps: Option<u32>,
 }
 
 #[cfg(not(feature = "embedded-torrent"))]

@@ -42,7 +42,7 @@ Last updated: 2026-12-28
 | 0 Audit | **DONE** | No code changes (only this record + user-requested AGENTS.md note). |
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
-| 2a / 2b / 2c CLI cleanup | IN PROGRESS (2a, 2b DONE; 2c next) | Stage 2b review recorded findings/proposals only; no security/bug fixes implemented per START.md; evidence in `docs/maintainability/evidence/stage2b/`. |
+| 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
 | 3a–3f VISTORA cleanup | NOT STARTED | |
 | 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
 | 4 Prove it works | NOT STARTED | |
@@ -185,6 +185,58 @@ Evidence: `docs/maintainability/evidence/stage2b/verification.md`, `verification
   created), empty history, dry-run serve.
 - Remaining: Stage 2c (duplication/structure/test gaps/docs) and approval decisions for all
   Stage 2b findings.
+
+## Stage 2c: CLI duplication, tests, and docs (DONE 2026-12-28)
+
+Scope `crates/playr` only. No behavior, CLI flag/output/error/exit-code, public API,
+configuration, dependency, vendor, or unsafe/FFI changes. Evidence:
+`docs/maintainability/evidence/stage2c/verification.md`.
+
+- Shared `delta_bps` moved to `download.rs` as a private embedded-torrent helper used by
+  `download/torrent.rs` and `download/share/worker.rs`; both local copies removed, rustdoc
+  added, and the helper pinned by
+  `delta_bps_converts_byte_deltas_to_whole_bytes_per_second` (floor division, zero elapsed,
+  saturation).
+- Removed duplicate `ShareState`, `ShareProgress`, and `ShareStartOptions` stub/real
+  definitions in `download/share/handle.rs` by defining them once unconditionally; engine-only
+  items stay feature-gated. `ShareStartOptions::initial_peers` doc now states it is ignored
+  when the embedded engine is unavailable. No API change.
+- Extracted the shared archive fallback screening loop into
+  `run/catalog.rs::screen_archive_fallback` (`ScreenedArchive`); `run/find.rs` and
+  `run/serve.rs` now use it, preserving skip, usage-error propagation, and last-error
+  behavior. Added `archive_screening_skips_blocked_hits_and_returns_the_first_allowed`.
+- Extracted common `--next`/`--continue` catalog handoff into `run/record.rs`
+  (`Resume`/`resume_find`), preserving messages, history handoff, and search parameters.
+  Existing CLI tests for both flags pass.
+- Added module-level docs to the touched modules (`download/torrent.rs`,
+  `download/share/worker.rs`, `download/share/handle.rs`, `run/catalog.rs`, `run/find.rs`,
+  `run/serve.rs`, `run/record.rs`). `docs/REFERENCE.md` and `CONTRIBUTING.md` needed no
+  update.
+- Skipped candidates with reason:
+  - `RateTracker` vs `ShareRateTracker`: different tracked fields and update conditions
+    (upload-only seeding vs download+upload torrent tracker with `finished` flush); only the
+    shared rate math (`delta_bps`) was deduplicated.
+  - `embedded/session/options.rs` `ServedMagnet`: engine build is a type alias to
+    `EmbeddedSession`; no-engine build needs its own stub methods. Merging would change the
+    public type/API.
+  - `media_limit.rs::parse_size_text` vs `download/parse.rs::parse_size_token`: intentionally
+    different unit sets, grouping, and rounding (advertised sizes vs yt-dlp progress tokens);
+    deduplicating would change parsing.
+  - `VerdictCache` (`moderation.rs` vs `moderation_provider/cache.rs`): raw moderation keys
+    vs SHA-256 URL keys, different verdict types and poison handling; skipped to avoid
+    moderation behavior risk.
+- Verification (all PASS): fmt; required `playr` clippy matrices plus no-default-features +
+    frontend-api all-targets; `INSTA_UPDATE=no cargo test -p playr --locked` (663 lib + 110
+    CLI + 7 doc); frontend-api lib (663); no-default lib (621); no-default+frontend-api lib
+    (621); rustdoc `-D warnings`; architecture guard (736 files, 0 violations); size-budget
+    (0/3 baseline, 836 files/5975 functions); guard and size-budget self-tests (40/27);
+    `cargo build -p playr --locked`; isolated-XDG `playr --continue` smoke (exit 2, unchanged
+    no-history message); `git diff --check`.
+- Not run: VISTORA tests/UI (scope is `crates/playr` only), macOS/Windows runners, GitHub
+  Actions.
+- No new bug or security findings in Stage 2c. Prior Stage 2b findings (including N1-N3)
+  remain unfixed and awaiting approval. Next per plan: **Stage 3a** (move inline tests out of
+  `crates/vistora/src/pages/player.rs`).
 
 ## Stage 0: Executive summary
 
@@ -694,6 +746,6 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
 - Approve any proposed new dependency, extra crate, or GPUI-free service crate extraction.
 - Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
 - Stage 5 behavior/error-message changes.
-- Stage 2b review is complete with all findings recorded and unfixed per START.md; N1-N3
-  added to the approval list. Next per plan: **Stage 2c** (reduce duplication, improve module
-  structure, fill test gaps, improve documentation in `crates/playr` only).
+- Stage 2b review and Stage 2c cleanup are complete; all Stage 2b findings (including
+  N1-N3) remain unfixed per START.md and await approval. Next per plan: **Stage 3a** (move
+  inline tests out of `crates/vistora/src/pages/player.rs`).

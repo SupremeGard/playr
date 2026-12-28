@@ -20,6 +20,8 @@ mod torrent;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+#[cfg(feature = "embedded-torrent")]
+use std::time::Duration;
 
 use crate::error::Error;
 
@@ -128,6 +130,21 @@ pub(crate) fn bounded_error(text: &str) -> String {
         return text.to_string();
     }
     text.chars().take(MAX_ERROR_CHARS).collect()
+}
+
+/// Convert a byte delta over `elapsed` into whole bytes per second.
+///
+/// Zero elapsed time counts as one nanosecond, and overflow saturates at
+/// `u64::MAX`.
+#[cfg(feature = "embedded-torrent")]
+#[must_use]
+fn delta_bps(delta_bytes: u64, elapsed: Duration) -> u64 {
+    if delta_bytes == 0 {
+        return 0;
+    }
+    let nanos = elapsed.as_nanos().max(1);
+    let bps = u128::from(delta_bytes).saturating_mul(1_000_000_000) / nanos;
+    u64::try_from(bps).unwrap_or(u64::MAX)
 }
 
 pub(crate) struct DownloadShared {

@@ -2,6 +2,18 @@ use super::*;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "embedded-torrent")]
+#[test]
+fn delta_bps_converts_byte_deltas_to_whole_bytes_per_second() {
+    assert_eq!(delta_bps(0, Duration::from_secs(1)), 0);
+    assert_eq!(delta_bps(0, Duration::ZERO), 0);
+    assert_eq!(delta_bps(1_000, Duration::from_secs(1)), 1_000);
+    assert_eq!(delta_bps(3, Duration::from_secs(2)), 1);
+    assert_eq!(delta_bps(1_500, Duration::from_millis(500)), 3_000);
+    assert_eq!(delta_bps(1, Duration::ZERO), 1_000_000_000);
+    assert_eq!(delta_bps(u64::MAX, Duration::from_nanos(1)), u64::MAX);
+}
+
 fn wait_for_progress(
     mut progress: impl FnMut() -> DownloadProgress,
     timeout: Duration,

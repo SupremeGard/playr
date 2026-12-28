@@ -1,3 +1,5 @@
+//! Shared catalog hit screening and archive fallback selection.
+
 use tracing::{debug, info};
 
 use super::moderation::hit_moderation_detail;
@@ -57,6 +59,41 @@ pub(super) fn screen_hit(
         }
     }
     Ok(source)
+}
+
+/// Outcome of screening archive fallback candidates.
+pub(super) enum ScreenedArchive {
+    /// First allowed candidate: its index in the hit list and resolved source.
+    Selected(usize, Source),
+    /// No candidate passed; carries the last screening error when present.
+    Rejected(Option<Error>),
+}
+
+/// Screen archive fallback hits and return the first allowed source.
+///
+/// Usage errors propagate immediately; other screening failures are skipped
+/// and the last failure is returned when no source passes.
+pub(super) fn screen_archive_fallback(
+    hits: &[Hit],
+    quality: Option<Height>,
+    allow_adult: bool,
+    log: CatalogLog,
+) -> Result<ScreenedArchive> {
+    let mut last_source_error = None;
+    for (index, hit) in hits.iter().enumerate() {
+        match screen_hit(
+            hit,
+            quality,
+            allow_adult,
+            log,
+            ScreeningPolicy::PropagateUsage,
+        ) {
+            Ok(source) => return Ok(ScreenedArchive::Selected(index, source)),
+            Err(error) if error.is_usage() => return Err(error),
+            Err(error) => last_source_error = Some(error),
+        }
+    }
+    Ok(ScreenedArchive::Rejected(last_source_error))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,6 +178,44 @@ mod tests {
         assert!(
             archive_fallback_hits(true, PrimarySource::Torrent, &context(), "sintel").is_none()
         );
+    }
+
+    #[test]
+    fn archive_screening_skips_blocked_hits_and_returns_the_first_allowed() {
+        let blocked = magnet_hit("Hot.Porn.Stars.XXX.2023");
+        let allowed = magnet_hit("Sintel (2010)");
+        let hits = vec![blocked.clone(), allowed];
+        match screen_archive_fallback(&hits, None, false, CatalogLog::Play).expect("screen hits") {
+            ScreenedArchive::Selected(index, source) => {
+                assert_eq!(index, 1);
+                assert_eq!(source.url, "magnet:?xt=urn:btih:abc");
+                assert_eq!(source.title, "Sintel (2010)");
+            }
+            ScreenedArchive::Rejected(error) => {
+                panic!("allowed fallback hit should be selected: {error:?}")
+            }
+        }
+
+        match screen_archive_fallback(&[blocked], None, false, CatalogLog::Serve)
+            .expect("screen blocked hit")
+        {
+            ScreenedArchive::Rejected(Some(error)) => {
+                assert!(
+                    matches!(error, Error::ModerationBlocked { .. }),
+                    "unexpected error: {error:?}"
+                );
+            }
+            ScreenedArchive::Rejected(None) => panic!("blocked hit must report its error"),
+            ScreenedArchive::Selected(..) => panic!("blocked hit must not be selected"),
+        }
+
+        match screen_archive_fallback(&[], None, false, CatalogLog::Play).expect("empty hits") {
+            ScreenedArchive::Rejected(None) => {}
+            ScreenedArchive::Rejected(Some(error)) => {
+                panic!("empty hits have no screening error: {error:?}")
+            }
+            ScreenedArchive::Selected(..) => panic!("empty hits cannot select a source"),
+        }
     }
 
     #[test]

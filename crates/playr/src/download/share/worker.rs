@@ -1,9 +1,12 @@
+//! Background seeding worker and upload telemetry sampling.
+
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::download::delta_bps;
 use crate::embedded::TorrentDiscoveryConfig;
 
 use super::handle::{ShareProgress, ShareShared, ShareState};
@@ -64,15 +67,6 @@ impl ShareRateTracker {
         }
         rate
     }
-}
-
-fn delta_bps(delta_bytes: u64, elapsed: Duration) -> u64 {
-    if delta_bytes == 0 {
-        return 0;
-    }
-    let nanos = elapsed.as_nanos().max(1);
-    let bps = u128::from(delta_bytes).saturating_mul(1_000_000_000) / nanos;
-    u64::try_from(bps).unwrap_or(u64::MAX)
 }
 
 fn apply_session_limits(

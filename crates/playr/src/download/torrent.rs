@@ -1,3 +1,5 @@
+//! Embedded torrent download worker, rate sampling, and monitor loop.
+
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -13,9 +15,9 @@ use std::time::{Duration, Instant};
 use crate::embedded::{TorrentDiscoveryConfig, VpnPolicy};
 use crate::error::{Error, Result};
 
-#[cfg(feature = "embedded-torrent")]
-use super::DownloadState;
 use super::{DownloadProgress, DownloadShared};
+#[cfg(feature = "embedded-torrent")]
+use super::{DownloadState, delta_bps};
 
 /// Options for downloading a magnet link with the embedded torrent engine.
 #[derive(Debug, Clone)]
@@ -620,16 +622,6 @@ fn pause_transition(
             Err(error) => Err(format!("could not resume torrent download: {error:#}")),
         }
     }
-}
-
-#[cfg(feature = "embedded-torrent")]
-fn delta_bps(delta_bytes: u64, elapsed: Duration) -> u64 {
-    if delta_bytes == 0 {
-        return 0;
-    }
-    let nanos = elapsed.as_nanos().max(1);
-    let bps = u128::from(delta_bytes).saturating_mul(1_000_000_000) / nanos;
-    u64::try_from(bps).unwrap_or(u64::MAX)
 }
 
 #[cfg(feature = "embedded-torrent")]
