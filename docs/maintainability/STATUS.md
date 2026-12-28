@@ -43,7 +43,7 @@ Last updated: 2026-12-28
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
 | 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
-| 3a–3f VISTORA cleanup | NOT STARTED | |
+| 3a–3f VISTORA cleanup | 3a **DONE**; 3b–3f NOT STARTED | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; evidence in `docs/maintainability/evidence/stage3a/`. |
 | 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
 | 4 Prove it works | NOT STARTED | |
 | 5 Make it easy to try | NOT STARTED | |
@@ -235,8 +235,32 @@ configuration, dependency, vendor, or unsafe/FFI changes. Evidence:
 - Not run: VISTORA tests/UI (scope is `crates/playr` only), macOS/Windows runners, GitHub
   Actions.
 - No new bug or security findings in Stage 2c. Prior Stage 2b findings (including N1-N3)
-  remain unfixed and awaiting approval. Next per plan: **Stage 3a** (move inline tests out of
-  `crates/vistora/src/pages/player.rs`).
+  remain unfixed and awaiting approval.
+
+## Stage 3a: Move inline player tests out of `pages/player.rs` (DONE 2026-12-28)
+
+Scope `crates/vistora` only. No UI, behavior, message, dependency, vendor, or unsafe/FFI
+changes. Evidence: `docs/maintainability/evidence/stage3a/verification.md`.
+
+- Moved the feature-gated inline `mod tests` from `crates/vistora/src/pages/player.rs` to
+  `crates/vistora/src/pages/player/tests.rs`. `player.rs` now declares
+  `#[cfg(all(test, feature = "vistora-tests"))] mod tests;` so production builds neither
+  compile nor expose tests. Module path stays `pages::player::tests`; all 56 tests and helper
+  fixtures are unchanged in logic and assertions (rustfmt line-wrapping only after dedent).
+  `player.rs` lines: 5173 -> 482; `player/tests.rs`: 4660 lines; `#[test]` count: 56.
+- Architecture guard and size-budget test-only exemption: the external declaration matches
+  the existing declaration-aware `TestOnlyModuleIndex` rules in `scripts/size-budget.py` and
+  `scripts/check_architecture.py` (documented in `docs/vistora-architecture.md` 416-427); no
+  script or architecture-doc changes needed.
+- Verification (all PASS): `cargo fmt --all -- --check`; clippy default and `vistora-tests`;
+  default lib tests (1627 passed, 1 ignored); `vistora-tests` lib tests (1848 passed, 1
+  ignored); filtered `pages::player::tests` (56 passed, 1793 filtered); rustdoc `-D warnings`;
+  architecture guard (737 files, 0 violations); guard self-tests (40); size-budget (0/3
+  baseline, 837 files/5975 functions); size-budget self-tests (27); `git diff --check`.
+- No visible UI change; screenshots are not applicable and none were reused. Not run:
+  VISTORA UI integration suites and real-window launch (test-only move, no production code
+  change), macOS/Windows runners, GitHub Actions. No new bug or security findings. Next per
+  plan: **Stage 3b** (reduce `VistoraView` complexity, starting with downloads).
 
 ## Stage 0: Executive summary
 
@@ -746,6 +770,6 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
 - Approve any proposed new dependency, extra crate, or GPUI-free service crate extraction.
 - Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
 - Stage 5 behavior/error-message changes.
-- Stage 2b review and Stage 2c cleanup are complete; all Stage 2b findings (including
-  N1-N3) remain unfixed per START.md and await approval. Next per plan: **Stage 3a** (move
-  inline tests out of `crates/vistora/src/pages/player.rs`).
+- Stage 2b review, Stage 2c cleanup, and Stage 3a player-test extraction are complete; all
+  Stage 2b findings (including N1-N3) remain unfixed per START.md and await approval. Next
+  per plan: **Stage 3b** (reduce `VistoraView` complexity, starting with downloads).
