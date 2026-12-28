@@ -13,6 +13,12 @@ use super::super::services::playback::subtitle_search_service::{
 };
 use super::super::state::player_ui_state::SubtitleSearchPhase;
 
+struct SubtitleDownloadFinish {
+    generation: u64,
+    result: SubtitleSearchResult,
+    outcome: Result<DownloadedSubtitle, SubtitleSearchError>,
+}
+
 impl VistoraView {
     pub(crate) fn open_player_subtitle_search(
         &mut self,
@@ -207,9 +213,11 @@ impl VistoraView {
                 .await;
             let _ = this.update_in(cx, move |view, window, cx| {
                 view.finish_player_subtitle_download(
-                    generation,
-                    &result_for_finish,
-                    outcome,
+                    SubtitleDownloadFinish {
+                        generation,
+                        result: result_for_finish,
+                        outcome,
+                    },
                     window,
                     cx,
                 );
@@ -298,12 +306,15 @@ impl VistoraView {
 
     fn finish_player_subtitle_download(
         &mut self,
-        generation: u64,
-        result: &SubtitleSearchResult,
-        outcome: Result<DownloadedSubtitle, SubtitleSearchError>,
+        finish: SubtitleDownloadFinish,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let SubtitleDownloadFinish {
+            generation,
+            result,
+            outcome,
+        } = finish;
         if !self.player_ctl.subtitle_search_is_current(generation) {
             if let Ok(downloaded) = outcome {
                 player_subtitle::cleanup_player_subtitle_file(&downloaded.path);

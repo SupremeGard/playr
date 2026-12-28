@@ -142,6 +142,46 @@ impl VistoraView {
         (show_mini_player, underlay_visible)
     }
 
+    fn render_header_chrome(
+        &self,
+        entity: &gpui_kit::Entity<Self>,
+        handlers: &PageHandlers,
+        inputs: HeaderChromeInputs,
+        cx: &mut Context<Self>,
+    ) -> (gpui_kit::AnyElement, super::app_render::HeaderOverlays) {
+        let on_profile_menu = Self::build_profile_menu_handler(entity);
+        let header = components::topbar::render_header(
+            &components::topbar::HeaderInputs {
+                search: &self.search_ctl.input,
+                profile: &self.profiles_ctl.current_profile,
+                current_page: self.page,
+                viewport_width: inputs.viewport_width,
+                search_focused: inputs.search_focused,
+                profile_menu_open: self.palette_ctl.profile_menu_open,
+                avatar_focus: &self.avatar_focus,
+            },
+            Rc::clone(&inputs.on_select),
+            on_profile_menu,
+            cx,
+        );
+        let overlays = self.render_header_overlays(
+            super::app_render::HeaderOverlayInputs {
+                handlers,
+                on_select: inputs.on_select,
+                on_notifications: inputs.on_notifications,
+                viewport_width: inputs.viewport_width,
+                padding_rems: inputs.padding_rems,
+                search_focused: inputs.search_focused,
+                profile_menu_open: self.palette_ctl.profile_menu_open,
+                notifications_open: self.palette_ctl.notifications_open,
+                status: inputs.status,
+                show_overlays: inputs.show_overlays,
+            },
+            cx,
+        );
+        (header, overlays)
+    }
+
     fn shell_root(&self, window: &Window, cx: &mut Context<Self>) -> gpui_kit::Div {
         v_flex()
             .relative()
@@ -198,6 +238,16 @@ impl VistoraView {
     pub(crate) fn has_tmdb_key_snapshot(&self) -> bool {
         self.profile_ctx().is_some() && self.settings_ctl.has_tmdb_key_snapshot()
     }
+}
+
+struct HeaderChromeInputs {
+    on_select: components::sidebar::SelectHandler,
+    on_notifications: components::topbar::NotificationsHandler,
+    viewport_width: f32,
+    padding_rems: f32,
+    search_focused: bool,
+    status: Option<StatusMessage>,
+    show_overlays: bool,
 }
 
 pub(crate) struct PageHandlers {
@@ -259,10 +309,6 @@ impl Drop for VistoraView {
 }
 
 impl Render for VistoraView {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "root view composes title bar, content, overlays, and shortcuts layer in one declarative tree"
-    )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().clone();
         let (on_select, on_notifications, handlers) = Self::build_handlers(
@@ -271,7 +317,6 @@ impl Render for VistoraView {
             &self.explore_ctl.filter_preset_name,
             &self.search_ctl.input,
         );
-        let on_profile_menu = Self::build_profile_menu_handler(&entity);
         let fullscreen_player = self.sync_fullscreen_layout(window, cx);
         let pin_gate_active = self.profiles_ctl.pin_locked();
         let (show_mini_player, underlay_visible) =
@@ -294,37 +339,21 @@ impl Render for VistoraView {
             let on_close = Self::build_shortcuts_overlay_close_handler(&entity);
             self.render_shortcuts_overlay(viewport_height, on_close, cx)
         });
-        let header = components::topbar::render_header(
-            &components::topbar::HeaderInputs {
-                search: &self.search_ctl.input,
-                profile: &self.profiles_ctl.current_profile,
-                current_page: self.page,
-                viewport_width,
-                search_focused,
-                profile_menu_open: self.palette_ctl.profile_menu_open,
-                avatar_focus: &self.avatar_focus,
-            },
-            Rc::clone(&on_select),
-            on_profile_menu,
-            cx,
-        );
-
-        let header_height = gpui_kit::px(components::topbar::HEADER_HEIGHT_PX);
-        let overlays = self.render_header_overlays(
-            super::app_render::HeaderOverlayInputs {
-                handlers: &handlers,
+        let (header, overlays) = self.render_header_chrome(
+            &entity,
+            &handlers,
+            HeaderChromeInputs {
                 on_select: Rc::clone(&on_select),
                 on_notifications,
                 viewport_width,
                 padding_rems,
                 search_focused,
-                profile_menu_open: self.palette_ctl.profile_menu_open,
-                notifications_open: self.palette_ctl.notifications_open,
                 status: status_to_show,
                 show_overlays: !fullscreen_player && !pin_gate_active,
             },
             cx,
         );
+        let header_height = gpui_kit::px(components::topbar::HEADER_HEIGHT_PX);
 
         self.shell_root(window, cx)
             .size_full()

@@ -469,78 +469,33 @@ impl VistoraView {
         pages::settings::CaptureSettingsHandlers,
         pages::settings::PlaybackSettingsHandlers,
     ) {
-        let on_toggle_autoplay: pages::settings::SettingsHandler = {
-            let entity = entity.clone();
-            Rc::new(move |_window, cx| {
-                entity.update(cx, |view, cx| {
-                    if view.profiles_ctl.writes_blocked() {
-                        return;
-                    }
-                    toggle_autoplay_next_episode(&mut view.settings_ctl.settings);
-                    cx.notify();
-                });
-            })
-        };
-        let on_cycle_autoplay_countdown: pages::settings::SettingsHandler = {
-            let entity = entity.clone();
-            Rc::new(move |_window, cx| {
-                entity.update(cx, |view, cx| {
-                    if view.profiles_ctl.writes_blocked() {
-                        return;
-                    }
-                    view.settings_ctl.settings.autoplay_countdown_secs =
-                        settings_service::next_autoplay_countdown_secs(
-                            view.settings_ctl.settings.autoplay_countdown_secs,
-                        );
-                    cx.notify();
-                });
-            })
-        };
-        let on_cycle_subtitle_size: pages::settings::SettingsHandler = {
-            let entity = entity.clone();
-            Rc::new(move |_window, cx| {
-                entity.update(cx, |view, cx| {
-                    if view.profiles_ctl.writes_blocked() {
-                        return;
-                    }
-                    let next = next_subtitle_size(view.settings_ctl.settings.subtitle_size);
-                    view.settings_ctl.apply_subtitle_size_pref(next);
-                    cx.notify();
-                });
-            })
-        };
-        let on_subtitle_delay_down: pages::settings::SettingsHandler = {
-            let entity = entity.clone();
-            Rc::new(move |_window, cx| {
-                entity.update(cx, |view, cx| {
-                    if view.profiles_ctl.writes_blocked() {
-                        return;
-                    }
-                    let next = next_subtitle_offset(
-                        view.settings_ctl.settings.subtitle_delay_secs,
-                        -SUBTITLE_OFFSET_STEP_SECS,
-                    );
-                    view.settings_ctl.apply_subtitle_delay_pref(next);
-                    cx.notify();
-                });
-            })
-        };
-        let on_subtitle_delay_up: pages::settings::SettingsHandler = {
-            let entity = entity.clone();
-            Rc::new(move |_window, cx| {
-                entity.update(cx, |view, cx| {
-                    if view.profiles_ctl.writes_blocked() {
-                        return;
-                    }
-                    let next = next_subtitle_offset(
-                        view.settings_ctl.settings.subtitle_delay_secs,
-                        SUBTITLE_OFFSET_STEP_SECS,
-                    );
-                    view.settings_ctl.apply_subtitle_delay_pref(next);
-                    cx.notify();
-                });
-            })
-        };
+        let on_toggle_autoplay = settings_handler(entity, |settings_ctl| {
+            toggle_autoplay_next_episode(&mut settings_ctl.settings);
+        });
+        let on_cycle_autoplay_countdown = settings_handler(entity, |settings_ctl| {
+            settings_ctl.settings.autoplay_countdown_secs =
+                settings_service::next_autoplay_countdown_secs(
+                    settings_ctl.settings.autoplay_countdown_secs,
+                );
+        });
+        let on_cycle_subtitle_size = settings_handler(entity, |settings_ctl| {
+            let next = next_subtitle_size(settings_ctl.settings.subtitle_size);
+            settings_ctl.apply_subtitle_size_pref(next);
+        });
+        let on_subtitle_delay_down = settings_handler(entity, |settings_ctl| {
+            let next = next_subtitle_offset(
+                settings_ctl.settings.subtitle_delay_secs,
+                -SUBTITLE_OFFSET_STEP_SECS,
+            );
+            settings_ctl.apply_subtitle_delay_pref(next);
+        });
+        let on_subtitle_delay_up = settings_handler(entity, |settings_ctl| {
+            let next = next_subtitle_offset(
+                settings_ctl.settings.subtitle_delay_secs,
+                SUBTITLE_OFFSET_STEP_SECS,
+            );
+            settings_ctl.apply_subtitle_delay_pref(next);
+        });
         let on_subtitle_style = build_subtitle_style_handlers(entity);
         let on_audio_settings = build_audio_settings_handlers(entity);
         let on_capture_settings = build_capture_settings_handlers(entity);

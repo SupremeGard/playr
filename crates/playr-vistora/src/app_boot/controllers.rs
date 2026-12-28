@@ -41,6 +41,15 @@ pub(super) struct ProfilesBoot {
     pub(super) pin_gate: Option<PinGateState>,
 }
 
+pub(super) struct PlayerCtlInputs {
+    pub(super) subtitle_search_title: Entity<InputState>,
+    pub(super) subtitle_search_language: Entity<InputState>,
+    pub(super) video_filter: Entity<InputState>,
+    pub(super) audio_filter: Entity<InputState>,
+    pub(super) audio_preset_name: Entity<InputState>,
+    pub(super) goto_time: Entity<InputState>,
+}
+
 impl VistoraView {
     pub(super) fn new_profiles_ctl(
         boot: ProfilesBoot,
@@ -219,19 +228,10 @@ impl VistoraView {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "boot wiring passes each retained player input entity once"
-    )]
     pub(super) fn new_player_ctl(
         native_player_requested: bool,
         presentation: PresentationMode,
-        subtitle_search_title_input: Entity<InputState>,
-        subtitle_search_language_input: Entity<InputState>,
-        video_filter_input: Entity<InputState>,
-        audio_filter_input: Entity<InputState>,
-        audio_preset_name_input: Entity<InputState>,
-        goto_time_input: Entity<InputState>,
+        inputs: PlayerCtlInputs,
     ) -> PlayerShellState {
         PlayerShellState {
             ui: PlayerUiState::default(),
@@ -302,12 +302,12 @@ impl VistoraView {
             player_subtitle_lang: None,
             player_subtitle_explicit: false,
             serve_generation: 0,
-            subtitle_search_title_input: Some(subtitle_search_title_input),
-            subtitle_search_language_input: Some(subtitle_search_language_input),
-            video_filter_input: Some(video_filter_input),
-            audio_filter_input: Some(audio_filter_input),
-            audio_preset_name_input: Some(audio_preset_name_input),
-            goto_time_input: Some(goto_time_input),
+            subtitle_search_title_input: Some(inputs.subtitle_search_title),
+            subtitle_search_language_input: Some(inputs.subtitle_search_language),
+            video_filter_input: Some(inputs.video_filter),
+            audio_filter_input: Some(inputs.audio_filter),
+            audio_preset_name_input: Some(inputs.audio_preset_name),
+            goto_time_input: Some(inputs.goto_time),
             subtitle_search_cancel: None,
             subtitle_search_task: None,
             subtitle_search_generation: 0,

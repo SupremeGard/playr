@@ -3,17 +3,24 @@ mod inputs;
 
 use std::env::var;
 
-use gpui_kit::{AppContext as _, Context, Window};
+use gpui_kit::component::input::InputState;
+use gpui_kit::{AppContext as _, Context, Entity, FocusHandle, Subscription, Window};
 
-use self::controllers::ProfilesBoot;
+use self::controllers::{PlayerCtlInputs, ProfilesBoot};
 use super::app::VistoraView;
-use super::app_helpers::StatusMessage;
+use super::app_helpers::{ProfileInputs, SettingsInputs, StatusMessage};
 use super::components::hero::{REDUCE_MOTION_ENV, env_sets_reduce_motion};
 use super::components::states::LoadState;
 use super::navigation::Page;
+use super::persistence::PersistQueue;
+use super::player_backend::PresentationMode;
+use super::services::collections_service::Collection;
+use super::services::ratings_service::RatingItem;
+use super::services::settings_service::UserSettings;
 use super::services::storage_service;
 use super::services::system_integration::SystemIntegration;
 use super::services::visibility_service;
+use super::services::watchlist_service::WatchlistItem;
 use super::state::collections_state::CollectionsState;
 use super::state::details_state::DetailsState;
 use super::state::history_state::HistoryState;
@@ -21,10 +28,51 @@ use super::state::home_state::HomeState;
 use super::state::navigation_state::NavigationHistory;
 use super::state::profiles_state::{BootPlan, ProfilesState};
 
-fn boot_presentation_mode(
-    env: impl Fn(&str) -> Option<String>,
-) -> super::player_backend::PresentationMode {
-    super::player_backend::PresentationMode::parse(env("PLAYR_VISTORA_PRESENTATION").as_deref())
+struct BootInputs {
+    search: Entity<InputState>,
+    palette_input: Entity<InputState>,
+    explore_query: Entity<InputState>,
+    filter_preset_name: Entity<InputState>,
+    pin_gate_input: Entity<InputState>,
+    downloads_input: Entity<InputState>,
+    share_input: Entity<InputState>,
+    export_input: Entity<InputState>,
+    subtitle_search_title: Entity<InputState>,
+    subtitle_search_language: Entity<InputState>,
+    video_filter_input: Entity<InputState>,
+    audio_filter_input: Entity<InputState>,
+    audio_preset_name_input: Entity<InputState>,
+    goto_time_input: Entity<InputState>,
+    collection_new_name: Entity<InputState>,
+    collection_rename: Entity<InputState>,
+    profile_inputs: ProfileInputs,
+    persistence: PersistQueue,
+    subscriptions: Vec<Subscription>,
+}
+
+struct ViewAssembly {
+    native_player_requested: bool,
+    presentation: PresentationMode,
+    inputs: BootInputs,
+    visibility: visibility_service::VisibilityPolicy,
+    settings: UserSettings,
+    settings_inputs: SettingsInputs,
+    profiles: ProfilesBoot,
+    initial_recents: Vec<String>,
+    initial_recent_commands: Vec<String>,
+    initial_watchlist: Vec<WatchlistItem>,
+    initial_collections: Vec<Collection>,
+    initial_ratings: Vec<RatingItem>,
+    status: Option<StatusMessage>,
+    focus: FocusHandle,
+    avatar_focus: FocusHandle,
+    details_back_focus: FocusHandle,
+    shortcuts_overlay_focus: FocusHandle,
+    system_integration: SystemIntegration,
+}
+
+fn boot_presentation_mode(env: impl Fn(&str) -> Option<String>) -> PresentationMode {
+    PresentationMode::parse(env("PLAYR_VISTORA_PRESENTATION").as_deref())
 }
 
 fn boot_native_player_requested(env_value: Option<&str>) -> bool {
@@ -88,35 +136,13 @@ impl VistoraView {
     }
 
     /// Build the shell and kick off the initial background loads.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "boot wires every shell input, controller, and subscription in one constructor"
-    )]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         #[cfg(feature = "native-player")]
         super::player_backend::init_decode_override(var("PLAYR_VISTORA_HWDEC").ok().as_deref());
         let native_player_requested =
             boot_native_player_requested(var("PLAYR_VISTORA_NATIVE_PLAYER").ok().as_deref());
         let presentation = boot_presentation_mode(|name| var(name).ok());
-        let (search, subscription) = Self::new_search_input(window, cx);
-        let focus = cx.focus_handle().tab_stop(true);
-        let (palette_input, palette_subscription) = Self::new_palette_input(window, cx);
-        let (explore_query, explore_query_subscription) = Self::new_explore_query(window, cx);
-        let (filter_preset_name, filter_preset_subscription) =
-            Self::new_filter_preset_input(window, cx);
-        let (pin_gate_input, pin_gate_subscription) = Self::new_pin_gate_input(window, cx);
-        let (downloads_input, downloads_subscription) = Self::new_downloads_input(window, cx);
-        let (share_input, export_input, share_subscription, export_subscription) =
-            Self::new_share_dialog_inputs(window, cx);
-        let (subtitle_search_title, subtitle_search_language, subtitle_search_subscriptions) =
-            Self::new_player_subtitle_search_inputs(window, cx);
-        let (video_filter_input, video_filter_subscription) =
-            Self::new_player_video_filter_input(window, cx);
-        let (audio_filter_input, audio_preset_name_input, audio_effects_subscriptions) =
-            Self::new_player_audio_effects_inputs(window, cx);
-        let (goto_time_input, goto_time_subscription) =
-            Self::new_player_goto_time_input(window, cx);
-
+        let inputs = Self::new_boot_inputs(window, cx);
         let visibility = visibility_service::VisibilityPolicy::from_env();
         let boot_plan = ProfilesState::boot_plan(visibility);
         let (backup_dir, state_root) = (boot_plan.backup_dir(), boot_plan.state_root.clone());
@@ -135,84 +161,18 @@ impl VistoraView {
             state_lock,
             ..
         } = boot_plan;
-        let (collection_new_name, collection_rename) = Self::new_collection_inputs(window, cx);
         let settings_inputs = Self::new_settings_inputs(window, cx, &settings, &backup_dir);
-        let profile_inputs = Self::new_profile_inputs(window, cx);
-        let (persistence, quit_subscription) = Self::new_persistence(cx);
-        let focus_lost_subscription = Self::focus_lost_subscription(window, cx);
-        let boot_blocked = profile_boot_error.is_some() || pin_gate.is_some();
         let status = profile_boot_error.clone().map(StatusMessage::error);
-        let system_reduce_motion = cx.reduce_motion();
-        let shortcuts_overlay_focus = cx.focus_handle().tab_stop(true);
         let (system_integration, media_commands_receiver) = SystemIntegration::new();
-
-        let mut view = Self {
-            page: Page::Home,
-            focus,
-            avatar_focus: cx.focus_handle().tab_stop(true),
-            details_back_focus: cx.focus_handle().tab_stop(true),
-            navigation: NavigationHistory::new(),
-            env_reduce_motion: env_sets_reduce_motion(var(REDUCE_MOTION_ENV).ok().as_deref()),
-            system_reduce_motion,
-            root_underlay_active: false,
-            window_was_active: false,
-            shortcuts_overlay_open: false,
-            shortcuts_overlay_prior_focus: None,
-            shortcuts_overlay_focus,
-            shortcuts_overlay_scroll: gpui_kit::ScrollHandle::new(),
-            player_chrome_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
-            player_seek_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
-            _subscriptions: vec![
-                subscription,
-                explore_query_subscription,
-                filter_preset_subscription,
-                palette_subscription,
-                pin_gate_subscription,
-                downloads_subscription,
-                share_subscription,
-                export_subscription,
-                quit_subscription,
-                focus_lost_subscription,
-            ]
-            .into_iter()
-            .chain(subtitle_search_subscriptions)
-            .chain(std::iter::once(video_filter_subscription))
-            .chain(audio_effects_subscriptions)
-            .chain(std::iter::once(goto_time_subscription))
-            .collect(),
-            search_debounce_task: None,
-            history_ctl: HistoryState::new(Self::boot_history_state(boot_blocked)),
-            downloads_ctl: Self::new_downloads_ctl(downloads_input, share_input, export_input),
-            library_ctl: Self::new_library_ctl(boot_blocked),
-            search_ctl: Self::new_search_ctl(search, initial_recents),
-            palette_ctl: Self::new_palette_ctl(palette_input, initial_recent_commands),
-            details_ctl: DetailsState::new(),
-            trending_ctl: Self::new_trending_ctl(boot_blocked),
-            explore_ctl: Self::new_explore_ctl(explore_query, filter_preset_name, &settings, cx),
-            settings_ctl: Self::new_settings_ctl(settings_inputs, settings),
-            player_ctl: Self::new_player_ctl(
+        let mut view = Self::new_view(
+            ViewAssembly {
                 native_player_requested,
                 presentation,
-                subtitle_search_title,
-                subtitle_search_language,
-                video_filter_input,
-                audio_filter_input,
-                audio_preset_name_input,
-                goto_time_input,
-            ),
-            watchlist_ctl: Self::new_watchlist_ctl(initial_watchlist),
-            collections_ctl: CollectionsState::new(
-                initial_collections,
-                initial_ratings,
-                collection_new_name,
-                collection_rename,
-            ),
-            home_ctl: HomeState::new(),
-            status,
-            status_generation: 0,
-            status_task: None,
-            profiles_ctl: Self::new_profiles_ctl(
-                ProfilesBoot {
+                inputs,
+                visibility,
+                settings,
+                settings_inputs,
+                profiles: ProfilesBoot {
                     current_profile,
                     profile_list,
                     profile_boot_error,
@@ -221,14 +181,20 @@ impl VistoraView {
                     state_lock,
                     pin_gate,
                 },
-                profile_inputs,
-                pin_gate_input,
-                visibility,
-            ),
-            persistence,
-            system_integration,
-            media_commands_task: None,
-        };
+                initial_recents,
+                initial_recent_commands,
+                initial_watchlist,
+                initial_collections,
+                initial_ratings,
+                status,
+                focus: cx.focus_handle().tab_stop(true),
+                avatar_focus: cx.focus_handle().tab_stop(true),
+                details_back_focus: cx.focus_handle().tab_stop(true),
+                shortcuts_overlay_focus: cx.focus_handle().tab_stop(true),
+                system_integration,
+            },
+            cx,
+        );
         if let Some(mut receiver) = media_commands_receiver {
             let task = cx.spawn(async move |this, cx| {
                 while let Ok(command) = receiver.recv().await {
@@ -242,6 +208,167 @@ impl VistoraView {
         view.apply_accessibility_settings(cx);
         view.finish_boot(window, cx);
         view
+    }
+
+    fn new_boot_inputs(window: &mut Window, cx: &mut Context<Self>) -> BootInputs {
+        let (search, subscription) = Self::new_search_input(window, cx);
+        let (palette_input, palette_subscription) = Self::new_palette_input(window, cx);
+        let (explore_query, explore_query_subscription) = Self::new_explore_query(window, cx);
+        let (filter_preset_name, filter_preset_subscription) =
+            Self::new_filter_preset_input(window, cx);
+        let (pin_gate_input, pin_gate_subscription) = Self::new_pin_gate_input(window, cx);
+        let (downloads_input, downloads_subscription) = Self::new_downloads_input(window, cx);
+        let (share_input, export_input, share_subscription, export_subscription) =
+            Self::new_share_dialog_inputs(window, cx);
+        let (subtitle_search_title, subtitle_search_language, subtitle_search_subscriptions) =
+            Self::new_player_subtitle_search_inputs(window, cx);
+        let (video_filter_input, video_filter_subscription) =
+            Self::new_player_video_filter_input(window, cx);
+        let (audio_filter_input, audio_preset_name_input, audio_effects_subscriptions) =
+            Self::new_player_audio_effects_inputs(window, cx);
+        let (goto_time_input, goto_time_subscription) =
+            Self::new_player_goto_time_input(window, cx);
+        let (collection_new_name, collection_rename) = Self::new_collection_inputs(window, cx);
+        let profile_inputs = Self::new_profile_inputs(window, cx);
+        let (persistence, quit_subscription) = Self::new_persistence(cx);
+        let focus_lost_subscription = Self::focus_lost_subscription(window, cx);
+        let subscriptions = vec![
+            subscription,
+            explore_query_subscription,
+            filter_preset_subscription,
+            palette_subscription,
+            pin_gate_subscription,
+            downloads_subscription,
+            share_subscription,
+            export_subscription,
+            quit_subscription,
+            focus_lost_subscription,
+        ]
+        .into_iter()
+        .chain(subtitle_search_subscriptions)
+        .chain(std::iter::once(video_filter_subscription))
+        .chain(audio_effects_subscriptions)
+        .chain(std::iter::once(goto_time_subscription))
+        .collect();
+        BootInputs {
+            search,
+            palette_input,
+            explore_query,
+            filter_preset_name,
+            pin_gate_input,
+            downloads_input,
+            share_input,
+            export_input,
+            subtitle_search_title,
+            subtitle_search_language,
+            video_filter_input,
+            audio_filter_input,
+            audio_preset_name_input,
+            goto_time_input,
+            collection_new_name,
+            collection_rename,
+            profile_inputs,
+            persistence,
+            subscriptions,
+        }
+    }
+
+    fn new_view(assembly: ViewAssembly, cx: &mut Context<Self>) -> Self {
+        let ViewAssembly {
+            native_player_requested,
+            presentation,
+            inputs,
+            visibility,
+            settings,
+            settings_inputs,
+            profiles,
+            initial_recents,
+            initial_recent_commands,
+            initial_watchlist,
+            initial_collections,
+            initial_ratings,
+            status,
+            focus,
+            avatar_focus,
+            details_back_focus,
+            shortcuts_overlay_focus,
+            system_integration,
+        } = assembly;
+        let boot_blocked = profiles.profile_boot_error.is_some() || profiles.pin_gate.is_some();
+        let system_reduce_motion = cx.reduce_motion();
+        let env_reduce_motion = env_sets_reduce_motion(var(REDUCE_MOTION_ENV).ok().as_deref());
+        let explore_ctl = Self::new_explore_ctl(
+            inputs.explore_query,
+            inputs.filter_preset_name,
+            &settings,
+            cx,
+        );
+        let settings_ctl = Self::new_settings_ctl(settings_inputs, settings);
+        let player_ctl = Self::new_player_ctl(
+            native_player_requested,
+            presentation,
+            PlayerCtlInputs {
+                subtitle_search_title: inputs.subtitle_search_title,
+                subtitle_search_language: inputs.subtitle_search_language,
+                video_filter: inputs.video_filter_input,
+                audio_filter: inputs.audio_filter_input,
+                audio_preset_name: inputs.audio_preset_name_input,
+                goto_time: inputs.goto_time_input,
+            },
+        );
+        Self {
+            page: Page::Home,
+            focus,
+            avatar_focus,
+            details_back_focus,
+            navigation: NavigationHistory::new(),
+            env_reduce_motion,
+            system_reduce_motion,
+            root_underlay_active: false,
+            window_was_active: false,
+            shortcuts_overlay_open: false,
+            shortcuts_overlay_prior_focus: None,
+            shortcuts_overlay_focus,
+            shortcuts_overlay_scroll: gpui_kit::ScrollHandle::new(),
+            player_chrome_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
+            player_seek_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
+            _subscriptions: inputs.subscriptions,
+            search_debounce_task: None,
+            history_ctl: HistoryState::new(Self::boot_history_state(boot_blocked)),
+            downloads_ctl: Self::new_downloads_ctl(
+                inputs.downloads_input,
+                inputs.share_input,
+                inputs.export_input,
+            ),
+            library_ctl: Self::new_library_ctl(boot_blocked),
+            search_ctl: Self::new_search_ctl(inputs.search, initial_recents),
+            palette_ctl: Self::new_palette_ctl(inputs.palette_input, initial_recent_commands),
+            details_ctl: DetailsState::new(),
+            trending_ctl: Self::new_trending_ctl(boot_blocked),
+            explore_ctl,
+            settings_ctl,
+            player_ctl,
+            watchlist_ctl: Self::new_watchlist_ctl(initial_watchlist),
+            collections_ctl: CollectionsState::new(
+                initial_collections,
+                initial_ratings,
+                inputs.collection_new_name,
+                inputs.collection_rename,
+            ),
+            home_ctl: HomeState::new(),
+            status,
+            status_generation: 0,
+            status_task: None,
+            profiles_ctl: Self::new_profiles_ctl(
+                profiles,
+                inputs.profile_inputs,
+                inputs.pin_gate_input,
+                visibility,
+            ),
+            persistence: inputs.persistence,
+            system_integration,
+            media_commands_task: None,
+        }
     }
 }
 

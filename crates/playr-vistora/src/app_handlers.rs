@@ -29,10 +29,6 @@ impl VistoraView {
         (on_select, on_notifications, handlers)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "page handler wiring passes every UI action in one place"
-    )]
     fn build_page_handlers(
         entity: &Entity<Self>,
         explore_query: &Entity<InputState>,
@@ -76,24 +72,8 @@ impl VistoraView {
             on_capture_settings,
             on_playback_settings,
         ) = Self::build_settings_playback_handlers(entity);
-        let (on_accessibility_settings, on_shortcut_settings) = (
-            settings::build_accessibility_handlers(entity),
-            settings::build_shortcut_handlers(entity),
-        );
-        let on_transfer_settings = settings::build_transfer_settings_handlers(entity);
-        let (
-            on_profile_action,
-            on_storage_action,
-            on_collection_action,
-            on_set_watchlist_tab,
-            on_toggle_explore_filters,
-        ) = Self::build_misc_handlers(entity);
-        let on_play_search_link = Self::build_play_link_handler(entity);
-        let on_download_search_link = Self::build_download_link_handler(entity);
-        let on_download_details = Self::build_download_details_handler(entity);
-        let on_downloads_action = Self::build_downloads_action_handler(entity);
+        let (profile, storage, coll, watch, filters) = Self::build_misc_handlers(entity);
         let (search_open, search_play) = Self::build_search_result_handlers(entity);
-        let on_details_back = Self::build_details_back_handler(entity);
         PageHandlers {
             open: on_open,
             watch: on_watch,
@@ -107,9 +87,9 @@ impl VistoraView {
             delete_filter_preset: on_delete_filter_preset,
             recent_search: on_recent_search,
             clear_search_recents: on_clear_search_recents,
-            profile_action: on_profile_action,
-            storage_action: on_storage_action,
-            collection_action: on_collection_action,
+            profile_action: profile,
+            storage_action: storage,
+            collection_action: coll,
             save_settings: on_save_settings,
             cycle_quality: on_cycle_quality,
             cycle_playback: on_cycle_playback,
@@ -122,9 +102,9 @@ impl VistoraView {
             subtitle_style: on_subtitle_style,
             audio_settings: on_audio_settings,
             capture_settings: on_capture_settings,
-            accessibility_settings: on_accessibility_settings,
-            shortcut_settings: on_shortcut_settings,
-            transfer_settings: on_transfer_settings,
+            accessibility_settings: settings::build_accessibility_handlers(entity),
+            shortcut_settings: settings::build_shortcut_handlers(entity),
+            transfer_settings: settings::build_transfer_settings_handlers(entity),
             report: on_report,
             rate: on_rate,
             player: on_player,
@@ -135,16 +115,16 @@ impl VistoraView {
             hash_duplicate_action: on_hash_duplicate_action,
             toggle_hash_setting: on_toggle_hash_setting,
             toggle_torrent_discovery: on_toggle_torrent_discovery,
-            set_watchlist_tab: on_set_watchlist_tab,
-            toggle_explore_filters: on_toggle_explore_filters,
+            set_watchlist_tab: watch,
+            toggle_explore_filters: filters,
             select_page: on_select,
-            play_search_link: on_play_search_link,
-            download_search_link: on_download_search_link,
-            download_details: on_download_details,
-            downloads_action: on_downloads_action,
+            play_search_link: Self::build_play_link_handler(entity),
+            download_search_link: Self::build_download_link_handler(entity),
+            download_details: Self::build_download_details_handler(entity),
+            downloads_action: Self::build_downloads_action_handler(entity),
             search_open,
             search_play,
-            details_back: on_details_back,
+            details_back: Self::build_details_back_handler(entity),
         }
     }
 }

@@ -90,7 +90,7 @@ impl VistoraView {
 
         match shortcut_plan(action) {
             PlayerShortcutPlan::TogglePlay | PlayerShortcutPlan::ShuttleReset => {
-                self.handle_speed_hold_shortcut(action, key, event.is_held, window, cx);
+                self.handle_speed_hold_shortcut(action, event, window, cx);
             }
             PlayerShortcutPlan::Command(command) => {
                 self.handle_player_command(command, window, cx);
@@ -125,14 +125,13 @@ impl VistoraView {
     fn handle_speed_hold_shortcut(
         &mut self,
         action: ShortcutAction,
-        key: &str,
-        is_held: bool,
+        event: &gpui_kit::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = key.to_string();
+        let key = event.keystroke.key.clone();
         if self.player_ctl.speed_hold.holds_key(&key)
-            || is_held
+            || event.is_held
             || self.player_ctl.speed_hold.is_active()
         {
             return;
