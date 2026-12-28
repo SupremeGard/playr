@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use gpui_kit::{AppContext as _, Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::player_shell::serve_generation_is_current;
 use super::super::services::MediaRef;
 use super::super::services::playback::remux_service::preflight;
 use super::super::services::playback_decision::PlaybackMode;
@@ -13,10 +12,12 @@ use super::super::services::remux_service;
 use super::super::services::remux_service::progressive::{
     self, ProgressiveEvent, ProgressiveOptions, ProgressivePlan, ProgressiveStartRequest,
 };
-use super::super::services::stream_format_service;
 use super::super::state::ui_copy::preparing_for_player_label;
 use super::progressive_control::{PreparedProgressive, ProgressiveReady};
-use super::{EmbeddedOpenArgs, ServedRemuxOpen, StreamRemuxJob, StreamRemuxSubtitles};
+use super::{
+    EmbeddedOpenArgs, ServedRemuxOpen, StreamRemuxJob, StreamRemuxSubtitles, remux_subtitle_track,
+    take_current_prepared_remux,
+};
 
 pub(super) enum PreparedRemux {
     Complete(PathBuf),
@@ -304,13 +305,7 @@ impl VistoraView {
         target: &str,
         cx: &mut Context<Self>,
     ) {
-        self.record_outgoing_session_facts(cx);
-        let (served, _generation) = self.player_ctl.supersede_previous();
-        if let Some(handle) = served {
-            handle.close();
-        }
-        self.player_ctl.cleanup_tracked_remux();
-        self.present_remux_pending(media, cx);
+        self.begin_remux_session(media, cx);
         let mode = self.settings_ctl.settings.playback_mode;
         let job = StreamRemuxJob {
             media: media.clone(),
@@ -381,13 +376,11 @@ impl VistoraView {
                 .await;
             let mut prepared_result = PreparedRemuxGuard::new(result);
             let updated = this.update_in(cx, move |view, window, cx| {
-                let Some(result) = prepared_result.take() else {
+                let Some(result) =
+                    take_current_prepared_remux(view, generation, &mut prepared_result)
+                else {
                     return;
                 };
-                if !serve_generation_is_current(generation, view.player_ctl.serve_generation) {
-                    cleanup_prepared_remux(result);
-                    return;
-                }
                 match result {
                     Ok(PreparedRemux::Complete(path)) => view.finish_stream_remux(
                         super::StreamRemuxCompleted {
@@ -455,21 +448,13 @@ impl VistoraView {
                         }
                     }
                 }
-                if let Some(handle) = self.player_ctl.served_player.take() {
-                    handle.close();
-                }
-                self.player_ctl.served_live_stats = None;
-                let subtitle_track = subtitle_source.map(|path| {
-                    stream_format_service::SubtitleTrack::from_path(
-                        &path,
-                        subtitles.lang.clone(),
-                        self.settings_ctl.settings.subtitle_size,
-                    )
-                });
-                self.player_ctl.cleanup_tracked_remux();
-                self.player_ctl.remuxed_player_path = Some(mp4_path.clone());
-                let source_url =
-                    stream_format_service::file_url_for_path(&mp4_path.to_string_lossy());
+                self.close_served_player();
+                let subtitle_track = remux_subtitle_track(
+                    subtitle_source,
+                    subtitles.lang.as_deref(),
+                    self.settings_ctl.settings.subtitle_size,
+                );
+                let source_url = self.install_remuxed_player_path(&mp4_path);
                 self.spawn_open_embedded_player_url(
                     EmbeddedOpenArgs {
                         media: &media,
@@ -485,10 +470,7 @@ impl VistoraView {
             }
             Err(error) => {
                 self.player_ctl.remux_cancel = None;
-                if let Some(handle) = self.player_ctl.served_player.take() {
-                    handle.close();
-                }
-                self.player_ctl.served_live_stats = None;
+                self.close_served_player();
                 tracing::warn!("stream remux failed for “{}”: {error}", media.title);
                 self.show_remux_failure(&media, &error, mode, cx);
             }

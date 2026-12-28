@@ -43,7 +43,7 @@ Last updated: 2026-12-28
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
 | 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
-| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2–3f NOT STARTED | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; evidence in `docs/maintainability/evidence/stage3a/` and `stage3b-1/`. |
+| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c–3f NOT STARTED | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, and `stage3b-2/`. |
 | 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
 | 4 Prove it works | NOT STARTED | |
 | 5 Make it easy to try | NOT STARTED | |
@@ -291,6 +291,42 @@ message, dependency, vendor, or unsafe/FFI changes. Evidence:
   `docs/maintainability/evidence/stage3b-1/downloads.png` with isolated HOME/XDG. Not run:
   `vistora_player_fallback`/`vistora_embedded_open` (untouched paths), macOS/Windows runners,
   GitHub Actions. Next per plan: **Stage 3b-2** (remaining `VistoraView` complexity).
+
+## Stage 3b-2: Remaining VistoraView complexity (DONE 2026-12-28)
+
+Scope `crates/vistora` remux (`app_remux.rs`, `app_remux/stream.rs`,
+`app_remux/progressive_control.rs`) and storage action (`app_profiles/storage.rs`) slices plus
+maintainability records. No UI, behavior, timing, message, dependency, vendor, or unsafe/FFI
+changes. Evidence: `docs/maintainability/evidence/stage3b-2/verification.md`.
+
+- `app_remux.rs`: extracted `begin_remux_session` for the shared local/remote remux prelude
+  (same supersede, handle close, cleanup, pending-UI order), `close_served_player` for shared
+  remux teardown, `install_remuxed_player_path` for complete-remux source setup,
+  `apply_local_remux_chapters` for complete/progressive chapter updates,
+  `take_current_prepared_remux` for the identical stale-generation cleanup guard, and pure
+  `remux_subtitle_track` and `remux_failure_note` helpers. `start_local_remux`: 86 -> 72
+  lines.
+- `app_remux/stream.rs` and `app_remux/progressive_control.rs`: reused the shared helpers in
+  start, finish, and failure paths. `start_stream_remux_job`: 84 -> 82 lines;
+  `finish_stream_remux`: 64 -> 53 lines; `finish_progressive_stream`: 79 -> 77 lines. No task
+  placement, detach, cancellation, timing, message, or sequencing changes.
+- `app_profiles/storage.rs`: split the 91-line `handle_storage_action` (now 27 lines) into
+  `storage_action_blocked_message`, pure `storage_confirm_action`/`storage_task` routing
+  helpers, and `spawn_storage_operation` (54 lines). Guard order, messages, notify behavior,
+  backup path resolution, and spawned work are unchanged.
+- Added pure behavior-pinning tests: `remux_helper_tests` (2 tests) and
+  `storage_action_routing_tests` (1 test). No function exceeds the 100 line or 5 argument
+  budgets; `size-budget.toml` is unchanged.
+- Verification (all PASS): fmt; clippy default and `vistora-tests`; default lib tests (1633
+  passed, 1 ignored); `vistora-tests` lib tests (1854 passed, 1 ignored); rustdoc `-D
+  warnings`; architecture guard (737 files, 0 violations); guard self-tests (40); size-budget
+  (0/3 baseline, 837 files/6005 functions); size-budget self-tests (27); `git diff --check`.
+- H5, H6, M1-M4 (including moving cleanup/subtitle/remux work off the UI thread and
+  detach/cancel/error-propagation or handle/thread changes), all other Stage 0 findings, and
+  Stage 2b findings (N1-N3) remain unfixed per `temp/START.md`. No visible UI change;
+  screenshots are not applicable and none were reused. Not run: VISTORA UI integration suites
+  and real-window launch, macOS/Windows runners, GitHub Actions. Next per plan: **Stage 3c**
+  (`.detach()` task lifecycle, cancellation, and error propagation).
 
 ## Stage 0: Executive summary
 
@@ -800,7 +836,8 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
 - Approve any proposed new dependency, extra crate, or GPUI-free service crate extraction.
 - Stage 3.5 rename `visto`: availability confirmation and alias/data migration approval.
 - Stage 5 behavior/error-message changes.
-- Stage 2b review, Stage 2c cleanup, Stage 3a player-test extraction, and Stage 3b-1
-  downloads extraction are complete; all Stage 2b findings (including N1-N3) and Stage 0
-  findings (H5, H6, and M4 included) remain unfixed per START.md and await approval. Next per
-  plan: **Stage 3b-2** (remaining `VistoraView` complexity).
+- Stage 2b review, Stage 2c cleanup, Stage 3a player-test extraction, Stage 3b-1 downloads
+  extraction, and Stage 3b-2 remux/storage complexity extraction are complete; all Stage 2b
+  findings (including N1-N3) and Stage 0 findings (H5, H6, and M4 included) remain unfixed
+  per START.md and await approval. Next per plan: **Stage 3c** (`.detach()` task lifecycle,
+  cancellation, and error propagation).

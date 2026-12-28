@@ -11,8 +11,7 @@ use super::super::services::remux_service::progressive::{
     self, ProgressiveEvent, ProgressiveOptions, ProgressivePlan, ProgressiveSeekPlan,
     ProgressiveSession, ProgressiveTimeline,
 };
-use super::super::services::stream_format_service;
-use super::{EmbeddedOpenArgs, LocalPlaybackSubtitles, StreamRemuxSubtitles};
+use super::{EmbeddedOpenArgs, LocalPlaybackSubtitles, StreamRemuxSubtitles, remux_subtitle_track};
 
 pub(super) struct PreparedProgressive {
     pub(super) session: ProgressiveSession,
@@ -137,13 +136,11 @@ impl VistoraView {
             timeline.options.hdr
         );
         let subtitle_error = subtitle_error.or(subtitles.error);
-        let subtitle_track = subtitle_source.map(|path| {
-            stream_format_service::SubtitleTrack::from_path(
-                &path,
-                subtitles.lang.clone(),
-                self.settings_ctl.settings.subtitle_size,
-            )
-        });
+        let subtitle_track = remux_subtitle_track(
+            subtitle_source,
+            subtitles.lang.as_deref(),
+            self.settings_ctl.settings.subtitle_size,
+        );
         self.player_ctl.remuxed_player_path = cleanup_path;
         self.player_ctl.backend.install_progressive_stream(session);
         self.player_ctl.source_proxy = source_proxy;
@@ -186,10 +183,7 @@ impl VistoraView {
         mode: PlaybackMode,
         cx: &mut Context<Self>,
     ) {
-        if let Some(handle) = self.player_ctl.served_player.take() {
-            handle.close();
-        }
-        self.player_ctl.served_live_stats = None;
+        self.close_served_player();
         self.player_ctl.cleanup_tracked_remux();
         tracing::warn!("progressive stream failed for “{}”: {error}", media.title);
         self.show_remux_failure(media, error, mode, cx);

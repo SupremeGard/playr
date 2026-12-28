@@ -2,7 +2,7 @@ use gpui_kit::{AppContext as _, Context, Window};
 
 use super::super::app::VistoraView;
 use super::super::app_helpers::storage_clear_message;
-use super::super::pages;
+use super::super::pages::settings::StorageAction;
 use super::super::persistence::FlushMode;
 use super::super::services::error::ServiceError;
 use super::super::services::profile_snapshot::{self, ProfileSnapshot};
@@ -12,6 +12,7 @@ use super::super::services::{
     ProfileContext, collections_service, metadata_service, profile_service, ratings_service,
     visibility_service, watchlist_service,
 };
+use super::super::state::settings_form_state::StorageConfirm;
 
 struct ImportedState {
     settings: Option<UserSettings>,
@@ -76,6 +77,59 @@ impl StorageOp {
             Self::ImportBackup => "Could not save pending changes before restoring this backup",
             Self::Immediate => "Could not save pending changes",
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StorageConfirmAction {
+    Begin(StorageConfirm),
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StorageTask {
+    ClearArtwork,
+    ClearTvmaze,
+    CleanTemps,
+    ExportBackup,
+    ImportBackup,
+}
+
+const fn storage_confirm_action(action: StorageAction) -> Option<StorageConfirmAction> {
+    match action {
+        StorageAction::BeginClearArtwork => {
+            Some(StorageConfirmAction::Begin(StorageConfirm::ClearArtwork))
+        }
+        StorageAction::BeginClearTvmaze => {
+            Some(StorageConfirmAction::Begin(StorageConfirm::ClearTvmaze))
+        }
+        StorageAction::BeginCleanTemps => {
+            Some(StorageConfirmAction::Begin(StorageConfirm::CleanTemps))
+        }
+        StorageAction::BeginImport => {
+            Some(StorageConfirmAction::Begin(StorageConfirm::ImportBackup))
+        }
+        StorageAction::CancelConfirm => Some(StorageConfirmAction::Cancel),
+        StorageAction::ConfirmClearArtwork
+        | StorageAction::ConfirmClearTvmaze
+        | StorageAction::ConfirmCleanTemps
+        | StorageAction::ExportBackup
+        | StorageAction::ConfirmImport => None,
+    }
+}
+
+const fn storage_task(action: StorageAction) -> Option<StorageTask> {
+    match action {
+        StorageAction::ConfirmClearArtwork => Some(StorageTask::ClearArtwork),
+        StorageAction::ConfirmClearTvmaze => Some(StorageTask::ClearTvmaze),
+        StorageAction::ConfirmCleanTemps => Some(StorageTask::CleanTemps),
+        StorageAction::ExportBackup => Some(StorageTask::ExportBackup),
+        StorageAction::ConfirmImport => Some(StorageTask::ImportBackup),
+        StorageAction::BeginClearArtwork
+        | StorageAction::BeginClearTvmaze
+        | StorageAction::BeginCleanTemps
+        | StorageAction::BeginImport
+        | StorageAction::CancelConfirm => None,
     }
 }
 
@@ -147,50 +201,55 @@ fn collect_imported_state(
 }
 
 impl VistoraView {
+    fn storage_action_blocked_message(&self) -> Option<String> {
+        if let Some(error) = self.profiles_ctl.profile_boot_error.clone() {
+            return Some(error);
+        }
+        if self.profiles_ctl.pin_locked() {
+            return Some("Unlock the profile PIN first".to_string());
+        }
+        if self.profiles_ctl.pin_panel_busy {
+            return Some("Finish the current operation first".to_string());
+        }
+        None
+    }
+
     pub(crate) fn handle_storage_action(
         &mut self,
-        action: pages::settings::StorageAction,
+        action: StorageAction,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::state::settings_form_state::StorageConfirm;
-        use pages::settings::StorageAction;
-        if let Some(error) = self.profiles_ctl.profile_boot_error.clone() {
-            self.settings_ctl.storage_message = Some(error);
-            cx.notify();
-            return;
-        }
-        if self.profiles_ctl.pin_locked() {
-            self.settings_ctl.storage_message = Some("Unlock the profile PIN first".to_string());
-            cx.notify();
-            return;
-        }
-        if self.profiles_ctl.pin_panel_busy {
-            self.settings_ctl.storage_message =
-                Some("Finish the current operation first".to_string());
+        if let Some(message) = self.storage_action_blocked_message() {
+            self.settings_ctl.storage_message = Some(message);
             cx.notify();
             return;
         }
         let Some(ctx) = self.profile_ctx().cloned() else {
             return;
         };
-        match action {
-            StorageAction::BeginClearArtwork => {
-                self.settings_ctl
-                    .begin_confirm(StorageConfirm::ClearArtwork);
+        if let Some(confirm_action) = storage_confirm_action(action) {
+            match confirm_action {
+                StorageConfirmAction::Begin(confirm) => {
+                    self.settings_ctl.begin_confirm(confirm);
+                }
+                StorageConfirmAction::Cancel => self.settings_ctl.cancel_confirm(),
             }
-            StorageAction::BeginClearTvmaze => {
-                self.settings_ctl.begin_confirm(StorageConfirm::ClearTvmaze);
-            }
-            StorageAction::BeginCleanTemps => {
-                self.settings_ctl.begin_confirm(StorageConfirm::CleanTemps);
-            }
-            StorageAction::BeginImport => {
-                self.settings_ctl
-                    .begin_confirm(StorageConfirm::ImportBackup);
-            }
-            StorageAction::CancelConfirm => self.settings_ctl.cancel_confirm(),
-            StorageAction::ConfirmClearArtwork => {
+        }
+        if let Some(task) = storage_task(action) {
+            self.spawn_storage_operation(task, &ctx, cx);
+        }
+        cx.notify();
+    }
+
+    fn spawn_storage_operation(
+        &mut self,
+        task: StorageTask,
+        ctx: &ProfileContext,
+        cx: &mut Context<Self>,
+    ) {
+        match task {
+            StorageTask::ClearArtwork => {
                 self.spawn_storage_op(cx, StorageOp::Immediate, move || {
                     storage_service::clear_artwork_cache().map(|report| {
                         StorageOutcome::from(storage_clear_message(
@@ -200,14 +259,14 @@ impl VistoraView {
                     })
                 });
             }
-            StorageAction::ConfirmClearTvmaze => {
+            StorageTask::ClearTvmaze => {
                 self.spawn_storage_op(cx, StorageOp::Immediate, move || {
                     storage_service::clear_tvmaze_cache().map(|report| {
                         StorageOutcome::from(storage_clear_message("TVMaze cache cleared", &report))
                     })
                 });
             }
-            StorageAction::ConfirmCleanTemps => {
+            StorageTask::CleanTemps => {
                 self.spawn_storage_op(cx, StorageOp::Immediate, move || {
                     let report = storage_service::sweep_expired_temps();
                     let refused = if report.refused_roots > 0 {
@@ -221,22 +280,21 @@ impl VistoraView {
                     )))
                 });
             }
-            StorageAction::ExportBackup => {
+            StorageTask::ExportBackup => {
                 let state_dir = ctx.state_dir();
-                let destination = self.backup_path_from_input(&ctx, cx);
+                let destination = self.backup_path_from_input(ctx, cx);
                 self.spawn_storage_op(cx, StorageOp::ExportBackup, move || {
                     storage_service::export_to(&state_dir, &destination).map(StorageOutcome::from)
                 });
             }
-            StorageAction::ConfirmImport => {
+            StorageTask::ImportBackup => {
                 let state_dir = ctx.state_dir();
-                let source = self.backup_path_from_input(&ctx, cx);
+                let source = self.backup_path_from_input(ctx, cx);
                 self.spawn_storage_op(cx, StorageOp::ImportBackup, move || {
                     storage_service::import_overwrite(&state_dir, &source).map(StorageOutcome::from)
                 });
             }
         }
-        cx.notify();
     }
 
     fn backup_path_from_input(
@@ -371,6 +429,52 @@ impl VistoraView {
             if self.explore_ctl.explore_source.is_remote() {
                 self.start_explore_fetch(1, false, cx);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod storage_action_routing_tests {
+    use super::{StorageConfirmAction, StorageTask, storage_confirm_action, storage_task};
+    use crate::pages::settings::StorageAction;
+    use crate::state::settings_form_state::StorageConfirm;
+
+    #[test]
+    fn storage_action_routing_separates_confirmation_and_tasks() {
+        for (action, expected) in [
+            (
+                StorageAction::BeginClearArtwork,
+                StorageConfirmAction::Begin(StorageConfirm::ClearArtwork),
+            ),
+            (
+                StorageAction::BeginClearTvmaze,
+                StorageConfirmAction::Begin(StorageConfirm::ClearTvmaze),
+            ),
+            (
+                StorageAction::BeginCleanTemps,
+                StorageConfirmAction::Begin(StorageConfirm::CleanTemps),
+            ),
+            (
+                StorageAction::BeginImport,
+                StorageConfirmAction::Begin(StorageConfirm::ImportBackup),
+            ),
+            (StorageAction::CancelConfirm, StorageConfirmAction::Cancel),
+        ] {
+            assert_eq!(storage_confirm_action(action), Some(expected));
+            assert_eq!(storage_task(action), None);
+        }
+        for (action, expected) in [
+            (
+                StorageAction::ConfirmClearArtwork,
+                StorageTask::ClearArtwork,
+            ),
+            (StorageAction::ConfirmClearTvmaze, StorageTask::ClearTvmaze),
+            (StorageAction::ConfirmCleanTemps, StorageTask::CleanTemps),
+            (StorageAction::ExportBackup, StorageTask::ExportBackup),
+            (StorageAction::ConfirmImport, StorageTask::ImportBackup),
+        ] {
+            assert_eq!(storage_task(action), Some(expected));
+            assert_eq!(storage_confirm_action(action), None);
         }
     }
 }

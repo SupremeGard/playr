@@ -67,7 +67,83 @@ struct StreamRemuxCompleted {
     subtitles: StreamRemuxSubtitles,
 }
 
+fn remux_subtitle_track(
+    source: Option<std::path::PathBuf>,
+    lang: Option<&str>,
+    size_percent: u32,
+) -> Option<stream_format_service::SubtitleTrack> {
+    source.map(|path| {
+        stream_format_service::SubtitleTrack::from_path(
+            &path,
+            lang.map(str::to_string),
+            size_percent,
+        )
+    })
+}
+
+fn remux_failure_note(title: &str, error: &str, offer_external: bool) -> String {
+    let detail = error.trim();
+    match (detail.is_empty(), offer_external) {
+        (true, true) => {
+            format!("Couldn’t prepare “{title}” for the built-in player. {EXTERNAL_PLAYER_SUFFIX}")
+        }
+        (true, false) => format!("Couldn’t prepare “{title}” for the built-in player."),
+        (false, true) => format!(
+            "Couldn’t prepare “{title}” for the built-in player: {detail}. {EXTERNAL_PLAYER_SUFFIX}"
+        ),
+        (false, false) => format!("Couldn’t prepare “{title}” for the built-in player: {detail}."),
+    }
+}
+
+fn take_current_prepared_remux(
+    view: &VistoraView,
+    generation: u64,
+    prepared_result: &mut stream::PreparedRemuxGuard,
+) -> Option<Result<stream::PreparedRemux, String>> {
+    let result = prepared_result.take()?;
+    if !serve_generation_is_current(generation, view.player_ctl.serve_generation) {
+        stream::cleanup_prepared_remux(result);
+        return None;
+    }
+    Some(result)
+}
+
 impl VistoraView {
+    fn begin_remux_session(&mut self, media: &MediaRef, cx: &mut Context<Self>) -> u64 {
+        self.record_outgoing_session_facts(cx);
+        let (served, generation) = self.player_ctl.supersede_previous();
+        if let Some(handle) = served {
+            handle.close();
+        }
+        self.player_ctl.cleanup_tracked_remux();
+        self.present_remux_pending(media, cx);
+        generation
+    }
+
+    fn close_served_player(&mut self) {
+        if let Some(handle) = self.player_ctl.served_player.take() {
+            handle.close();
+        }
+        self.player_ctl.served_live_stats = None;
+    }
+
+    fn install_remuxed_player_path(&mut self, mp4_path: &std::path::Path) -> String {
+        self.player_ctl.cleanup_tracked_remux();
+        self.player_ctl.remuxed_player_path = Some(mp4_path.to_path_buf());
+        file_url_for_path(&mp4_path.to_string_lossy())
+    }
+
+    fn apply_local_remux_chapters(
+        &mut self,
+        chapters: Vec<remux_service::Chapter>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.player_ctl.ui.can_embed {
+            self.player_ctl.ui.chapters = chapter_uis(chapters);
+            self.sync_player_menu(cx);
+        }
+    }
+
     fn playback_sidecars(media: &MediaRef) -> Vec<std::path::PathBuf> {
         let mut sidecars = media.subtitle_sidecars.clone();
         if let Some(target) = media.play_target.as_deref() {
@@ -149,9 +225,7 @@ impl VistoraView {
             mp4_path.display(),
             media.title
         );
-        self.player_ctl.cleanup_tracked_remux();
-        self.player_ctl.remuxed_player_path = Some(mp4_path.to_path_buf());
-        let source_url = file_url_for_path(&mp4_path.to_string_lossy());
+        let source_url = self.install_remuxed_player_path(mp4_path);
         let local_subtitles = self.local_playback_subtitles(media);
         self.spawn_open_embedded_player_url(
             EmbeddedOpenArgs {
@@ -206,25 +280,7 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         let offer = mode.allows_fallback_offer();
-        let detail = error.trim();
-        let note = match (detail.is_empty(), offer) {
-            (true, true) => format!(
-                "Couldn’t prepare “{}” for the built-in player. {EXTERNAL_PLAYER_SUFFIX}",
-                media.title
-            ),
-            (true, false) => format!(
-                "Couldn’t prepare “{}” for the built-in player.",
-                media.title
-            ),
-            (false, true) => format!(
-                "Couldn’t prepare “{}” for the built-in player: {detail}. {EXTERNAL_PLAYER_SUFFIX}",
-                media.title
-            ),
-            (false, false) => format!(
-                "Couldn’t prepare “{}” for the built-in player: {detail}.",
-                media.title
-            ),
-        };
+        let note = remux_failure_note(&media.title, error, offer);
         self.show_not_embeddable(media, note, offer, cx);
     }
 
@@ -234,13 +290,7 @@ impl VistoraView {
         target: &str,
         cx: &mut Context<Self>,
     ) {
-        self.record_outgoing_session_facts(cx);
-        let (served, generation) = self.player_ctl.supersede_previous();
-        if let Some(handle) = served {
-            handle.close();
-        }
-        self.player_ctl.cleanup_tracked_remux();
-        self.present_remux_pending(media, cx);
+        let generation = self.begin_remux_session(media, cx);
         let cancel = remux_service::RemuxCancel::new();
         self.player_ctl.remux_cancel = Some(cancel.clone());
         let media = media.clone();
@@ -258,20 +308,15 @@ impl VistoraView {
             } = outcome;
             let mut prepared_result = stream::PreparedRemuxGuard::new(result);
             let updated = this.update_in(cx, move |view, window, cx| {
-                let Some(result) = prepared_result.take() else {
+                let Some(result) =
+                    take_current_prepared_remux(view, generation, &mut prepared_result)
+                else {
                     return;
                 };
-                if !serve_generation_is_current(generation, view.player_ctl.serve_generation) {
-                    stream::cleanup_prepared_remux(result);
-                    return;
-                }
                 match result {
                     Ok(stream::PreparedRemux::Complete(mp4_path)) => {
                         view.apply_remux_success(&media, &mp4_path, window, cx);
-                        if view.player_ctl.ui.can_embed {
-                            view.player_ctl.ui.chapters = chapter_uis(chapters);
-                            view.sync_player_menu(cx);
-                        }
+                        view.apply_local_remux_chapters(chapters, cx);
                     }
                     Ok(stream::PreparedRemux::Progressive(mut prepared)) => {
                         let local_subtitles = view.local_playback_subtitles(&media);
@@ -289,10 +334,7 @@ impl VistoraView {
                             window,
                             cx,
                         );
-                        if view.player_ctl.ui.can_embed {
-                            view.player_ctl.ui.chapters = chapter_uis(chapters);
-                            view.sync_player_menu(cx);
-                        }
+                        view.apply_local_remux_chapters(chapters, cx);
                     }
                     Err(error) => {
                         view.player_ctl.remux_cancel = None;
@@ -623,5 +665,55 @@ mod tests {
         })
         .expect("stream progressive finish update failed");
         cx.run_until_parked();
+    }
+}
+
+#[cfg(test)]
+mod remux_helper_tests {
+    use std::path::PathBuf;
+
+    use super::{remux_failure_note, remux_subtitle_track};
+    use crate::services::stream_format_service::SubtitleTrack;
+
+    #[test]
+    fn remux_failure_note_trims_detail_and_appends_offer_suffix() {
+        assert_eq!(
+            remux_failure_note("Arrival", "  \n", true),
+            "Couldn’t prepare “Arrival” for the built-in player. Open it in your external player instead."
+        );
+        assert_eq!(
+            remux_failure_note("Arrival", "", false),
+            "Couldn’t prepare “Arrival” for the built-in player."
+        );
+        assert_eq!(
+            remux_failure_note("Arrival", " ffmpeg failed ", true),
+            "Couldn’t prepare “Arrival” for the built-in player: ffmpeg failed. Open it in your external player instead."
+        );
+        assert_eq!(
+            remux_failure_note("Arrival", "ffmpeg failed", false),
+            "Couldn’t prepare “Arrival” for the built-in player: ffmpeg failed."
+        );
+    }
+
+    #[test]
+    fn remux_subtitle_track_builds_track_only_for_a_source_path() {
+        assert!(remux_subtitle_track(None, Some("en"), 150).is_none());
+        let track =
+            remux_subtitle_track(Some(PathBuf::from("/films/remux.en.srt")), Some("fr"), 150)
+                .expect("subtitle source builds a track");
+        assert_eq!(
+            track,
+            SubtitleTrack {
+                src: "file:///films/remux.en.srt".to_string(),
+                lang: Some("fr".to_string()),
+                label: Some("fr".to_string()),
+                size_percent: 150,
+            }
+        );
+        let untagged = remux_subtitle_track(Some(PathBuf::from("/films/remux.srt")), None, 110)
+            .expect("untagged subtitle source builds a track");
+        assert_eq!(untagged.lang, None);
+        assert_eq!(untagged.label, None);
+        assert_eq!(untagged.size_percent, 110);
     }
 }
