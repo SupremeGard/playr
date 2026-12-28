@@ -12,6 +12,7 @@ use super::components::hero::{REDUCE_MOTION_ENV, env_sets_reduce_motion};
 use super::components::states::LoadState;
 use super::navigation::Page;
 use super::services::storage_service;
+use super::services::system_integration::SystemIntegration;
 use super::services::visibility_service;
 use super::state::collections_state::CollectionsState;
 use super::state::details_state::DetailsState;
@@ -141,6 +142,7 @@ impl VistoraView {
         let status = profile_boot_error.clone().map(StatusMessage::error);
         let system_reduce_motion = cx.reduce_motion();
         let shortcuts_overlay_focus = cx.focus_handle().tab_stop(true);
+        let (system_integration, media_commands_receiver) = SystemIntegration::new();
 
         let mut view = Self {
             page: Page::Home,
@@ -222,7 +224,19 @@ impl VistoraView {
                 visibility,
             ),
             persistence,
+            system_integration,
+            media_commands_task: None,
         };
+        if let Some(mut receiver) = media_commands_receiver {
+            let task = cx.spawn(async move |this, cx| {
+                while let Ok(command) = receiver.recv().await {
+                    let _ = this.update_in(cx, |view, window, cx| {
+                        view.handle_media_remote_command(command, window, cx);
+                    });
+                }
+            });
+            view.media_commands_task = Some(task);
+        }
         view.apply_accessibility_settings(cx);
         view.finish_boot(window, cx);
         view

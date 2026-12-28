@@ -37,6 +37,7 @@ use super::services::ProfileContext;
 use super::services::playback_decision::FallbackReason;
 #[cfg(test)]
 use super::services::remux_service;
+use super::services::system_integration::SystemIntegration;
 use super::state::collections_state::CollectionsState;
 use super::state::details_state::DetailsState;
 use super::state::downloads_state::DownloadsState;
@@ -95,6 +96,8 @@ pub struct VistoraView {
     pub(crate) status_task: Option<Task<()>>,
     pub(crate) profiles_ctl: ProfilesState,
     pub(crate) persistence: PersistQueue,
+    pub(crate) system_integration: SystemIntegration,
+    pub(crate) media_commands_task: Option<Task<()>>,
 }
 
 impl VistoraView {
@@ -247,6 +250,12 @@ pub(crate) struct PageHandlers {
     pub(crate) search_open: components::poster_card::OpenHandler,
     pub(crate) search_play: components::poster_card::PlayHandler,
     pub(crate) details_back: pages::details::BackHandler,
+}
+
+impl Drop for VistoraView {
+    fn drop(&mut self) {
+        self.system_integration.shutdown();
+    }
 }
 
 impl Render for VistoraView {

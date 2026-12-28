@@ -12,6 +12,7 @@ use crate::app_profiles::test_support::{ShellHarness, open_shell};
 use crate::navigation::Page;
 use crate::player_backend::BackendCapabilities;
 use crate::player_shell::HoldInput;
+use crate::services::media_controls::{MediaMetadata, MediaPlaybackStatus, MediaRemoteCommand};
 use crate::services::profile_service::PinThrottle;
 use crate::services::{MediaKind, MediaRef};
 use crate::state::player_ui_state::{
@@ -1187,4 +1188,59 @@ fn play_media_early_returns_keep_continuation_until_stop(cx: &mut TestAppContext
         });
     })
     .expect("play_media early-return sleep timer test");
+}
+
+#[gpui_kit::test]
+fn media_remote_commands_drive_player_and_system_snapshot(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    seed_player(&harness, cx);
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.player_ctl.player_media = Some(MediaRef {
+                title: "Remote Film".to_string(),
+                episode_label: Some("S01E02".to_string()),
+                source_label: "Local Library".to_string(),
+                ..MediaRef::default()
+            });
+            view.sync_system_integration();
+            let snapshot = view.system_integration.snapshot().clone();
+            assert_eq!(snapshot.status, MediaPlaybackStatus::Playing);
+            assert_eq!(
+                snapshot.metadata,
+                MediaMetadata {
+                    title: "Remote Film".to_string(),
+                    artist: "S01E02".to_string(),
+                    album: "Local Library".to_string(),
+                }
+            );
+
+            view.handle_media_remote_command(MediaRemoteCommand::Pause, window, cx);
+            assert!(!view.player_ctl.ui.playing);
+            assert_eq!(
+                view.system_integration.snapshot().status,
+                MediaPlaybackStatus::Paused
+            );
+
+            view.handle_media_remote_command(MediaRemoteCommand::Pause, window, cx);
+            assert!(!view.player_ctl.ui.playing);
+
+            view.handle_media_remote_command(MediaRemoteCommand::Play, window, cx);
+            assert!(view.player_ctl.ui.playing);
+            assert_eq!(
+                view.system_integration.snapshot().status,
+                MediaPlaybackStatus::Playing
+            );
+
+            view.handle_media_remote_command(MediaRemoteCommand::PlayPause, window, cx);
+            assert!(!view.player_ctl.ui.playing);
+            assert_eq!(
+                view.system_integration.snapshot().status,
+                MediaPlaybackStatus::Paused
+            );
+
+            view.handle_media_remote_command(MediaRemoteCommand::Stop, window, cx);
+            assert_eq!(view.player_ctl.ui.position_secs, 0.0);
+        });
+    })
+    .expect("media remote command flow");
 }

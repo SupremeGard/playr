@@ -485,6 +485,7 @@ impl VistoraView {
         }
         self.sync_player_menu(cx);
         self.refresh_sleep_timer_countdown_if_changed(countdown_visible_before, cx);
+        self.sync_system_integration();
         cx.notify();
     }
 

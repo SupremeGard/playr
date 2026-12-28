@@ -228,6 +228,7 @@ impl VistoraView {
                 .playback_mode
                 .allows_fallback_offer(),
         );
+        self.sync_system_integration();
         self.player_ctl.ui.recording.tick(std::time::Instant::now());
         if self.player_ctl.speed_hold.holding() {
             self.player_ctl.ui.speed = HOLD_SPEED;

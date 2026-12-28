@@ -7228,6 +7228,7 @@ version = "1.9.0"
 dependencies = [
  "argon2",
  "clap",
+ "futures-channel",
  "getrandom 0.4.4",
  "gpui-fast-wgpu",
  "gpui-kit",
@@ -7249,6 +7250,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wry",
+ "zbus 5.19.0",
 ]
 
 [[package]]

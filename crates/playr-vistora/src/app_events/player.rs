@@ -22,6 +22,7 @@ impl VistoraView {
         self.persist_player_volume_muted(cx);
         self.record_outgoing_session_facts(cx);
         self.teardown_player_session(cx);
+        self.system_integration.shutdown();
         cx.quit();
     }
 

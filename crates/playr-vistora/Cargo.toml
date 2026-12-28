@@ -70,9 +70,12 @@ getrandom = { workspace = true }
 thiserror = { workspace = true }
 ureq = { workspace = true }
 image = { version = "0.25", default-features = false }
+futures-channel = { version = "=0.3.34", default-features = false, features = ["std"] }
 
-# Linux Wayland GPU presentation path only; non-Linux builds skip these crates.
+# Linux Wayland GPU presentation path and session-bus OS integration only;
+# non-Linux builds skip these crates.
 [target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "=5.19.0" }
 wayland-client = { version = "=0.31.15", optional = true }
 wayland-backend = { version = "=0.3.17", features = ["client_system", "dlopen"], optional = true }
 wayland-protocols = { version = "=0.32.12", features = ["client"], optional = true }

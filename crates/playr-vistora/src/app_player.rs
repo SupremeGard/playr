@@ -6,3 +6,4 @@ mod polling;
 mod preview;
 mod speed_hold;
 mod subtitle_search;
+mod system_controls;

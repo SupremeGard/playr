@@ -176,6 +176,7 @@ impl VistoraView {
         self.player_ctl.cleanup_tracked_remux();
         self.cleanup_tracked_player_assets(cx);
         self.sync_player_menu(cx);
+        self.sync_system_integration();
     }
 }
 

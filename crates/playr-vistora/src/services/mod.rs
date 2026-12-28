@@ -57,7 +57,9 @@ pub(crate) use store::{
 pub(crate) use system::command_palette;
 pub(crate) use system::diagnostics_service;
 pub(crate) use system::error;
+pub(crate) use system::media_controls;
 pub(crate) use system::report_service;
+pub(crate) use system::system_integration;
 pub(crate) use system::visibility_service;
 #[cfg(test)]
 pub(crate) use test_support::{StateHomeGuard, corrupt_backups, state_home_override};
