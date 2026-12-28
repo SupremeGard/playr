@@ -1244,3 +1244,33 @@ fn media_remote_commands_drive_player_and_system_snapshot(cx: &mut TestAppContex
     })
     .expect("media remote command flow");
 }
+
+#[gpui_kit::test]
+fn header_controls_remain_visible_and_inside_window_at_tablet_width(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    cx.simulate_window_resize(harness.handle.into(), gpui_kit::size(px(820.), px(800.)));
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        for id in [
+            "header-logo",
+            "header-nav-home",
+            "search-input",
+            "header-profile-menu",
+            "window-minimize",
+            "window-zoom",
+            "window-close",
+        ] {
+            let snapshot = window
+                .find_all(ElementId::from(id.to_owned()))
+                .into_iter()
+                .find(ElementSnapshot::visible)
+                .unwrap_or_else(|| panic!("{id} must be visible at 820px"));
+            let bounds = snapshot.bounds();
+            assert!(
+                bounds.origin.x >= px(0.0) && bounds.origin.x + bounds.size.width <= px(820.0),
+                "{id} must stay inside the 820px header: {bounds:?}"
+            );
+        }
+    })
+    .expect("tablet header geometry");
+}

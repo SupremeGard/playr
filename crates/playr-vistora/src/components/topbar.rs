@@ -46,6 +46,7 @@ const CAPTION_BUTTON_PX: f32 = HIT_TARGET_MIN_PX;
 const CAPTION_GAP_PX: f32 = 4.;
 const CAPTION_CONTROLS_WIDTH_PX: f32 = CAPTION_BUTTON_PX * 3. + CAPTION_GAP_PX * 2.;
 const SEARCH_PANEL_TOP_GAP_PX: f32 = 8.;
+const WORDMARK_WIDTH_REMS: f32 = 5.9;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HeaderLayout {
@@ -57,6 +58,7 @@ pub(crate) struct HeaderLayout {
     pub(crate) search_width_px: f32,
     pub(crate) search_right_px: f32,
     pub(crate) profile_right_px: f32,
+    pub(crate) nav_width_px: f32,
 }
 
 #[must_use]
@@ -102,6 +104,26 @@ pub(crate) fn header_layout(
     } else {
         padding_px + caption_offset + gap_px + AVATAR_SIZE_PX
     };
+    let captions_width_px = if captions_visible && !narrow {
+        CAPTION_CONTROLS_WIDTH_PX
+    } else {
+        0.0
+    };
+    let gap_count = if narrow {
+        2.0
+    } else if captions_visible {
+        4.0
+    } else {
+        3.0
+    };
+    let logo_width_px = WORDMARK_WIDTH_REMS * font_size_px;
+    let fixed_width_px = padding_px * 2.0
+        + logo_width_px
+        + search_width_px
+        + AVATAR_SIZE_PX
+        + captions_width_px
+        + gap_px * gap_count;
+    let nav_width_px = (viewport_width - fixed_width_px).max(0.0);
     HeaderLayout {
         narrow,
         wide,
@@ -111,6 +133,7 @@ pub(crate) fn header_layout(
         search_width_px,
         search_right_px,
         profile_right_px,
+        nav_width_px,
     }
 }
 
@@ -223,6 +246,8 @@ fn wordmark(on_navigate: SelectHandler, cx: &mut App) -> Button {
     Button::new("header-logo")
         .ghost()
         .h(px(2.5 * REM_BASE_PX))
+        .w(rems(WORDMARK_WIDTH_REMS))
+        .flex_shrink_0()
         .px(px(0.0))
         .rounded(cx.theme().radius)
         .accessibility_label("Vistora home")
@@ -444,23 +469,29 @@ pub(crate) fn render_header(
         .child(contain_header_button(wordmark(on_logo, cx)))
         .when(!layout.narrow, |this| {
             this.child(
-                h_flex()
-                    .id("header-nav")
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap(px(layout.nav_gap_px))
-                    .restrict_scroll_to_axis()
-                    .overflow_x_scroll()
-                    .children(PRIMARY_NAV.iter().map(|destination| {
-                        contain_header_button(nav_link(
-                            destination,
-                            format!("header-nav-{}", destination.id),
-                            is_active(destination, inputs.current_page),
-                            on_navigate.clone(),
-                            cx,
-                        ))
-                    })),
+                div()
+                    .w(px(layout.nav_width_px))
+                    .flex_none()
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .id("header-nav")
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(px(layout.nav_gap_px))
+                            .restrict_scroll_to_axis()
+                            .overflow_x_scroll()
+                            .children(PRIMARY_NAV.iter().map(|destination| {
+                                contain_header_button(nav_link(
+                                    destination,
+                                    format!("header-nav-{}", destination.id),
+                                    is_active(destination, inputs.current_page),
+                                    on_navigate.clone(),
+                                    cx,
+                                ))
+                            })),
+                    ),
             )
         })
         .child(search_field(
