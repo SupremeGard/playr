@@ -3,29 +3,22 @@ use std::fmt::Write as _;
 use serde::Serialize;
 
 use super::{
-    AUDIO_DELAY_MAX_SECS, AUDIO_DEVICE_EMPTY_MESSAGE, AUDIO_DEVICE_UNAVAILABLE_MESSAGE,
     AudioOutputDeviceSelection, ChapterUi, EQ_BAND_MAX_DB, EQ_BAND_MIN_DB, Equalizer,
     PITCH_SEMITONES_MAX, PITCH_SEMITONES_MIN, PlayerCommand, PlayerMenu, PlayerMenuInfo,
-    PlayerTrack, PlayerUiState, RepeatMode, SLEEP_TIMER_MINUTE_CHOICES, SUBTITLE_OFFSET_MAX_SECS,
-    SUBTITLE_OFFSET_STEP_SECS, SleepTimerChoice, SubtitleSearchPhase, TrackId, TrackKind,
-    VideoAdjustments, active_equalizer_preset_name, audio_channel_layout_label,
-    audio_effect_on_off_label, audio_eq_band_display_label, audio_output_device_label,
-    audio_output_device_label_for, audio_passthrough_label, audio_track_aria_label,
-    audio_track_descriptor, current_chapter_index, custom_audio_filters_valid,
-    equalizer_preset_choices, format_audio_delay, format_audio_track_label_with_tracks,
-    format_clock, format_effect_percent, format_eq_db, format_pitch_semitones,
-    format_subtitle_offset, format_subtitle_px, format_subtitle_size_percent,
-    format_video_brightness, format_video_contrast, format_video_gamma, format_video_hue,
-    format_video_pan, format_video_saturation, format_volume_ceiling, next_chapter_target,
-    prev_chapter_target, repeat_mode_label, replay_gain_label, sanitize_audio_delay,
-    seek_step_label, speed_preset_aria_label, speed_preset_slug, stereo_mode_label,
-    subtitle_ass_override_label, subtitle_background_color_label, subtitle_position_label,
-    subtitle_text_color_label, video_aspect_is_default, video_aspect_label, video_crop_is_default,
+    PlayerTrack, PlayerUiState, SLEEP_TIMER_MINUTE_CHOICES, SUBTITLE_OFFSET_STEP_SECS,
+    SleepTimerChoice, SubtitleSearchPhase, TrackId, VideoAdjustments, active_equalizer_preset_name,
+    audio_effect_on_off_label, audio_eq_band_display_label, audio_track_aria_label,
+    custom_audio_filters_valid, equalizer_preset_choices, format_clock, format_effect_percent,
+    format_eq_db, format_pitch_semitones, format_video_brightness, format_video_contrast,
+    format_video_gamma, format_video_hue, format_video_pan, format_video_saturation,
+    stereo_mode_label, video_aspect_is_default, video_aspect_label, video_crop_is_default,
     video_crop_label, video_deinterlace_is_default, video_deinterlace_label, video_flip_is_default,
     video_flip_label, video_rotation_is_default, video_rotation_label, video_zoom_is_default,
     video_zoom_label,
 };
 use crate::services::playback::subtitle_search_service::SubtitleSearchResult;
+
+mod from_state;
 
 pub(crate) fn parse_menu_action(action: &str) -> Option<PlayerCommand> {
     if let Some(seconds) = action.strip_prefix("chapter:") {
@@ -54,9 +47,10 @@ pub(crate) fn parse_menu_action(action: &str) -> Option<PlayerCommand> {
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PlayerMenuKind {
+    #[default]
     Tracks,
     Options,
     Chapters,
@@ -150,18 +144,20 @@ pub(crate) struct PlayerMenuAudioDevice {
     pub(crate) selected: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum AudioDeviceListState {
+    #[default]
     Unavailable,
     Empty,
     Ready,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SubtitleSearchPhaseKind {
     KeyMissing,
+    #[default]
     Idle,
     Searching,
     Results,
@@ -435,7 +431,7 @@ impl PlayerMenuAudioEffects {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent menu state flags (embed, subtitle availability/enabled, two offset limits) sent as a flat view model"
@@ -553,440 +549,6 @@ pub(crate) struct PlayerMenuModel {
 impl PlayerMenuModel {
     pub(crate) fn subtitle_search_message(&self) -> &str {
         self.subtitle_search_message.as_deref().unwrap_or_default()
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the flat serializable view model assembles every menu field in one match-free pass"
-    )]
-    pub(crate) fn from_state(state: &PlayerUiState, menu: PlayerMenu) -> Self {
-        let offset = state.effective_subtitle_offset_secs();
-        let subtitles_active = state.can_embed && state.subtitles_enabled;
-        let loop_a = usable_marker(state.loop_a);
-        let loop_b = usable_marker(state.loop_b);
-        let is_chapters = matches!(menu, PlayerMenu::Chapters);
-        let is_tracks = matches!(menu, PlayerMenu::Tracks);
-        let is_video = matches!(menu, PlayerMenu::Video);
-        let is_audio_effects = matches!(menu, PlayerMenu::AudioEffects);
-        let is_info = matches!(menu, PlayerMenu::Info);
-        let is_options = matches!(menu, PlayerMenu::Options);
-        let is_bookmarks = matches!(menu, PlayerMenu::Bookmarks);
-        let sleep_timer_available = is_options && state.can_embed && state.sleep_timer_available;
-        let sleep_timer_active = state.sleep_timer.is_some();
-        let effective_sleep_timer_action = state
-            .sleep_timer
-            .as_ref()
-            .map_or(state.sleep_timer_action, |timer| timer.action);
-        let sleep_timer_status = if sleep_timer_available {
-            format_sleep_timer_status(state.sleep_timer.as_ref())
-        } else {
-            String::new()
-        };
-        let sleep_timer_choices = if sleep_timer_available {
-            sleep_timer_rows(state.sleep_timer.as_ref())
-        } else {
-            Vec::new()
-        };
-        let bookmarks_panel_available =
-            is_bookmarks && state.can_embed && state.bookmarks_available;
-        let bookmark_source_available =
-            bookmarks_panel_available && state.bookmark_source_available;
-        let bookmark_add_aria_label =
-            format!("Add bookmark at {}", format_clock(state.position_secs));
-        let bookmarks = if bookmarks_panel_available {
-            state
-                .bookmarks
-                .iter()
-                .enumerate()
-                .map(|(index, bookmark)| {
-                    let time_label = format_clock(bookmark.position_secs);
-                    let aria_label =
-                        format!("Jump to bookmark at {time_label} · {}", bookmark.label);
-                    PlayerMenuBookmark {
-                        index,
-                        position_secs: bookmark.position_secs,
-                        time_label,
-                        label: bookmark.label.clone(),
-                        aria_label,
-                    }
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let bookmark_note = if bookmarks_panel_available {
-            state.bookmark_note.clone()
-        } else {
-            None
-        };
-        let transport = state.transport_capabilities;
-        let effective_playback = state.effective_playback_extras();
-        let speed_presets = if is_options && state.can_embed {
-            transport
-                .speed_range
-                .presets()
-                .into_iter()
-                .map(|speed| PlayerMenuSpeedPreset {
-                    speed,
-                    label: super::format_speed_label(speed),
-                    aria_label: speed_preset_aria_label(speed),
-                    slug: speed_preset_slug(speed),
-                    selected: (speed - state.speed).abs() < 0.001,
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let chapter_navigation_available = !state.chapters.is_empty();
-        let prev_chapter_disabled =
-            prev_chapter_target(&state.chapters, state.position_secs).is_none();
-        let next_chapter_disabled =
-            next_chapter_target(&state.chapters, state.position_secs).is_none();
-        let repeat_file = effective_playback.repeat == RepeatMode::File;
-        let screenshot_available = is_options && state.screenshot_controls_available();
-        let clipboard_available = is_options && state.clipboard_controls_available();
-        let recording_available = is_options && state.recording_controls_available();
-        let recording_note = is_options.then_some(state.capture_note.as_ref()).flatten();
-        let capture_note = recording_note.map(|note| note.message().to_string());
-        let capture_note_error = recording_note.is_some_and(super::CaptureNote::is_error);
-        let media_info_available = state.media_info_available;
-        let info = (is_info && media_info_available)
-            .then(|| PlayerMenuInfo::from_media_info(&state.media_info));
-        let video_adjust_available = state.video_adjust_available;
-        let video = (is_video && video_adjust_available).then(|| {
-            PlayerMenuVideo::from_adjustments(
-                &state.effective_video_adjustments(),
-                state.video_note.clone(),
-            )
-        });
-        let audio_effects_available = state.audio_effects_available();
-        let audio_effects = (is_audio_effects && audio_effects_available).then(|| {
-            PlayerMenuAudioEffects::from_effects(
-                &state.effective_audio_effects(),
-                state.audio_effects_note.clone(),
-            )
-        });
-        let audio_caps = state.audio_capabilities;
-        let audio_prefs = state.effective_audio_preferences().sanitized();
-        let audio_tracks: Vec<PlayerMenuAudioTrack> = if is_tracks && audio_caps.rich_tracks {
-            state
-                .tracks
-                .iter()
-                .filter(|track| track.kind == TrackKind::Audio)
-                .enumerate()
-                .map(|(index, track)| {
-                    let (label, detail) = audio_track_descriptor(track, index);
-                    let selected = state
-                        .audio_active
-                        .map_or(track.selected, |active| active == index);
-                    PlayerMenuAudioTrack {
-                        index,
-                        id: track.id,
-                        label,
-                        detail,
-                        selected,
-                    }
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let audio_device_available = is_tracks && audio_caps.output_device;
-        let audio_device_picker_open = audio_device_available && state.audio_device_picker_open;
-        let (audio_device_list_state, audio_device_options, audio_device_message) =
-            if audio_device_available {
-                match state.audio_observed.devices.as_deref() {
-                    None => (
-                        AudioDeviceListState::Unavailable,
-                        Vec::new(),
-                        Some(AUDIO_DEVICE_UNAVAILABLE_MESSAGE.to_string()),
-                    ),
-                    Some([]) => (
-                        AudioDeviceListState::Empty,
-                        Vec::new(),
-                        Some(AUDIO_DEVICE_EMPTY_MESSAGE.to_string()),
-                    ),
-                    Some(devices) => {
-                        let active_selection = state
-                            .audio_observed
-                            .device
-                            .as_ref()
-                            .unwrap_or(&audio_prefs.output_device);
-                        let auto_selection = AudioOutputDeviceSelection::Auto;
-                        let mut options = vec![PlayerMenuAudioDevice {
-                            selection: auto_selection.clone(),
-                            label: "Auto".to_string(),
-                            selected: active_selection.matches(&auto_selection),
-                        }];
-                        let mut seen: Vec<String> = Vec::new();
-                        for device in devices {
-                            let name = device.name.trim();
-                            if name.is_empty()
-                                || name.eq_ignore_ascii_case("auto")
-                                || seen
-                                    .iter()
-                                    .any(|seen_name| seen_name.eq_ignore_ascii_case(name))
-                            {
-                                continue;
-                            }
-                            seen.push(name.to_string());
-                            let selection = AudioOutputDeviceSelection::Named(name.to_string());
-                            let selected = active_selection.matches(&selection);
-                            options.push(PlayerMenuAudioDevice {
-                                selection,
-                                label: audio_output_device_label(device),
-                                selected,
-                            });
-                        }
-                        (AudioDeviceListState::Ready, options, None)
-                    }
-                }
-            } else {
-                (AudioDeviceListState::Unavailable, Vec::new(), None)
-            };
-        let audio_delay = sanitize_audio_delay(state.audio_delay_secs);
-        let audio_delay_available = is_tracks && audio_caps.delay;
-        let selected_subtitle_id = state.selected_subtitle_track.or_else(|| {
-            state
-                .tracks
-                .iter()
-                .find(|track| track.kind == TrackKind::Subtitle && track.selected)
-                .map(|track| track.id)
-        });
-        let subtitle_descriptors: Vec<(TrackId, String, String)> = if is_tracks {
-            state
-                .tracks
-                .iter()
-                .filter(|track| track.kind == TrackKind::Subtitle)
-                .enumerate()
-                .map(|(index, track)| {
-                    let (label, detail) = subtitle_track_descriptor(track, index);
-                    (track.id, label, detail)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let subtitle_tracks: Vec<PlayerMenuSubtitleTrack> = subtitle_descriptors
-            .iter()
-            .map(|(id, label, detail)| PlayerMenuSubtitleTrack {
-                id: *id,
-                label: label.clone(),
-                detail: detail.clone(),
-                selected: state.subtitles_enabled && selected_subtitle_id == Some(*id),
-            })
-            .collect();
-        let secondary_subtitle_track = state.secondary_subtitle_track;
-        let secondary_subtitle_tracks: Vec<PlayerMenuSubtitleTrack> = subtitle_descriptors
-            .iter()
-            .map(|(id, label, detail)| PlayerMenuSubtitleTrack {
-                id: *id,
-                label: label.clone(),
-                detail: detail.clone(),
-                selected: secondary_subtitle_track == Some(*id),
-            })
-            .collect();
-        let secondary_subtitle_off_selected =
-            !secondary_subtitle_tracks.is_empty() && secondary_subtitle_track.is_none();
-        let secondary_subtitle_active = (!secondary_subtitle_tracks.is_empty())
-            .then_some(secondary_subtitle_track)
-            .flatten();
-        let subtitle_off_selected = !subtitle_tracks.is_empty()
-            && (!state.subtitles_enabled || selected_subtitle_id.is_none());
-        let subtitle_available = state.subtitle_available || !subtitle_tracks.is_empty();
-        let menu_subtitle_active = (!subtitle_tracks.is_empty())
-            .then_some(selected_subtitle_id)
-            .flatten();
-        let subtitle_style = state.effective_subtitle_style();
-        let chapters = if is_chapters {
-            state
-                .chapters
-                .iter()
-                .filter(|chapter| chapter.start_secs.is_finite() && chapter.start_secs >= 0.0)
-                .map(menu_chapter)
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let current_chapter = if is_chapters {
-            current_chapter_index(&state.chapters, state.position_secs)
-        } else {
-            None
-        };
-        let subtitle_search_available =
-            is_tracks && state.can_embed && state.subtitle_search_available;
-        let subtitle_search_open = subtitle_search_available && state.subtitle_search.open;
-        let (subtitle_search_phase, subtitle_search_message, subtitle_search_results) =
-            if subtitle_search_open {
-                let phase = &state.subtitle_search.phase;
-                let message = match phase {
-                    SubtitleSearchPhase::KeyMissing => Some(
-                        super::subtitle_search::SUBTITLE_SEARCH_KEY_MISSING_MESSAGE.to_string(),
-                    ),
-                    SubtitleSearchPhase::Searching => Some("Searching OpenSubtitles…".to_string()),
-                    SubtitleSearchPhase::Empty => {
-                        Some(super::subtitle_search::SUBTITLE_SEARCH_EMPTY_MESSAGE.to_string())
-                    }
-                    SubtitleSearchPhase::Downloading { file_name } => {
-                        Some(format!("Downloading “{file_name}”…"))
-                    }
-                    SubtitleSearchPhase::Failed { message } => Some(message.clone()),
-                    SubtitleSearchPhase::Idle | SubtitleSearchPhase::Results(_) => None,
-                };
-                let results = match phase {
-                    SubtitleSearchPhase::Results(items) => items
-                        .iter()
-                        .map(PlayerMenuSubtitleSearchResult::from)
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                (SubtitleSearchPhaseKind::from(phase), message, results)
-            } else {
-                (SubtitleSearchPhaseKind::Idle, None, Vec::new())
-            };
-        let subtitle_search_query = if is_tracks {
-            state.subtitle_search.query.clone()
-        } else {
-            String::new()
-        };
-        let subtitle_search_language = if is_tracks {
-            state.subtitle_search.language.clone()
-        } else {
-            String::new()
-        };
-        Self {
-            kind: PlayerMenuKind::from(menu),
-            can_embed: state.can_embed,
-            audio_track_count: state.audio_track_count,
-            audio_active: state.audio_active,
-            audio_label: format_audio_track_label_with_tracks(
-                &state.tracks,
-                state.audio_track_count,
-                state.audio_active,
-            ),
-            audio_tracks,
-            audio_delay_available,
-            audio_delay_secs: audio_delay,
-            audio_delay_label: format_audio_delay(audio_delay),
-            audio_delay_earlier_disabled: !state.can_embed
-                || !audio_caps.delay
-                || audio_delay <= -AUDIO_DELAY_MAX_SECS,
-            audio_delay_later_disabled: !state.can_embed
-                || !audio_caps.delay
-                || audio_delay >= AUDIO_DELAY_MAX_SECS,
-            audio_device_available,
-            audio_device_picker_open,
-            audio_device_label: audio_output_device_label_for(
-                state
-                    .audio_observed
-                    .device
-                    .as_ref()
-                    .unwrap_or(&audio_prefs.output_device),
-                state.audio_observed.devices.as_deref(),
-            ),
-            audio_device_list_state,
-            audio_device_options,
-            audio_device_message,
-            volume_ceiling_available: is_tracks && audio_caps.volume_ceiling,
-            volume_ceiling_label: format_volume_ceiling(audio_prefs.volume_ceiling_percent),
-            replay_gain_available: is_tracks && audio_caps.replay_gain,
-            replay_gain_label: replay_gain_label(audio_prefs.replay_gain).to_string(),
-            channel_layout_available: is_tracks && audio_caps.channel_layout,
-            channel_layout_label: audio_channel_layout_label(audio_prefs.channel_layout)
-                .to_string(),
-            passthrough_available: is_tracks && audio_caps.passthrough,
-            passthrough_label: audio_passthrough_label(audio_prefs.passthrough).to_string(),
-            external_audio_available: is_tracks && audio_caps.external_file,
-            audio_note: is_tracks.then(|| state.audio_note.clone()).flatten(),
-            subtitle_available,
-            subtitles_enabled: state.subtitles_enabled,
-            subtitle_tracks,
-            subtitle_active: menu_subtitle_active,
-            subtitle_off_selected,
-            subtitle_offset_secs: offset,
-            subtitle_offset_label: format_subtitle_offset(offset),
-            subtitle_offset_earlier_disabled: !subtitles_active
-                || offset <= -SUBTITLE_OFFSET_MAX_SECS,
-            subtitle_offset_later_disabled: !subtitles_active || offset >= SUBTITLE_OFFSET_MAX_SECS,
-            subtitle_size_percent: state.subtitle_size_percent,
-            subtitle_size_label: format_subtitle_size_percent(state.subtitle_size_percent),
-            subtitle_text_color_label: subtitle_text_color_label(subtitle_style.text_color),
-            subtitle_background_label: subtitle_background_color_label(
-                subtitle_style.background_color,
-            ),
-            subtitle_position_label: subtitle_position_label(subtitle_style.position).to_string(),
-            subtitle_outline_label: format_subtitle_px(subtitle_style.outline_px),
-            subtitle_shadow_label: format_subtitle_px(subtitle_style.shadow_px),
-            subtitle_ass_override_label: subtitle_ass_override_label(subtitle_style.ass_override)
-                .to_string(),
-            subtitle_style_reset_enabled: state.session_overrides.subtitle_style.is_some(),
-            secondary_subtitle_tracks,
-            secondary_subtitle_active,
-            secondary_subtitle_off_selected,
-            subtitle_note: state.subtitle_note.clone(),
-            subtitle_search_note: is_tracks
-                .then(|| state.subtitle_search_note.clone())
-                .flatten(),
-            subtitle_search_available,
-            subtitle_search_open,
-            subtitle_search_query,
-            subtitle_search_language,
-            subtitle_search_phase,
-            subtitle_search_message,
-            subtitle_search_results,
-            loop_a,
-            loop_b,
-            loop_a_label: loop_a.map(format_clock),
-            loop_b_label: loop_b.map(format_clock),
-            loop_status: format_loop_status(loop_a, loop_b),
-            speed_min: transport.speed_range.min,
-            speed_max: transport.speed_range.max,
-            speed_label: super::format_speed_label(state.speed),
-            speed_presets,
-            repeat_file_available: transport.repeat_file,
-            repeat_file,
-            repeat_file_label: repeat_mode_label(effective_playback.repeat).to_string(),
-            frame_step_available: transport.frame_step,
-            shuttle_available: transport.shuttle,
-            chapter_navigation_available,
-            prev_chapter_disabled,
-            next_chapter_disabled,
-            go_to_time_available: state.can_embed,
-            exact_seek_available: transport.exact_seek,
-            exact_seek: effective_playback.exact_seek,
-            seek_step_secs: effective_playback.seek_step_secs,
-            seek_step_label: seek_step_label(effective_playback.seek_step_secs),
-            chapters,
-            current_chapter,
-            video_adjust_available,
-            video,
-            audio_effects_available,
-            audio_effects,
-            media_info_available,
-            info,
-            screenshot_available,
-            clipboard_available,
-            recording_available,
-            recording_active: is_options && state.recording.is_recording(),
-            recording_can_toggle: is_options
-                && state.recording_controls_available()
-                && state.recording.can_toggle(),
-            recording_toggle_label: state.recording.toggle_label().to_string(),
-            recording_label: is_options.then(|| state.recording.menu_label()).flatten(),
-            capture_note,
-            capture_note_error,
-            sleep_timer_available,
-            sleep_timer_active,
-            sleep_timer_status,
-            sleep_timer_action_label: effective_sleep_timer_action.label().to_string(),
-            sleep_timer_clear_enabled: sleep_timer_available && sleep_timer_active,
-            sleep_timer_choices,
-            bookmarks_panel_available,
-            bookmark_source_available,
-            bookmark_add_aria_label,
-            bookmarks,
-            bookmark_note,
-        }
     }
 }
 

@@ -663,23 +663,14 @@ fn chapters_toggle_button(
     )
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "right-side control group composes every optional player menu toggle and transport control"
-)]
-pub(crate) fn right_controls(
+fn speed_control_button(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-    control_density: PlayerControlDensity,
     hints: &ShortcutHints,
     cx: &mut App,
-) -> impl IntoElement {
+) -> AnyElement {
     let transport_enabled = state.can_embed;
-    let volume = clamp_volume(state.volume);
     let speed_handler = on_command.clone();
-    let mute_handler = on_command.clone();
-    let external_handler = on_command.clone();
-    let fullscreen_handler = on_command.clone();
     let fast = (clamp_speed(state.speed) - 1.0).abs() > f32::EPSILON;
     let speed_label = format_speed_label(state.speed);
     let mut speed_button = hit_target_size(
@@ -699,9 +690,16 @@ pub(crate) fn right_controls(
     if fast {
         speed_button = speed_button.text_color(cx.theme().primary);
     }
+    speed_button.into_any_element()
+}
 
-    let mut controls = vec![speed_button.into_any_element()];
-    controls.push(tracks_toggle_button(state, on_command, hints).into_any_element());
+fn menu_toggle_controls(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    hints: &ShortcutHints,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    let mut controls = vec![tracks_toggle_button(state, on_command, hints).into_any_element()];
     if state.audio_effects_available() {
         controls.push(audio_effects_toggle_button(state, on_command, hints).into_any_element());
     }
@@ -730,6 +728,23 @@ pub(crate) fn right_controls(
     if let Some(button) = episodes_button(state, on_command) {
         controls.push(button);
     }
+    controls
+}
+
+pub(crate) fn right_controls(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    control_density: PlayerControlDensity,
+    hints: &ShortcutHints,
+    cx: &mut App,
+) -> impl IntoElement {
+    let transport_enabled = state.can_embed;
+    let volume = clamp_volume(state.volume);
+    let mute_handler = on_command.clone();
+    let external_handler = on_command.clone();
+    let fullscreen_handler = on_command.clone();
+    let mut controls = vec![speed_control_button(state, on_command, hints, cx)];
+    controls.extend(menu_toggle_controls(state, on_command, hints, cx));
     let mute_label = if state.muted { "Unmute" } else { "Mute" };
     controls.push(
         hit_target(

@@ -55,19 +55,29 @@ impl PreviewCardMetrics {
     }
 }
 
+struct PreviewOverlayGeometry {
+    fraction: f32,
+    seek_bar: PreviewRect,
+    viewport: PreviewSize,
+    overlay: PreviewSize,
+}
+
 /// Place a preview overlay above the seek bar and keep it inside the window.
 ///
 /// Horizontally the card centres on the hover anchor and clamps to the window
 /// margins; vertically it sits `gap_px` above the seek bar and clamps to the
 /// window bounds. Returns `None` for non-finite or non-positive geometry.
-pub(crate) fn preview_overlay_position(
-    fraction: f32,
-    seek_bar: PreviewRect,
-    viewport: PreviewSize,
-    overlay: PreviewSize,
+fn preview_overlay_position_in(
+    geometry: PreviewOverlayGeometry,
     margin_px: f32,
     gap_px: f32,
 ) -> Option<PreviewPosition> {
+    let PreviewOverlayGeometry {
+        fraction,
+        seek_bar,
+        viewport,
+        overlay,
+    } = geometry;
     let finite = [
         fraction,
         seek_bar.x,
@@ -102,6 +112,28 @@ pub(crate) fn preview_overlay_position(
     let top_px = desired_top.clamp(margin_px, max_top);
     Some(PreviewPosition { left_px, top_px })
 }
+
+pub(crate) const PREVIEW_OVERLAY_POSITION: fn(
+    f32,
+    PreviewRect,
+    PreviewSize,
+    PreviewSize,
+    f32,
+    f32,
+) -> Option<PreviewPosition> = |fraction, seek_bar, viewport, overlay, margin_px, gap_px| {
+    preview_overlay_position_in(
+        PreviewOverlayGeometry {
+            fraction,
+            seek_bar,
+            viewport,
+            overlay,
+        },
+        margin_px,
+        gap_px,
+    )
+};
+
+pub(crate) use PREVIEW_OVERLAY_POSITION as preview_overlay_position;
 
 #[cfg(test)]
 mod tests {

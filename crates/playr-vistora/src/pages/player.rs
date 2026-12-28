@@ -139,25 +139,59 @@ pub(crate) fn render(
     page
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "go-to-time dialog composes input, error, and actions in one declarative builder"
-)]
-fn goto_time_dialog(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    presentation: &PlayerPresentation,
-    cx: &mut App,
-) -> Option<AnyElement> {
-    let input = presentation.goto_time_input.as_ref()?;
-    let close_handler = on_command.clone();
-    let backdrop_handler = on_command.clone();
-    let submit_handler = on_command.clone();
-    let hint = if duration_known(state.duration_secs) {
+fn goto_time_hint(state: &PlayerUiState) -> String {
+    if duration_known(state.duration_secs) {
         format!("Video length {}", format_clock(state.duration_secs))
     } else {
         "Use mm:ss or hh:mm:ss".to_string()
-    };
+    }
+}
+
+fn goto_time_error_note(error: String, cx: &App) -> AnyElement {
+    div()
+        .id("player-goto-error")
+        .role(Role::Note)
+        .aria_label(error.clone())
+        .text_xs()
+        .text_color(cx.theme().danger)
+        .child(error)
+        .test_support()
+        .into_any_element()
+}
+
+fn goto_time_actions(on_command: &PlayerHandler) -> AnyElement {
+    let close_handler = on_command.clone();
+    let submit_handler = on_command.clone();
+    h_flex()
+        .justify_end()
+        .gap_2()
+        .child(
+            Button::new("player-goto-cancel")
+                .ghost()
+                .small()
+                .label("Cancel")
+                .on_click(move |_, window, cx| {
+                    close_handler(PlayerCommand::CloseGoToTime, window, cx);
+                }),
+        )
+        .child(
+            Button::new("player-goto-submit")
+                .primary()
+                .small()
+                .label("Go")
+                .on_click(move |_, window, cx| {
+                    submit_handler(PlayerCommand::SubmitGoToTime, window, cx);
+                }),
+        )
+        .into_any_element()
+}
+
+fn goto_time_panel(
+    state: &PlayerUiState,
+    input: &Entity<InputState>,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+) -> AnyElement {
     let mut panel = v_flex()
         .id("player-goto-dialog")
         .test_support()
@@ -187,7 +221,7 @@ fn goto_time_dialog(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(hint),
+                .child(goto_time_hint(state)),
         )
         .child(
             Input::new(input)
@@ -195,41 +229,16 @@ fn goto_time_dialog(
                 .aria_label("Go to time"),
         );
     if let Some(error) = state.goto_time_error.clone() {
-        panel = panel.child(
-            div()
-                .id("player-goto-error")
-                .role(Role::Note)
-                .aria_label(error.clone())
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(error)
-                .test_support(),
-        );
+        panel = panel.child(goto_time_error_note(error, cx));
     }
-    panel = panel.child(
-        h_flex()
-            .justify_end()
-            .gap_2()
-            .child(
-                Button::new("player-goto-cancel")
-                    .ghost()
-                    .small()
-                    .label("Cancel")
-                    .on_click(move |_, window, cx| {
-                        close_handler(PlayerCommand::CloseGoToTime, window, cx);
-                    }),
-            )
-            .child(
-                Button::new("player-goto-submit")
-                    .primary()
-                    .small()
-                    .label("Go")
-                    .on_click(move |_, window, cx| {
-                        submit_handler(PlayerCommand::SubmitGoToTime, window, cx);
-                    }),
-            ),
-    );
-    let backdrop = div()
+    panel
+        .child(goto_time_actions(on_command))
+        .into_any_element()
+}
+
+fn goto_time_backdrop(on_command: &PlayerHandler) -> AnyElement {
+    let backdrop_handler = on_command.clone();
+    div()
         .id("player-goto-backdrop")
         .occlude()
         .absolute()
@@ -237,7 +246,19 @@ fn goto_time_dialog(
         .on_click(move |_, window, cx| {
             backdrop_handler(PlayerCommand::CloseGoToTime, window, cx);
         })
-        .test_support();
+        .test_support()
+        .into_any_element()
+}
+
+fn goto_time_dialog(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    presentation: &PlayerPresentation,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let input = presentation.goto_time_input.as_ref()?;
+    let panel = goto_time_panel(state, input, on_command, cx);
+    let backdrop = goto_time_backdrop(on_command);
     Some(
         div()
             .absolute()

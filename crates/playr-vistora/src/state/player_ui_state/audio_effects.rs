@@ -183,13 +183,8 @@ pub(crate) fn step_audio_effect_value(
     min: f32,
     max: f32,
     decimals: i32,
-    fallback: f32,
 ) -> f32 {
-    let base = if current.is_finite() {
-        current
-    } else {
-        fallback
-    };
+    let base = if current.is_finite() { current } else { 0.0 };
     let delta = if delta.is_finite() { delta } else { 0.0 };
     let factor = 10_f32.powi(decimals.max(0));
     let rounded = ((base + delta).clamp(min, max) * factor).round() / factor;
@@ -206,7 +201,7 @@ pub(crate) fn adjust_audio_effect(
             let Some(band) = effects.equalizer.bands_db.get_mut(index) else {
                 return;
             };
-            *band = step_audio_effect_value(*band, delta, EQ_BAND_MIN_DB, EQ_BAND_MAX_DB, 1, 0.0);
+            *band = step_audio_effect_value(*band, delta, EQ_BAND_MIN_DB, EQ_BAND_MAX_DB, 1);
             effects.equalizer.enabled = true;
         }
         AudioEffectControl::Preamp => {
@@ -216,16 +211,15 @@ pub(crate) fn adjust_audio_effect(
                 EQ_BAND_MIN_DB,
                 EQ_BAND_MAX_DB,
                 1,
-                0.0,
             );
             effects.equalizer.enabled = true;
         }
         AudioEffectControl::StereoWiden => {
             effects.stereo_widen =
-                step_audio_effect_value(effects.stereo_widen, delta, 0.0, 1.0, 2, 0.0);
+                step_audio_effect_value(effects.stereo_widen, delta, 0.0, 1.0, 2);
         }
         AudioEffectControl::Crossfeed => {
-            effects.crossfeed = step_audio_effect_value(effects.crossfeed, delta, 0.0, 1.0, 2, 0.0);
+            effects.crossfeed = step_audio_effect_value(effects.crossfeed, delta, 0.0, 1.0, 2);
         }
         AudioEffectControl::Pitch => {
             effects.pitch_semitones = step_audio_effect_value(
@@ -234,7 +228,6 @@ pub(crate) fn adjust_audio_effect(
                 PITCH_SEMITONES_MIN,
                 PITCH_SEMITONES_MAX,
                 1,
-                0.0,
             );
         }
     }

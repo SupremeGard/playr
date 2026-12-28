@@ -59,6 +59,12 @@ impl SeekHoverInput {
     }
 }
 
+struct SeekBarSpec {
+    bar_id: &'static str,
+    hover: SeekHoverInput,
+    bounds_out: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+}
+
 pub(crate) fn seek_bar(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
@@ -70,9 +76,11 @@ pub(crate) fn seek_bar(
         state,
         on_command,
         cx,
-        "player-seek-bar",
-        hover,
-        Some(bounds_out),
+        SeekBarSpec {
+            bar_id: "player-seek-bar",
+            hover,
+            bounds_out: Some(bounds_out),
+        },
     )
 }
 
@@ -83,17 +91,29 @@ pub(crate) fn seek_bar_with_id(
     bar_id: &'static str,
     hover: SeekHoverInput,
 ) -> impl IntoElement {
-    seek_bar_inner(state, on_command, cx, bar_id, hover, None)
+    seek_bar_inner(
+        state,
+        on_command,
+        cx,
+        SeekBarSpec {
+            bar_id,
+            hover,
+            bounds_out: None,
+        },
+    )
 }
 
 fn seek_bar_inner(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     cx: &mut App,
-    bar_id: &'static str,
-    hover: SeekHoverInput,
-    bounds_out: Option<Rc<Cell<Option<Bounds<Pixels>>>>>,
+    spec: SeekBarSpec,
 ) -> impl IntoElement {
+    let SeekBarSpec {
+        bar_id,
+        hover,
+        bounds_out,
+    } = spec;
     let seek_enabled = seek_controls_enabled(state);
     let fraction = if seek_enabled {
         display_fraction(state, state.seek_drag)
