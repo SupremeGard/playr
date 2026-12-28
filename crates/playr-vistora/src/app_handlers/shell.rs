@@ -299,7 +299,7 @@ impl VistoraView {
                 if view.header_search_focused(window, cx) {
                     view.dismiss_header_search(window, cx);
                 }
-                view.toggle_profile_menu(cx);
+                view.toggle_profile_menu(window, cx);
             });
         })
     }

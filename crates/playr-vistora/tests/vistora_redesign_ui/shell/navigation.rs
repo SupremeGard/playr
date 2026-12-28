@@ -125,9 +125,14 @@ fn escape_restores_avatar_focus_flow(
     click_id(window, cx, "header-profile-menu");
     window.render_frame(cx);
     assert!(view.read(cx).profile_menu_is_open());
+    assert_eq!(
+        focused_snapshot(window).and_then(|snapshot| snapshot.label().map(str::to_owned)),
+        Some("Activity and stats".to_string()),
+        "opening the avatar menu moves focus to its first item"
+    );
     assert!(
-        tab_until_focused_label(window, cx, "Local library", 400),
-        "Tab focus should enter the avatar menu; focused={:?}",
+        tab_until_focused_label(window, cx, "Local library", 4),
+        "Tab focus should reach Local library inside the open avatar menu; focused={:?}",
         focused_snapshot(window).and_then(|snapshot| snapshot.label().map(str::to_owned))
     );
     window.press("escape", cx);
@@ -155,11 +160,17 @@ fn escape_restores_avatar_focus_flow(
 
 fn keyboard_menu_activation_flow(window: &mut Window, view: &Entity<VistoraView>, cx: &mut App) {
     click_expect_page(window, view, cx, "header-logo", Page::Home);
-    click_id(window, cx, "header-profile-menu");
+    view.update(cx, |view, cx| view.test_focus_avatar_trigger(window, cx));
+    window.press("enter", cx);
     assert!(view.read(cx).profile_menu_is_open());
     window.render_frame(cx);
+    assert_eq!(
+        focused_snapshot(window).and_then(|snapshot| snapshot.label().map(str::to_owned)),
+        Some("Activity and stats".to_string()),
+        "keyboard opening the avatar menu focuses its first item"
+    );
     assert!(
-        tab_until_focused_label(window, cx, "Local library", 150),
+        tab_until_focused_label(window, cx, "Local library", 4),
         "Tab focus should reach the avatar menu's Local library row"
     );
     window.press("enter", cx);

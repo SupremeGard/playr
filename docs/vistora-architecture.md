@@ -790,10 +790,12 @@ are untouched.
     (`Statistics`), Continue watching, History, Local library (`Library`),
     Notifications (honest empty panel "No notifications yet", also anchored
     under the avatar), My settings (`Settings`) and Switch profile
-    (`Settings` profiles section). Header panels are mutually exclusive with
-    each other and with search focus; Escape closes the topmost panel and
-    returns focus to the avatar trigger. Opening any header panel/search
-    dropdown/status toast never changes page layout bounds.
+    (`Settings` profiles section). Opening the menu moves focus to its first
+    item (Activity and stats), and Tab stays within the open menu. Header
+    panels are mutually exclusive with each other and with search focus;
+    Escape closes the topmost panel and returns focus to the avatar trigger.
+    Opening any header panel/search dropdown/status toast never changes page
+    layout bounds.
   - **Status toast** is an absolutely-positioned bottom-center overlay; each
     status arms a one-shot GPUI timer ([`app_helpers::STATUS_TOAST_DURATION`],
     3s) that auto-clears it and notifies, and setting a new status replaces

@@ -212,6 +212,7 @@ impl VistoraView {
                 profile: &self.profiles_ctl.current_profile,
                 on_navigate,
                 on_notifications,
+                first_item_focus: &self.profile_menu_focus,
             },
             cx,
         )

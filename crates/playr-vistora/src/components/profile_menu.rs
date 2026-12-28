@@ -3,8 +3,8 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div,
-    rems,
+    AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled as _, div, rems,
 };
 
 use crate::components::controls::popover_panel;
@@ -19,6 +19,7 @@ pub(crate) struct ProfileMenuInputs<'a> {
     pub(crate) profile: &'a Profile,
     pub(crate) on_navigate: SelectHandler,
     pub(crate) on_notifications: NotificationsHandler,
+    pub(crate) first_item_focus: &'a FocusHandle,
 }
 
 pub(crate) fn render(inputs: &ProfileMenuInputs<'_>, cx: &mut App) -> AnyElement {
@@ -57,13 +58,14 @@ pub(crate) fn render(inputs: &ProfileMenuInputs<'_>, cx: &mut App) -> AnyElement
                         .child(subtitle),
                 ),
         )
-        .child(nav_item(
-            "profile-menu-activity",
-            "Activity and stats",
-            Page::Statistics,
-            inputs.on_navigate.clone(),
-            cx,
-        ))
+        .child(
+            menu_item("profile-menu-activity", "Activity and stats", cx)
+                .track_focus(inputs.first_item_focus)
+                .on_click({
+                    let on_navigate = inputs.on_navigate.clone();
+                    move |_, window, cx| on_navigate(Page::Statistics, window, cx)
+                }),
+        )
         .child(nav_item(
             "profile-menu-continue",
             CONTINUE_WATCHING_LABEL,

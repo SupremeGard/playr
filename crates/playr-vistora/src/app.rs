@@ -64,6 +64,7 @@ pub struct VistoraView {
     pub(crate) page: Page,
     pub(crate) focus: FocusHandle,
     pub(crate) avatar_focus: FocusHandle,
+    pub(crate) profile_menu_focus: FocusHandle,
     pub(crate) details_back_focus: FocusHandle,
     pub(crate) navigation: NavigationHistory,
     pub(crate) env_reduce_motion: bool,

@@ -342,11 +342,16 @@ impl VistoraView {
         self.avatar_focus.focus(window, cx);
     }
 
-    pub(crate) fn toggle_profile_menu(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_profile_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.profiles_ctl.pin_locked() {
             return;
         }
         self.palette_ctl.toggle_profile_menu();
+        if self.palette_ctl.profile_menu_open {
+            self.profile_menu_focus.focus(window, cx);
+        } else {
+            self.focus_avatar_trigger(window, cx);
+        }
         cx.notify();
     }
 }

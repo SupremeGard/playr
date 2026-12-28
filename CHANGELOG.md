@@ -37,6 +37,10 @@ API breaks explicitly.
 
 ### Fixed
 
+- VISTORA's avatar menu now moves keyboard focus to its first item (Activity
+  and stats) when opened from the avatar trigger, so Tab stays in the menu
+  instead of traversing the whole page, and closing the menu returns focus to
+  the avatar trigger.
 - VISTORA now closes Wayland windows with open popups by backporting upstream
   `gpui-fast-linux 0.1.22` commit `4fa7df6f51` into `vendor/gpui-fast-linux`,
   avoiding the `RefCell already borrowed` teardown panic while closing a
