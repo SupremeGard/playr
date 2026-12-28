@@ -11,8 +11,10 @@ Last updated: 2026-12-28
   approved H4 fix (implemented 2026-12-28; see Stage 3f H4 and
   `docs/maintainability/evidence/h4/verification.md`), approved H4 lockout follow-up
   (implemented 2026-12-28; see Stage 3f H4 lockout and
-  `docs/maintainability/evidence/h4-lockout/verification.md`), approved H3 fix (implemented
-  2026-12-28; see High H3 and `docs/maintainability/evidence/h3/verification.md`), approved
+  `docs/maintainability/evidence/h4-lockout/verification.md`), approved H3 fix and
+  `--list-formats` follow-up (implemented 2026-12-28; see High H3,
+  `docs/maintainability/evidence/h3/verification.md`, and
+  `docs/maintainability/evidence/h3-list-formats/verification.md`), approved
   H2 fix (implemented 2026-12-28; see High H2 and
   `docs/maintainability/evidence/h2/verification.md`), and approved H1 fix (implemented
   2026-12-28; see High H1 and `docs/maintainability/evidence/h1/verification.md`). Every
@@ -1130,6 +1132,15 @@ None found.
   resolved URLs as before. Dry-run paths that intentionally skip external probes
   remain dry-run. N1-N3 and all other findings remain unfixed (H1 was fixed separately
   later). Evidence: `docs/maintainability/evidence/h3/verification.md`.
+- Follow-up approved and implemented 2026-12-28: `--list-formats` now reuses the
+  skip-ytdlp predicate/moderation helper from `decide`. Probed remote URLs run the same
+  probe and moderation gate as play before listing (probe failure or adult resolved URL
+  blocks with existing error/exit-code semantics; outdated yt-dlp heal/re-probe is
+  preserved). Local files, non-URLs, direct media URLs, local-host URLs, and `--no-ytdlp`
+  targets skip probing, keep current listing behavior, and are checked by name and URL
+  only. `docs/REFERENCE.md` and `README.md` document that limitation for `--list-formats`
+  and for the same targets on other commands. Evidence:
+  `docs/maintainability/evidence/h3-list-formats/verification.md`.
 - File: `src/run/moderation.rs:265-267`, `src/run/playback.rs:67-74,86-89,167-172,188-201,211-216`.
 - Problem: `gate_best_effort_probe` maps any probe error to `Ok(())`; `decide` maps non-
   `Unsupported` probe error to `Merge`; `--download` and `--pipe` rely on the same best-effort

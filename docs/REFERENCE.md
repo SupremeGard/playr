@@ -52,7 +52,7 @@ extension is treated as a title. Prefix a path with `./` or pass
 | `--to <DIR>` | Destination directory for `--download`. |
 | `--print-url` | Print the resolved stream URL and exit. Exits 2 if separate streams need merging. |
 | `--serve` | Serve the target and print the URL on line 1 and `PID <n>` on line 2. |
-| `-F, --list-formats` | Show `yt-dlp` formats for the target. |
+| `-F, --list-formats` | Show `yt-dlp` formats for the target. Probed remote URLs use the same moderation gate as play; local files, direct media URLs, and `--no-ytdlp` skip probing and are checked by name and URL only. |
 | `--pipe` | Pipe media to the player's stdin; seeking is unavailable. |
 | `--no-ytdlp` | Treat the target as direct media. |
 | `--no-search` | Do not treat a bare word as a title. |
@@ -92,6 +92,18 @@ extension is treated as a title. Prefix a path with `./` or pass
 | `1` | Runtime failure: player, download, I/O, torrent, metadata timeout, size limit, disk space, or tool failure. |
 | `2` | Usage error: incompatible flags, invalid values, missing history for `--next`/`--continue`, VPN gate down, invalid backup, and similar. |
 | `3` | Unsupported target, no playable match, series finished, no verified next episode, or moderation block. |
+
+### Moderation
+
+Strict adult-content moderation checks target names and URLs. Local files, direct
+media URLs, local-host URLs, and targets passed with `--no-ytdlp` are checked by
+name and URL only and are not probed or content-inspected on any command. For
+probed remote URLs, `--download`, `--pipe`, normal play, and `--serve` probe and
+check the resolved URL before acting (dry-run paths that intentionally skip
+probes remain dry-run). `--list-formats` uses the same probe and moderation gate
+for probed remote URLs before listing formats; probe failures and blocked
+resolved URLs stop the command. The skipped-probe targets keep working when
+their name and URL pass moderation, but their contents are not inspected.
 
 ## VISTORA reference
 
@@ -339,6 +351,7 @@ Known packaging limits: VISTORA artifacts are unsigned bare `.tar.gz` or `.zip` 
 - **No DRM support.** Only sources `yt-dlp` supports, direct media URLs, local files, and catalog matches.
 - **VPN gate scope:** the gate checks interface names and active routes, but player sessions are checked at startup, and `--allow-no-vpn` leaves magnet traffic unprotected. BEP-52 v2-only magnets are unsupported.
 - **Remote size policy:** the 30 GiB cap is enforced from advertised sizes and metadata probes; unknown-size direct `.mp4` playback and remote length changes after preflight remain edge cases.
+- **Moderation coverage:** moderation checks names and URLs, not media contents. Local files, direct media URLs, local-host URLs, and targets passed with `--no-ytdlp` are checked by name and URL only and are not probed or content-inspected. `--list-formats` goes through the same probe and resolved-URL moderation gate as play for probed remote URLs; the skipped-probe targets remain name/URL-only checked.
 - **VISTORA WebView:** Linux requires X11/XWayland for the WebView player; unsupported containers and codecs rely on explicit external-player fallback. Progressive HDR and 4K software decode can be CPU-heavy and may start with a brief black frame while first fragments arrive. Some pages outside the redesigned shell keep legacy styling.
 - **VISTORA native player:** Linux, macOS, and Windows builds exist. On Linux Wayland uses EGL/libmpv OpenGL zero-copy surface presentation with hardware decode; EGL/libwayland-egl must be installed and full GPU setup failures fall back to software at creation. X11-only Linux, macOS, and Windows use the GPUI dynamic-texture software presentation baseline; macOS/Windows runtime smoke, hardware decode behavior, and performance remain unverified on this Linux host and await real runner proof. Linux X11-only desktops still show the large-window latency residual.
 - **Profiles:** PINs lock the UI only; JSON state is not encrypted and filesystem access can bypass, remove, or change a PIN or corrupt profile metadata. Damaged PIN metadata fails closed and can be reset via the confirmed Settings → Profiles action or by fixing profile.json manually. Throttling is in memory. TMDB keys are stored in owner-only settings.

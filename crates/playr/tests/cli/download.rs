@@ -165,7 +165,8 @@ fn list_formats_prints_captured_output_on_success() {
     let ytdlp = script(
         dir.path(),
         "fake-ytdlp",
-        "echo '137 mp4 1920x1080'\necho 'WARNING: format note' >&2\nexit 0",
+        "for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'https://cdn.example.com/films/Sintel.mp4'; exit 0; fi; done\n\
+         echo '137 mp4 1920x1080'\necho 'WARNING: format note' >&2\nexit 0",
     );
 
     playr()
@@ -209,7 +210,8 @@ fn list_formats_generic_failure_keeps_generic_message_and_replays_stderr() {
     let ytdlp = script(
         dir.path(),
         "fake-ytdlp",
-        "echo 'ERROR:boom-listing' >&2\nexit 1",
+        "for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'https://cdn.example.com/films/Sintel.mp4'; exit 0; fi; done\n\
+         echo 'ERROR:boom-listing' >&2\nexit 1",
     );
 
     playr()
@@ -283,8 +285,11 @@ fn download_heals_outdated_and_retries_once() {
 #[test]
 fn list_formats_heals_outdated_and_retries_once() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let (bin, data_home, url, sha256) =
-        heal_setup(dir.path(), "echo 'healed-format 137 mp4'\nexit 0");
+    let (bin, data_home, url, sha256) = heal_setup(
+        dir.path(),
+        "for a in \"$@\"; do if [ \"$a\" = \"-g\" ]; then echo 'https://cdn.example.com/films/Sintel.mp4'; exit 0; fi; done\n\
+         echo 'healed-format 137 mp4'\nexit 0",
+    );
 
     playr()
         .env("XDG_DATA_HOME", &data_home)

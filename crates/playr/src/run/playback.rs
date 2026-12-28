@@ -50,18 +50,7 @@ pub(super) fn play_inner(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Op
         start_secs,
     } = *input;
     if cli.list_formats {
-        super::setup::ensure_ytdlp(cli, ytdlp)?;
-        return match ytdlp.formats(target) {
-            Ok(()) => Ok(None),
-            Err(Error::YtDlpFailed { detail }) if crate::ytdlp::is_outdated(&detail) => {
-                if heal_outdated(cli, ytdlp, &detail)? {
-                    ytdlp.formats(target).map(|()| None)
-                } else {
-                    Err(Error::YtDlpFailed { detail })
-                }
-            }
-            Err(error) => Err(error),
-        };
+        return list_formats(ytdlp, cli, spec, target);
     }
 
     if cli.download {
@@ -140,6 +129,43 @@ pub(super) fn play_inner(ytdlp: &mut YtDlp, input: &PlayTarget<'_>) -> Result<Op
         }
     }
 }
+fn list_formats(
+    ytdlp: &mut YtDlp,
+    cli: &Cli,
+    spec: &FormatSpec,
+    target: &str,
+) -> Result<Option<u64>> {
+    let skip_ytdlp = skip_ytdlp_target(cli, target)?;
+    super::setup::ensure_ytdlp(cli, ytdlp)?;
+    if !skip_ytdlp {
+        probe_and_gate(cli, ytdlp, target, &spec.probe())?;
+    }
+    match ytdlp.formats(target) {
+        Ok(()) => Ok(None),
+        Err(Error::YtDlpFailed { detail }) if crate::ytdlp::is_outdated(&detail) => {
+            if heal_outdated(cli, ytdlp, &detail)? {
+                if !skip_ytdlp {
+                    probe_and_gate(cli, ytdlp, target, &spec.probe())?;
+                }
+                ytdlp.formats(target).map(|()| None)
+            } else {
+                Err(Error::YtDlpFailed { detail })
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+fn skip_ytdlp_target(cli: &Cli, target: &str) -> Result<bool> {
+    let skip = is_existing_path(target)
+        || !is_url(target)
+        || cli.no_ytdlp
+        || is_direct_media(target)
+        || is_local_host(target);
+    if skip {
+        super::moderation::ensure_resolved_allowed(cli, target, None)?;
+    }
+    Ok(skip)
+}
 fn probe_and_gate(cli: &Cli, ytdlp: &mut YtDlp, target: &str, selector: &str) -> Result<Probe> {
     let probe = match ytdlp.probe_with_selector(target, selector) {
         Ok(probe) => probe,
@@ -181,14 +207,7 @@ pub(super) fn decide(
         return Ok(Source::Merge);
     }
 
-    let skip_ytdlp = is_existing_path(target)
-        || !is_url(target)
-        || cli.no_ytdlp
-        || is_direct_media(target)
-        || is_local_host(target);
-
-    if skip_ytdlp {
-        super::moderation::ensure_resolved_allowed(cli, target, None)?;
+    if skip_ytdlp_target(cli, target)? {
         return Ok(Source::Direct(target.to_string()));
     }
 

@@ -55,7 +55,10 @@ the Downloads capture comes from Stage 3b-1
 - **Safety:** strict adult-content moderation by default (operator override only
   with `PLAYR_MODERATION_ADMIN=1` plus `--allow-adult`), a fixed 30 GiB per-file
   remote video limit, loopback capability tokens, profile containment, and
-  backups with secrets stripped. No telemetry or accounts.
+  backups with secrets stripped. Moderation checks names and URLs only: local
+  files, direct media URLs, local-host URLs, and `--no-ytdlp` targets are not
+  content-inspected, and `--list-formats` uses the same probe and moderation
+  gate as play for probed remote URLs. No telemetry or accounts.
 - **VISTORA:** Home, Movies, TV shows, Search, My list, Continue Watching,
   History, Statistics, Local Library, Downloads, Settings, Details, Collection,
   and Player pages; NFO/artwork and optional TMDB/TVMaze metadata; profile-scoped
