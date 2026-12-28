@@ -93,6 +93,8 @@ impl VistoraView {
         reason = "boot wires every shell input, controller, and subscription in one constructor"
     )]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(feature = "native-player")]
+        super::player_backend::init_decode_override(var("PLAYR_VISTORA_HWDEC").ok().as_deref());
         let native_player_requested =
             boot_native_player_requested(var("PLAYR_VISTORA_NATIVE_PLAYER").ok().as_deref());
         let presentation = boot_presentation_mode(|name| var(name).ok());

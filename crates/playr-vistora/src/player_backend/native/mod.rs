@@ -42,6 +42,7 @@ use super::{
     PresentationMode, ProgressiveSourceLoad, ProgressiveState, SurfaceKind, SurfaceOpenOutcome,
     SurfaceOpenRequest, TrackSelection, plan_gpu_presentation,
 };
+pub(crate) use render::init_decode_override;
 use render::{
     FrameMailbox, RenderBackend, frame_signal_channel, gpu_decode_mode, platform_decode_mode,
 };

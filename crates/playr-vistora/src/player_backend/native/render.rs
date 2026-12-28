@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -65,6 +65,7 @@ pub(crate) fn decode_mode_from_override(value: Option<&str>) -> Option<DecodeMod
     }
 }
 
+#[cfg(test)]
 pub(crate) fn decode_mode_with_override(default: DecodeMode, value: Option<&str>) -> DecodeMode {
     let overridden = decode_mode_from_override(value);
     if overridden.is_none()
@@ -79,17 +80,37 @@ pub(crate) fn decode_mode_with_override(default: DecodeMode, value: Option<&str>
     overridden.unwrap_or(default)
 }
 
-fn decode_mode_from_env(default: DecodeMode) -> DecodeMode {
-    decode_mode_with_override(default, std::env::var(HWDEC_ENV).ok().as_deref())
+static DECODE_MODE_OVERRIDE: OnceLock<Option<DecodeMode>> = OnceLock::new();
+
+pub(crate) fn init_decode_override(value: Option<&str>) {
+    let overridden = decode_mode_from_override(value);
+    if overridden.is_none()
+        && let Some(value) = value.filter(|value| !value.trim().is_empty())
+    {
+        tracing::warn!(
+            env = HWDEC_ENV,
+            value = %value,
+            "ignoring unknown native hardware decode override"
+        );
+    }
+    let _ = DECODE_MODE_OVERRIDE.set(overridden);
+}
+
+fn decode_mode_from_stored_override(default: DecodeMode) -> DecodeMode {
+    DECODE_MODE_OVERRIDE
+        .get()
+        .copied()
+        .flatten()
+        .unwrap_or(default)
 }
 
 pub(crate) fn platform_decode_mode() -> DecodeMode {
-    decode_mode_from_env(platform_decode_mode_default())
+    decode_mode_from_stored_override(platform_decode_mode_default())
 }
 
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn gpu_decode_mode() -> DecodeMode {
-    decode_mode_from_env(gpu_decode_mode_default())
+    decode_mode_from_stored_override(gpu_decode_mode_default())
 }
 
 #[derive(Debug, Default)]

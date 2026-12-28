@@ -23,7 +23,9 @@ use super::state::player_ui_state::{
     SubtitleStyle, TrackId, TransportCapabilities, VideoAdjustments, sanitize_audio_delay,
 };
 #[cfg(feature = "native-player")]
-pub(crate) use native::{NativeBackend, PreviewDecodeRequest, PreviewWorker, PreviewWorkerOutput};
+pub(crate) use native::{
+    NativeBackend, PreviewDecodeRequest, PreviewWorker, PreviewWorkerOutput, init_decode_override,
+};
 pub(crate) use progressive_state::ProgressiveState;
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ use super::super::app::VistoraView;
 use super::super::app_helpers::toggle_autoplay_next_episode;
 use super::super::components;
 use super::super::pages;
+use super::super::services::downloads_service;
 use super::super::services::settings_service::{self, DiscoveryMode, SeedingPolicy};
 use super::super::state::player_ui_state::{
     SUBTITLE_OFFSET_STEP_SECS, SubtitleStyle, next_audio_channel_layout, next_audio_passthrough,
@@ -119,28 +120,24 @@ pub(super) fn build_transfer_settings_handlers(
             next_seeding_policy(settings_ctl.settings.seeding_policy);
     });
     let download_down = settings_handler(entity, |settings_ctl| {
-        settings_ctl.settings.download_limit_bps = playr::backend::download::adjust_rate_limit_bps(
+        settings_ctl.settings.download_limit_bps = downloads_service::adjust_rate_limit_bps(
             settings_ctl.settings.download_limit_bps,
             false,
         );
     });
     let download_up = settings_handler(entity, |settings_ctl| {
-        settings_ctl.settings.download_limit_bps = playr::backend::download::adjust_rate_limit_bps(
+        settings_ctl.settings.download_limit_bps = downloads_service::adjust_rate_limit_bps(
             settings_ctl.settings.download_limit_bps,
             true,
         );
     });
     let upload_down = settings_handler(entity, |settings_ctl| {
-        settings_ctl.settings.upload_limit_bps = playr::backend::download::adjust_rate_limit_bps(
-            settings_ctl.settings.upload_limit_bps,
-            false,
-        );
+        settings_ctl.settings.upload_limit_bps =
+            downloads_service::adjust_rate_limit_bps(settings_ctl.settings.upload_limit_bps, false);
     });
     let upload_up = settings_handler(entity, |settings_ctl| {
-        settings_ctl.settings.upload_limit_bps = playr::backend::download::adjust_rate_limit_bps(
-            settings_ctl.settings.upload_limit_bps,
-            true,
-        );
+        settings_ctl.settings.upload_limit_bps =
+            downloads_service::adjust_rate_limit_bps(settings_ctl.settings.upload_limit_bps, true);
     });
     pages::settings::TransferSettingsHandlers {
         seeding_policy,

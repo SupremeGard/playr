@@ -185,7 +185,15 @@ impl SubtitleSearchClient {
         parse_search_response(&body)
     }
 
-    pub(crate) fn download_to_file(
+    pub(crate) fn download(
+        &self,
+        result: &SubtitleSearchResult,
+        cancel: &AtomicBool,
+    ) -> Result<DownloadedSubtitle, SubtitleSearchError> {
+        self.download_to_directory(result, &std::env::temp_dir(), cancel)
+    }
+
+    fn download_to_directory(
         &self,
         result: &SubtitleSearchResult,
         directory: &Path,

@@ -19,8 +19,8 @@ use playr::backend::download::{
 };
 pub(crate) use playr::backend::download::{
     DownloadProgress, DownloadState as EngineDownloadState, SeedingDecision, SeedingPolicy,
-    SharePlan, ShareProgress, ShareState, TorrentShareHandle, rate_limit_from_step,
-    rate_limit_step,
+    SharePlan, ShareProgress, ShareState, TorrentShareHandle, adjust_rate_limit_bps,
+    rate_limit_from_step, rate_limit_step,
 };
 pub(crate) use playr::backend::download::{
     LinkDownloadHandle, LinkDownloadOptions, TorrentDownloadHandle, TorrentDownloadOptions,
@@ -489,6 +489,30 @@ pub(crate) fn resolve_download_root(
         return home.join("Downloads").join("Vistora");
     }
     temp_dir.join("vistora-downloads")
+}
+
+#[must_use]
+pub(crate) fn expand_input_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = if let Some(rest) = trimmed.strip_prefix("~/") {
+        let home = std::env::var_os("HOME")?;
+        PathBuf::from(home).join(rest)
+    } else if trimmed == "~" {
+        PathBuf::from(std::env::var_os("HOME")?)
+    } else {
+        PathBuf::from(trimmed)
+    };
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    Some(path)
 }
 
 #[must_use]

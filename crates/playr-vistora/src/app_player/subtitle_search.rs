@@ -196,14 +196,13 @@ impl VistoraView {
         self.player_ctl
             .ui
             .begin_subtitle_download(result.file_name.clone());
-        let directory = std::env::temp_dir();
         let cancel_for_task = Arc::clone(&cancel);
         let result_for_task = result.clone();
         let result_for_finish = result;
         let task = cx.spawn(async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    client.download_to_file(&result_for_task, &directory, cancel_for_task.as_ref())
+                    client.download(&result_for_task, cancel_for_task.as_ref())
                 })
                 .await;
             let _ = this.update_in(cx, move |view, window, cx| {

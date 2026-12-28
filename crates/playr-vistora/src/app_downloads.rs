@@ -1077,7 +1077,7 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        let Some(source) = expand_input_path(trimmed) else {
+        let Some(source) = downloads_service::expand_input_path(trimmed) else {
             self.downloads_ctl.share_error =
                 Some("Use an absolute path or a ~/… path to share.".to_string());
             cx.notify();
@@ -1218,7 +1218,7 @@ impl VistoraView {
         };
         let raw = Self::raw_input_value(&self.downloads_ctl.export_input, cx);
         let trimmed = raw.trim();
-        let Some(destination) = expand_input_path(trimmed) else {
+        let Some(destination) = downloads_service::expand_input_path(trimmed) else {
             self.set_export_error("Enter an absolute .torrent export path", cx);
             return;
         };
@@ -1526,7 +1526,7 @@ impl VistoraView {
         } else {
             &mut self.settings_ctl.settings.upload_limit_bps
         };
-        *field = playr::backend::download::adjust_rate_limit_bps(*field, increase);
+        *field = downloads_service::adjust_rate_limit_bps(*field, increase);
         self.apply_transfer_limits();
         self.persist_settings_quiet(cx);
         cx.notify();
@@ -1984,29 +1984,6 @@ impl VistoraView {
         })
         .detach();
     }
-}
-
-fn expand_input_path(raw: &str) -> Option<PathBuf> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let path = if let Some(rest) = trimmed.strip_prefix("~/") {
-        let home = std::env::var_os("HOME")?;
-        PathBuf::from(home).join(rest)
-    } else if trimmed == "~" {
-        PathBuf::from(std::env::var_os("HOME")?)
-    } else {
-        PathBuf::from(trimmed)
-    };
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
-        return None;
-    }
-    Some(path)
 }
 
 fn new_download_from_classified(classified: ClassifiedDownload) -> Option<NewDownload> {

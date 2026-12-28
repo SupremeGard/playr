@@ -710,7 +710,7 @@ fn mock_server_end_to_end_search_download_and_write() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let downloaded = client
-        .download_to_file(&results[0], dir.path(), &cancel)
+        .download_to_directory(&results[0], dir.path(), &cancel)
         .expect("download succeeds");
     assert_eq!(downloaded.file_name, "Movie.2020.en.srt");
     assert_eq!(downloaded.path, dir.path().join("Movie.2020.en.srt"));
@@ -786,7 +786,7 @@ fn download_errors_map_status_size_and_empty_body() {
     );
     let client = SubtitleSearchClient::with_parts(&base, "key", Duration::from_secs(2));
     assert_eq!(
-        client.download_to_file(&result, dir.path(), &cancel),
+        client.download_to_directory(&result, dir.path(), &cancel),
         Err(SubtitleSearchError::Unauthorized)
     );
 
@@ -801,7 +801,7 @@ fn download_errors_map_status_size_and_empty_body() {
     );
     server.route("GET", "/cdn/empty.srt", MockResponse::bytes(Vec::new()));
     assert_eq!(
-        client.download_to_file(&result, dir.path(), &cancel),
+        client.download_to_directory(&result, dir.path(), &cancel),
         Err(SubtitleSearchError::EmptyFile)
     );
 
@@ -825,7 +825,7 @@ fn download_errors_map_status_size_and_empty_body() {
         ]),
     );
     assert_eq!(
-        client.download_to_file(&result, dir.path(), &cancel),
+        client.download_to_directory(&result, dir.path(), &cancel),
         Err(SubtitleSearchError::FileTooLarge(MAX_SUBTITLE_FILE_BYTES))
     );
     assert!(!dir.path().join("film.srt").exists());
