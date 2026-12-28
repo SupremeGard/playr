@@ -43,7 +43,7 @@ Last updated: 2026-12-28
 | 0.5 Urgent fixes | **SKIPPED per START.md** | No approved fixes; all Critical/High findings recorded with proposed fixes below. |
 | 1 Separate architecture | **DONE** | `crates/playr` + `crates/vistora`; root workspace manifest only; evidence in Stage 1 section and `docs/maintainability/evidence/stage1/verification.md`. |
 | 2a / 2b / 2c CLI cleanup | **DONE** | 2a help/dead-code cleanup, 2b security review (no fixes implemented per START.md), 2c deduplication/tests/docs; evidence in `docs/maintainability/evidence/stage2a/`, `stage2b/`, `stage2c/`. |
-| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e–3f NOT STARTED | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, and `stage3d/`. |
+| 3a–3f VISTORA cleanup | 3a **DONE**; 3b-1 **DONE**; 3b-2 **DONE**; 3c **DONE (review + docs only)**; 3d **DONE**; 3e **DONE**; 3f NOT STARTED | 3a moved inline player tests to `crates/vistora/src/pages/player/tests.rs`; 3b-1 extracted downloads helpers and tests; 3b-2 extracted remux/storage helpers and tests; 3c inventoried `.detach()` sites, verified lifecycle/cancellation/error findings, and updated architecture and created evidence only (no production code or fixes); 3d cached `ShortcutHints` (`Rc`) and skipped redundant WebView visibility updates with release microbenchmark before/after; 3e moved inline tests out of seven more oversized files, inspected dead-code allowances (none removed), and deferred boundary tightening; evidence in `docs/maintainability/evidence/stage3a/`, `stage3b-1/`, `stage3b-2/`, `stage3c/`, `stage3d/`, and `stage3e/`. |
 | 3.5 Rename to Visto | NOT STARTED | Plan + availability check required first. |
 | 4 Prove it works | NOT STARTED | |
 | 5 Make it easy to try | NOT STARTED | |
@@ -463,6 +463,60 @@ findings, and Stage 2b N1-N3 remain unfixed per `temp/START.md`. Evidence:
   under Xvfb. Not run: `vistora_redesign_ui`/`vistora_embedded_open` (untouched paths),
   macOS/Windows runners, GitHub Actions. No new bug or security findings. Next per plan:
   **Stage 3e** (dead code, split oversized files, tighten module boundaries).
+
+## Stage 3e: Dead code, file splits, module boundaries (DONE 2026-12-28)
+
+Scope: `crates/vistora` plus maintainability records. No UI, behavior, message, dependency,
+vendor, or unsafe/FFI changes. No bug or security fixes; H5, H6, M1-M4, all other Stage 0
+findings, and Stage 2b N1-N3 remain unfixed and approval-gated per `temp/START.md`.
+`scripts/`, `crates/playr`, and `temp/` were not modified. Evidence:
+`docs/maintainability/evidence/stage3e/verification.md`.
+
+- Moved the inline `#[cfg(test)] mod tests` bodies from seven oversized files into sibling
+  test-only files: `services/downloads_service.rs` -> `services/downloads_service/tests.rs`;
+  `services/playback/player_preferences.rs` -> `player_preferences/tests.rs`;
+  `services/playback/player_keymap.rs` -> `player_keymap/tests.rs`;
+  `player_backend/native/observed.rs` -> `observed/tests.rs`;
+  `services/playback/bookmarks.rs` -> `bookmarks/tests.rs`;
+  `pages/downloads.rs` -> `pages/downloads/tests.rs`;
+  `services/playback/capture.rs` -> `capture/tests.rs`. All declarations are
+  `#[cfg(test)] mod tests;`; all seven inline modules were plain `#[cfg(test)]`.
+  Module paths, test names, assertions, and fixtures are preserved: 97 moved tests
+  (27/13/12/11/12/9/13), including 11 `observed` tests compiled under `native-player`.
+- Raw line counts: total 10637 -> 6368 in the seven production files plus 4254 in the new
+  test files, a net -15 lines. The size-budget measured count is 844 files and 6009
+  production functions, +7 files for the test modules and no new production functions.
+- `downloads_service.rs` declares `mod tests;` beside `mod paths;`/`mod storage;` near the
+  top because the existing `scripts/size-budget.py` lexer stops tokenizing at the escaped
+  char literal `'\\'` at line 1045; the declaration placement keeps the test-only
+  exemption working without a script edit.
+- Dead code: no items removed. The audited allowances in `player_backend.rs`,
+  `state/player_ui_state/capture.rs`, and `services/playback/capture.rs` cover live
+  native-player and feature-test interfaces; temporarily removing them and running clippy
+  produced 0 dead-code warnings under `native-player` and `native-player,vistora-tests`,
+  and only expected native-only warnings in default/`vistora-tests` builds.
+  `components/sidebar.rs` `SelectHandler` is used at 30+ sites. All allowances and the
+  alias are kept.
+- Boundary tightening: all seven new test files are recognized test-only by both guard
+  indexes; `check_architecture.py` checked 744 files with 0 violations,
+  `size-budget.py` measured 844 files/6009 functions with unchanged `size-budget.toml`.
+  No further safe crates/vistora-only tightening was found: M1 backend re-exports
+  (`services/downloads_service.rs:14-22`, `state/downloads_state.rs:14-16`,
+  `services/profile/settings_service/mod.rs:13-14`,
+  `services/personalization/history_service.rs:12`), M2 `vistora-tests` hooks
+  (`state/search_state.rs`, `app_playback.rs`, and their hook modules), and M3 UI path
+  probe (`app_downloads.rs:78`) are deferred and approval-gated. Recorded script
+  proposals: extend guard `PATH_PROBE_METHODS` for M3; fix the size-budget lexer's
+  escaped char literal scan (also truncating architecture tokens after that line).
+- Verification (all PASS): fmt; clippy default and `vistora-tests`; default lib tests
+  (1635 passed, 3 ignored); `vistora-tests` lib tests (1857 passed, 3 ignored); filtered
+  native-player `observed` tests (11 passed); rustdoc `-D warnings`; architecture guard
+  (744 files, 0 violations); guard self-tests (40); size-budget (0/3 baseline, 844
+  files/6009 functions); size-budget self-tests (27); `git diff --check`.
+- No visible UI change; screenshots are not applicable and none were reused. Not run:
+  VISTORA UI integration suites and real-window launch, macOS/Windows runners, GitHub
+  Actions. No new bug or security findings. Next per plan: **Stage 3f** (PIN security
+  audit and proposed fixes only).
 
 ## Stage 0: Executive summary
 
@@ -974,8 +1028,9 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
 - Stage 5 behavior/error-message changes.
 - Stage 2b review, Stage 2c cleanup, Stage 3a player-test extraction, Stage 3b-1 downloads
   extraction, Stage 3b-2 remux/storage complexity extraction, Stage 3c `.detach()` task
-  lifecycle/cancellation/error review (docs-only, no fixes), and Stage 3d rendering
-  performance caching/measurement are complete; all Stage 2b findings (including N1-N3),
-  Stage 3c findings 3c-1 to 3c-4, and Stage 0 findings (H5, H6, M4, L12, L14 included)
-  remain unfixed per START.md and await approval. Next per plan: **Stage 3e** (dead code,
-  oversized file/test splits, module boundaries).
+  lifecycle/cancellation/error review (docs-only, no fixes), Stage 3d rendering
+  performance caching/measurement, and Stage 3e dead-code review, test-module splits, and
+  boundary notes are complete; all Stage 2b findings (including N1-N3), Stage 3c findings
+  3c-1 to 3c-4, and Stage 0 findings (H5, H6, M4, L12, L14 included) remain unfixed per
+  START.md and await approval. Next per plan: **Stage 3f** (PIN security audit and
+  proposed fixes only).
