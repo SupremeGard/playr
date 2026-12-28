@@ -523,7 +523,7 @@ fn reconcile_snapshot_tracks(state: &mut PlayerUiState, snapshot: &PlayerSnapsho
     snapshot_tracks_have_subtitles
 }
 
-fn reconcile_snapshot_secondary_subtitle(
+const fn reconcile_snapshot_secondary_subtitle(
     state: &mut PlayerUiState,
     secondary_subtitle: SecondarySubtitleSnapshot,
 ) {

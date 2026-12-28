@@ -1,5 +1,14 @@
 //! Background torrent and yt-dlp link downloads for frontend consumers.
 
+#![cfg_attr(
+    not(feature = "frontend-api"),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "root-only test builds compile the frontend download API without its GUI consumer"
+    )
+)]
+
 mod delete;
 mod link;
 mod parse;

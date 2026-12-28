@@ -587,7 +587,7 @@ impl TorrentShareHandle {
 /// # Errors
 ///
 /// Always returns [`ShareError::EngineDisabled`] in builds without the engine.
-pub fn start_share(
+pub const fn start_share(
     _plan: &SharePlan,
     _options: &ShareStartOptions<'_>,
 ) -> Result<TorrentShareHandle, ShareError> {
@@ -600,7 +600,7 @@ pub fn start_share(
 /// # Errors
 ///
 /// Always returns [`ShareError::EngineDisabled`] in builds without the engine.
-pub fn start_torrent_seed(
+pub const fn start_torrent_seed(
     _torrent_bytes: &[u8],
     _output_folder: &Path,
     _options: &ShareStartOptions<'_>,

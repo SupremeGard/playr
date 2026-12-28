@@ -53,37 +53,7 @@ impl NativeSession {
         }
         let previous_plan = self.applied_video_plan.clone();
         let outcome = {
-            let mpv = &self.mpv;
-            let mut callbacks = VideoPlanCallbacks::new(
-                |mode: DecodeMode| match mpv.set_property_string("hwdec", mode.hwdec()) {
-                    Ok(()) => {
-                        tracing::info!(
-                            hwdec = mode.hwdec(),
-                            "native video decode mode changed for video adjustments"
-                        );
-                        true
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            hwdec = mode.hwdec(),
-                            "native video hwdec update failed"
-                        );
-                        false
-                    }
-                },
-                |filters: &str| match mpv.set_property_string("vf", filters) {
-                    Ok(()) => true,
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            filters = %filters,
-                            "native video filter chain rejected"
-                        );
-                        false
-                    }
-                },
-            );
+            let mut callbacks = video_plan_callbacks(&self.mpv);
             reconcile_video_plan(
                 self.base_decode_mode,
                 self.active_decode_mode,
@@ -259,4 +229,39 @@ impl NativeSession {
         self.video_adjustments = adjustments.sanitized();
         self.apply_video_plan();
     }
+}
+
+fn video_plan_callbacks(
+    mpv: &super::super::ffi::Mpv,
+) -> VideoPlanCallbacks<impl FnMut(DecodeMode) -> bool + '_, impl FnMut(&str) -> bool + '_> {
+    VideoPlanCallbacks::new(
+        |mode: DecodeMode| match mpv.set_property_string("hwdec", mode.hwdec()) {
+            Ok(()) => {
+                tracing::info!(
+                    hwdec = mode.hwdec(),
+                    "native video decode mode changed for video adjustments"
+                );
+                true
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    hwdec = mode.hwdec(),
+                    "native video hwdec update failed"
+                );
+                false
+            }
+        },
+        |filters: &str| match mpv.set_property_string("vf", filters) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    filters = %filters,
+                    "native video filter chain rejected"
+                );
+                false
+            }
+        },
+    )
 }

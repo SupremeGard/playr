@@ -61,12 +61,12 @@ impl TorrentDownloadHandle {
         self.shared.set_paused(true);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "embedded-torrent"))]
     pub(super) fn request_cancel_for_test(&self) {
         self.shared.request_cancel();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "embedded-torrent"))]
     pub(super) fn request_stop_for_test(&self) {
         self.shared.request_stop();
     }
@@ -485,25 +485,26 @@ fn run_torrent_monitor(
             state.applied_pause = want_pause;
             state.rates.reset_time();
         }
-        let stats = torrent.stats();
-        if let Some(detail) = torrent_state_error(&stats) {
+        let torrent_stats = torrent.stats();
+        if let Some(detail) = torrent_state_error(&torrent_stats) {
             return TorrentMonitorExit::Failed(detail);
         }
         if matches!(
-            stats.state,
+            torrent_stats.state,
             librqbit::TorrentStatsState::Initializing { .. }
         ) {
-            state
-                .shared
-                .update_checking(stats.progress_bytes, stats.total_bytes.max(state.file_len));
+            state.shared.update_checking(
+                torrent_stats.progress_bytes,
+                torrent_stats.total_bytes.max(state.file_len),
+            );
             std::thread::sleep(Duration::from_millis(50));
             continue;
         }
-        let finished = stats.finished;
-        update_torrent_progress(state, &stats);
+        let finished = torrent_stats.finished;
+        update_torrent_progress(state, &torrent_stats);
         if finished {
             if !state.completed {
-                if let Err(detail) = verify_completed_file(&stats, state) {
+                if let Err(detail) = verify_completed_file(&torrent_stats, state) {
                     return TorrentMonitorExit::Failed(detail);
                 }
                 cleanup_unselected_placeholders(state.output_dir, state.unselected_paths);
@@ -529,9 +530,9 @@ fn recheck_torrent_vpn(params: &TorrentWorkerParams, last_vpn: &mut Instant) -> 
 }
 
 #[cfg(feature = "embedded-torrent")]
-fn torrent_state_error(stats: &librqbit::TorrentStats) -> Option<String> {
-    matches!(stats.state, librqbit::TorrentStatsState::Error).then(|| {
-        let detail = stats
+fn torrent_state_error(torrent_stats: &librqbit::TorrentStats) -> Option<String> {
+    matches!(torrent_stats.state, librqbit::TorrentStatsState::Error).then(|| {
+        let detail = torrent_stats
             .error
             .as_deref()
             .unwrap_or("torrent engine reported an error");
@@ -541,12 +542,12 @@ fn torrent_state_error(stats: &librqbit::TorrentStats) -> Option<String> {
 
 #[cfg(feature = "embedded-torrent")]
 fn verify_completed_file(
-    stats: &librqbit::TorrentStats,
+    torrent_stats: &librqbit::TorrentStats,
     state: &TorrentMonitorState<'_>,
 ) -> Result<(), String> {
     let reported_have = usize::try_from(state.file_index)
         .ok()
-        .and_then(|index| stats.file_progress.get(index))
+        .and_then(|index| torrent_stats.file_progress.get(index))
         .copied();
     if let Some(detail) = completion_error(state.file_path, state.file_len, reported_have) {
         return Err(format!(
@@ -557,23 +558,26 @@ fn verify_completed_file(
 }
 
 #[cfg(feature = "embedded-torrent")]
-fn update_torrent_progress(state: &mut TorrentMonitorState<'_>, stats: &librqbit::TorrentStats) {
+fn update_torrent_progress(
+    state: &mut TorrentMonitorState<'_>,
+    torrent_stats: &librqbit::TorrentStats,
+) {
     let applied_pause = state.applied_pause;
-    let (download_bps, upload_bps) = state.rates.sample(stats, applied_pause);
+    let (download_bps, upload_bps) = state.rates.sample(torrent_stats, applied_pause);
     let peers = if applied_pause {
         None
     } else {
-        stats
+        torrent_stats
             .live
             .as_ref()
             .map(|live| usize::try_from(live.snapshot.peer_stats.live).unwrap_or(usize::MAX))
     };
-    let total_bytes = if stats.total_bytes == 0 {
+    let total_bytes = if torrent_stats.total_bytes == 0 {
         state.file_len
     } else {
-        stats.total_bytes
+        torrent_stats.total_bytes
     };
-    let finished = stats.finished;
+    let finished = torrent_stats.finished;
     let download_state = if applied_pause {
         DownloadState::Paused
     } else if finished {
@@ -583,11 +587,11 @@ fn update_torrent_progress(state: &mut TorrentMonitorState<'_>, stats: &librqbit
     };
     state.shared.update_while_active(|progress| {
         progress.state = download_state;
-        progress.progress_bytes = stats.progress_bytes;
+        progress.progress_bytes = torrent_stats.progress_bytes;
         progress.total_bytes = total_bytes;
         progress.download_bps = if finished { 0 } else { download_bps };
         progress.upload_bps = upload_bps;
-        progress.uploaded_bytes = stats.uploaded_bytes;
+        progress.uploaded_bytes = torrent_stats.uploaded_bytes;
         progress.peers = peers;
         progress.file_index = Some(state.file_index);
         progress.file_len = Some(state.file_len);

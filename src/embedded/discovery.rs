@@ -1,45 +1,49 @@
 #[cfg(any(feature = "embedded-torrent", test))]
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
+#[cfg(feature = "embedded-torrent")]
+use std::net::{IpAddr, Ipv4Addr};
+#[cfg(feature = "embedded-torrent")]
 use std::path::{Path, PathBuf};
 
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 use serde_json::{Map, Value};
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 use tracing::debug;
 
-#[cfg(any(feature = "embedded-torrent", test))]
+use crate::torrent::discovery::DiscoveryMode;
+#[cfg(feature = "embedded-torrent")]
+use crate::torrent::discovery::TorrentDiscoveryConfig;
+#[cfg(feature = "embedded-torrent")]
 use crate::torrent::trackers;
 
-use crate::torrent::discovery::{DiscoveryMode, TorrentDiscoveryConfig};
-
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 const NETWORK_STATE_FILE: &str = "torrent-network.json";
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 const DHT_STATE_FILE: &str = "dht.json";
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 pub(crate) const DEFAULT_PUBLIC_LISTEN_PORT: u16 = 42413;
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 const PUBLIC_LISTEN_PORT_ATTEMPTS: u16 = 16;
 
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 #[must_use]
 pub(crate) fn dht_state_path(state_dir: &Path) -> PathBuf {
     state_dir.join(DHT_STATE_FILE)
 }
 
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 #[must_use]
 pub(crate) fn network_state_path(state_dir: &Path) -> PathBuf {
     state_dir.join(NETWORK_STATE_FILE)
 }
 
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 #[must_use]
 pub(crate) fn effective_trackers(mode: DiscoveryMode, magnet: &str) -> Vec<String> {
     trackers::effective_trackers(mode, magnet)
 }
 
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 #[must_use]
 pub(crate) fn probe_magnet(mode: DiscoveryMode, magnet: &str) -> String {
     trackers::probe_magnet(mode, magnet)
@@ -58,7 +62,7 @@ pub(crate) fn filter_initial_peers(mode: DiscoveryMode, peers: &[SocketAddr]) ->
     }
 }
 
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 #[must_use]
 pub(crate) fn load_persisted_listen_port(path: &Path) -> Option<u16> {
     let text = std::fs::read_to_string(path).ok()?;
@@ -71,7 +75,7 @@ pub(crate) fn load_persisted_listen_port(path: &Path) -> Option<u16> {
     (port != 0).then_some(port)
 }
 
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 pub(crate) fn save_persisted_listen_port(path: &Path, port: u16) -> std::io::Result<()> {
     if port == 0 {
         return Ok(());
@@ -92,13 +96,13 @@ pub(crate) fn save_persisted_listen_port(path: &Path, port: u16) -> std::io::Res
     )
 }
 
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 #[must_use]
 pub(crate) fn port_available(port: u16) -> bool {
     std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok()
 }
 
-#[cfg(any(feature = "embedded-torrent", test))]
+#[cfg(feature = "embedded-torrent")]
 #[must_use]
 pub(crate) fn select_listen_port(
     preferred: Option<u16>,
