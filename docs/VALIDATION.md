@@ -617,3 +617,78 @@ the end-of-series validation pass.
   name, and left 0 PipeWire sink inputs. Evidence: `/tmp/opencode/pr17.log`,
   `/tmp/opencode/pr17-*.png`. macOS/Windows Now Playing/SMTC adapters and
   runtime testing remain unverified; only Linux MPRIS is functional.
+
+### 2026-12-28 - Flick-borrow parity cleanup and final validation (PR-1 through PR-17)
+
+Final local validation on branch `chore/maintainability-pass` (cleanup code
+through `164d343`, dependency update `4570d1c`, plus this validation
+record; no remote push). The cleanup pass split size-budget offenders, kept
+architecture boundaries, restored player focus/root shortcut behavior
+across modals, woke auto-hidden player chrome on keyboard navigation, fixed
+tablet header geometry, and refreshed stale UI expectations.
+
+- `cargo fmt --all -- --check` and `git diff --check` - pass.
+- `python3 scripts/check_architecture.py` - 736 files, 0 violations;
+  `python3 scripts/test_check_architecture.py` - 40 pass.
+- `python3 scripts/size-budget.py` - 836 files / 5,974 functions, 0
+  violations (`file <= 1000` production lines, `function <= 100` lines,
+  `args <= 5`), baseline 0 files / 3 functions;
+  `python3 scripts/test_size_budget.py` - 27 pass.
+- Clippy `-D warnings` pass across the full matrix: root default,
+  no-default `--lib`, no-default `frontend-api`, and `frontend-api`;
+  VISTORA default, `vistora-tests`, `native-player`, and
+  `native-player,vistora-tests`.
+- Library test matrix - pass: root default 661 lib + 110 CLI + 7 doctests,
+  no-default `--lib` 620, `frontend-api` 661, no-default `frontend-api` 620;
+  VISTORA 1,627 passed / 1 ignored default, 1,848 passed / 1 ignored
+  `vistora-tests`, 1,756 passed / 1 ignored `native-player`, and 1,978
+  passed / 1 ignored `native-player,vistora-tests`.
+- Headless UI integration suites - pass: `vistora_ui` (133.83s),
+  `vistora_player_fallback` (23.83s), default `vistora_embedded_open`
+  (20.27s), native-player `vistora_embedded_open` (19.42s), and
+  `vistora_redesign_ui` (615.43s).
+- `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked` and the same for
+  `-p playr-vistora` - pass. `cargo deny --workspace --all-features check`
+  passes after targeted lock updates: `cargo update -p zbus@6.6.0 --precise
+  6.9.0` moved the `notify-rust` `zbus` 6.x path to the patched 6.9.0
+  release, and `cargo update -p field-offset --precise 0.3.8` replaced the
+  yanked 0.3.6 required by `gtk 0.18.2`. The remaining narrow dated
+  exceptions are the existing `RUSTSEC-2026-0293` `ringbuf 0.4.8` exception
+  via `librqbit-utp`, and the newly disclosed `RUSTSEC-2026-0724`
+  malformed-D-Bus-header DoS exception for `zbus 5.19.0` (forced by the
+  direct pin and pinned `gpui-kit 0.13.0` transitive crates requiring
+  `^5.5`; fixed only in `zbus >=6.9.0`, exception expiry 2027-03-31).
+  `cargo machete` and the root dependency-tree isolation check - pass.
+  `scripts/generate_third_party_notices.py --check` - pass.
+- Script guards - pass: packaging 56, installers 19, playback tools 16,
+  notices check, `sh -n` for `scripts/install.sh` and
+  `packaging/vlc/install.sh`, and Lua tests 198 + 170 (`lua` 5.5.1; `lua5.4`
+  was unavailable on this host).
+- `cargo build --release -p playr-vistora --features native-player --locked`
+  - pass.
+- Live final release smoke in isolated `/tmp/opencode/final-run` state with
+  `/tmp/opencode/final-media/Test.Film.2026.mp4` and default native selection
+  (no player env override): keyboard navigation opened Home -> Details ->
+  Play and logged `native libmpv player selected`, native EGL/OpenGL 3.2
+  Wayland GPU presentation, VAAPI h264 1280x720 hardware decode, and
+  PipeWire AAC output. Display sleep inhibition logged cookie `170896988`
+  during playback and released on remote pause, then cookie `170896989` on
+  `Play` and released by `Stop`. MPRIS at
+  `org.mpris.MediaPlayer2.vistora` / `/org/mpris/MediaPlayer2` reported title
+  `Test Film`, album `Local Library`, track id
+  `/com/vistora/MediaPlayer2/Track/1`, length `12000000` us, `Playing` then
+  `Paused`; remote `Play`, `Pause`, `PlayPause`, `SetPosition` (5 s), `Seek`
+  (+2 s to 7 s), and `Stop` produced the expected `TogglePlay` / `SeekTo` /
+  `SeekBy` commands and positions. `Fullscreen` and `Escape` toggled the
+  player chrome live, and clean window close left 0 Vistora processes, no
+  MPRIS name owner, and 0 Vistora PipeWire nodes/sink inputs. Evidence:
+  `/tmp/opencode/final-live.log` and `/tmp/opencode/final-{home,details,playing,paused,fullscreen}.png`.
+- Remaining limitations unchanged: macOS/Windows cross-target compilation and
+  Now Playing/SMTC runtime are unverified locally; public DHT/tracker/UPnP/uTP
+  behavior is not live-verified on this host; Wayland GPUI clipboard image MIME
+  remains a platform limitation; the dated `ringbuf` and `zbus` advisory
+  exceptions remain in `deny.toml`. One intermediate live close attempt hit an
+  intermittent pinned `gpui-fast-linux 0.1.22` Wayland teardown panic
+  (`RefCell already borrowed`, `composition/wayland.rs:181`) after repeated
+  seek-drag cancel events; the final evidence run and two other closes exited
+  cleanly without a panic.
