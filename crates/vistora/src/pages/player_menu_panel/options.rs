@@ -29,6 +29,8 @@ pub(super) fn options_panel(
     placement: MenuPlacement,
     cx: &App,
 ) -> AnyElement {
+    let capture = capture_options_rows(model, on_command, cx);
+    let has_capture = !capture.is_empty();
     let mut children = vec![panel_header(
         HeaderSpec {
             title: "Playback options",
@@ -40,11 +42,14 @@ pub(super) fn options_panel(
         },
         cx,
     )];
+    children.extend(capture);
+    if has_capture {
+        children.push(separator(cx));
+    }
     children.extend(loop_options_rows(model, on_command, cx));
     children.extend(sleep_timer_options_rows(model, on_command, cx));
     children.extend(speed_options_rows(model, on_command, cx));
     children.extend(transport_options_rows(model, on_command, cx));
-    children.extend(capture_options_rows(model, on_command, cx));
     panel_root(
         "player-options-panel",
         "Playback options",
@@ -156,7 +161,7 @@ fn capture_options_rows(
     if !has_capture_controls && model.capture_note.is_none() {
         return Vec::new();
     }
-    let mut children = vec![separator(cx), section_label("Capture", cx)];
+    let mut children = vec![section_label("Capture", cx)];
     if model.screenshot_available {
         children.push(capture_screenshot_row(model, on_command, cx));
     }

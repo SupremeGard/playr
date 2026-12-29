@@ -339,6 +339,7 @@ impl VistoraView {
             shortcuts_overlay_focus,
             shortcuts_overlay_scroll: gpui_kit::ScrollHandle::new(),
             player_chrome_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
+            player_page_height: std::rc::Rc::new(std::cell::Cell::new(None)),
             player_seek_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             _subscriptions: inputs.subscriptions,
             search_debounce_task: None,

@@ -1,7 +1,9 @@
 pub(super) const MENU_WIDTH_PX: f32 = 300.0;
 pub(super) const MENU_MAX_HEIGHT_PX: f32 = 420.0;
+pub(super) const MENU_MIN_HEIGHT_PX: f32 = 120.0;
 pub(super) const MENU_HORIZONTAL_MARGIN_PX: f32 = 24.0;
 pub(super) const MENU_EDGE_PX: f32 = 16.0;
+pub(super) const MENU_TOP_PX: f32 = 8.0;
 pub(super) const MENU_GAP_PX: f32 = 8.0;
 pub(super) const MENU_PANEL_PADDING_REMS: f32 = 0.5;
 pub(super) const MENU_PANEL_RADIUS_REMS: f32 = 0.875;

@@ -41,6 +41,7 @@ use self::video::video_panel;
 struct MenuPlacement {
     chrome_height: Pixels,
     width: Pixels,
+    max_height: Pixels,
 }
 
 struct ActionRowSpec<'a> {
@@ -77,12 +78,24 @@ pub(crate) fn menu_elements(
     presentation: &PlayerPresentation,
     cx: &App,
 ) -> Vec<AnyElement> {
-    let placement = MenuPlacement {
-        chrome_height: presentation
-            .chrome_bounds
+    let chrome_height = presentation
+        .chrome_bounds
+        .get()
+        .map_or(px(0.), |bounds| bounds.size.height);
+    let bottom_offset = chrome_height + px(style::MENU_GAP_PX);
+    let max_height =
+        presentation
+            .page_height
             .get()
-            .map_or(px(0.), |bounds| bounds.size.height),
+            .map_or(px(style::MENU_MAX_HEIGHT_PX), |page_height| {
+                (page_height - bottom_offset - px(style::MENU_TOP_PX))
+                    .max(px(style::MENU_MIN_HEIGHT_PX))
+                    .min(px(style::MENU_MAX_HEIGHT_PX))
+            });
+    let placement = MenuPlacement {
+        chrome_height,
         width: panel_width(presentation),
+        max_height,
     };
     let panel = match model.kind {
         PlayerMenuKind::Tracks if model.subtitle_search_open => subtitle_search_panel(
@@ -173,7 +186,7 @@ fn panel_root(
         .right(px(style::MENU_EDGE_PX))
         .bottom(placement.chrome_height + px(style::MENU_GAP_PX))
         .w(placement.width)
-        .max_h(px(style::MENU_MAX_HEIGHT_PX))
+        .max_h(placement.max_height)
         .overflow_y_scroll()
         .rounded(rems(style::MENU_PANEL_RADIUS_REMS))
         .bg(cx.theme().popover)

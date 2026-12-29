@@ -74,6 +74,7 @@ pub(crate) struct PlayerPresentation {
     pub(crate) backdrop: VideoBackdrop,
     pub(crate) control_density: PlayerControlDensity,
     pub(crate) chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) page_height: Rc<Cell<Option<Pixels>>>,
     pub(crate) seek_bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) viewport_size: Size<Pixels>,
     pub(crate) overlay: PlayerOverlayPresentation,
@@ -100,8 +101,15 @@ pub(crate) fn render(
     if !overlay_present {
         chrome_bounds.set(None);
     }
+    let page_height_cell = Rc::clone(&presentation.page_height);
     let video = video_area(state, video_slot, &on_command, &presentation, cx);
-    let mut page = v_flex().relative().flex_1().h_full().min_h_0().w_full();
+    let mut page = v_flex()
+        .relative()
+        .flex_1()
+        .h_full()
+        .min_h_0()
+        .w_full()
+        .child(page_height_probe(page_height_cell));
     if presentation.backdrop == VideoBackdrop::Paint {
         page = page.bg(cx.theme().background);
     }
@@ -313,6 +321,21 @@ fn feedback_banner(state: &PlayerUiState, cx: &mut App) -> Option<AnyElement> {
             .child(pill)
             .into_any_element(),
     )
+}
+
+fn page_height_probe(page_height: Rc<Cell<Option<Pixels>>>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _cx| {
+            let height = bounds.size.height;
+            if page_height.get() != Some(height) {
+                page_height.set(Some(height));
+                window.request_animation_frame();
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 fn chrome_bounds_probe(chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {

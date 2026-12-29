@@ -76,6 +76,7 @@ pub struct VistoraView {
     pub(crate) shortcuts_overlay_focus: FocusHandle,
     pub(crate) shortcuts_overlay_scroll: gpui_kit::ScrollHandle,
     pub(crate) player_chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub(crate) player_page_height: Rc<Cell<Option<Pixels>>>,
     pub(crate) player_seek_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) _subscriptions: Vec<Subscription>,
     pub(crate) search_debounce_task: Option<Task<()>>,

@@ -128,6 +128,7 @@ impl VistoraView {
                 backdrop,
                 control_density,
                 chrome_bounds: std::rc::Rc::clone(&self.player_chrome_bounds),
+                page_height: std::rc::Rc::clone(&self.player_page_height),
                 seek_bar_bounds: std::rc::Rc::clone(&self.player_seek_bounds),
                 viewport_size: window.viewport_size(),
                 overlay,

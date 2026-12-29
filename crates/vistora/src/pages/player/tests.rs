@@ -105,6 +105,7 @@ impl Render for PlayerClipView {
                 backdrop: VideoBackdrop::Paint,
                 control_density: PlayerControlDensity::Regular,
                 chrome_bounds: Rc::clone(&self.chrome_bounds),
+                page_height: Rc::new(Cell::new(None)),
                 seek_bar_bounds: Rc::new(Cell::new(None)),
                 viewport_size: Size::new(px(1280.), px(720.)),
                 overlay: PlayerOverlayPresentation {
@@ -186,6 +187,7 @@ struct MenuHarness {
     state: PlayerUiState,
     menu: MenuPresentation,
     chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    page_height: Rc<Cell<Option<Pixels>>>,
     commands: Rc<RefCell<Vec<PlayerCommand>>>,
     title_input: Entity<InputState>,
     language_input: Entity<InputState>,
@@ -209,6 +211,7 @@ impl Render for MenuHarness {
                 backdrop: VideoBackdrop::Paint,
                 control_density: PlayerControlDensity::Regular,
                 chrome_bounds: Rc::clone(&self.chrome_bounds),
+                page_height: Rc::clone(&self.page_height),
                 seek_bar_bounds: Rc::new(Cell::new(None)),
                 viewport_size: Size::new(px(1280.), px(720.)),
                 overlay: PlayerOverlayPresentation {
@@ -253,9 +256,11 @@ fn open_menu_window(
         cx.set_reduce_motion(true);
     });
     let chrome_bounds = Rc::new(Cell::new(None));
+    let page_height = Rc::new(Cell::new(None));
     let commands = Rc::new(RefCell::new(Vec::new()));
     let mut view_slot = None;
     let chrome_for_view = Rc::clone(&chrome_bounds);
+    let page_height_for_view = Rc::clone(&page_height);
     let commands_for_view = Rc::clone(&commands);
     let initial_query = state.subtitle_search.query.clone();
     let initial_language = state.subtitle_search.language.clone();
@@ -279,6 +284,7 @@ fn open_menu_window(
             state,
             menu,
             chrome_bounds: chrome_for_view,
+            page_height: page_height_for_view,
             commands: commands_for_view,
             title_input,
             language_input,
@@ -3191,6 +3197,7 @@ struct PreviewHarness {
     state: PlayerUiState,
     overlay: PlayerOverlayPresentation,
     chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    page_height: Rc<Cell<Option<Pixels>>>,
     seek_bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     viewport_size: Size<Pixels>,
     focus: FocusHandle,
@@ -3207,6 +3214,7 @@ impl Render for PreviewHarness {
                 backdrop: VideoBackdrop::Paint,
                 control_density: PlayerControlDensity::Regular,
                 chrome_bounds: Rc::clone(&self.chrome_bounds),
+                page_height: Rc::clone(&self.page_height),
                 seek_bar_bounds: Rc::clone(&self.seek_bar_bounds),
                 viewport_size: self.viewport_size,
                 overlay: self.overlay.clone(),
@@ -3276,6 +3284,7 @@ fn open_preview_harness(
             state: preview_state(),
             overlay,
             chrome_bounds: Rc::new(Cell::new(None)),
+            page_height: Rc::new(Cell::new(None)),
             seek_bar_bounds: Rc::new(Cell::new(None)),
             viewport_size: window_size,
             focus: cx.focus_handle(),
@@ -4176,9 +4185,16 @@ fn gpui_options_panel_renders_capture_rows_and_notes() {
     cx.update_window(harness.handle.into(), |_, window, cx| {
         render_menu_frames(window, cx);
         assert_menu_id_visible(window, "player-options-panel");
-        scroll_panel_to(window, cx, "player-options-panel", "player-save-screenshot");
+        assert_menu_id_visible(window, "player-save-screenshot");
+        assert_menu_id_visible(window, "player-copy-frame");
+        assert_menu_id_visible(window, "player-menu-toggle-recording");
+        let viewport = window.viewport_size();
+        let panel = window.find("player-options-panel").bounds();
+        assert!(
+            panel.top() >= px(8.0) && panel.bottom() <= viewport.height,
+            "options panel stays inside the player page instead of clipping at the top; panel={panel:?} viewport={viewport:?}"
+        );
         assert_menu_label(window, "player-save-screenshot", "Save screenshot");
-        scroll_panel_to(window, cx, "player-options-panel", "player-copy-frame");
         assert_menu_label(window, "player-copy-frame", "Copy frame to clipboard");
         scroll_panel_to(
             window,
