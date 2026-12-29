@@ -7,7 +7,9 @@ use crate::app_profiles::test_support::{ShellHarness, open_shell, open_shell_wit
 use crate::pages::downloads::DownloadAction;
 use crate::pages::settings::ProfileAction;
 use crate::services::ProfileContext;
-use crate::services::downloads_service::test_support::{FakeOp, HandleProbe};
+use crate::services::downloads_service::test_support::{
+    BlockingOp, BlockingProbe, FakeOp, HandleProbe,
+};
 use crate::services::downloads_service::{
     self, DownloadEntry, DownloadKind, DownloadOrigin, DownloadProgress, DownloadStatus,
     EngineDownloadState, SeedingPolicy, ShareProgress, ShareState, TorrentSessionMeta,
@@ -79,6 +81,83 @@ fn finish_download_jobs(harness: &ShellHarness, cx: &mut TestAppContext) {
     cx.update(|cx| harness.view.read(cx).test_wait_for_download_jobs());
     cx.update(|cx| harness.view.read(cx).test_wake_download_waiters());
     cx.run_until_parked();
+}
+
+fn pump_download_runtime(harness: &ShellHarness, cx: &mut TestAppContext) {
+    for _ in 0..4 {
+        finish_download_jobs(harness, cx);
+        let active = cx.update(|cx| harness.view.read(cx).downloads_runtime.has_active_work());
+        if !active {
+            return;
+        }
+    }
+}
+
+const TEST_MAGNET_BAD: &str = "magnet:?xt=urn:btih:bad";
+
+fn magnet_test_entry(id: &str, status: DownloadStatus, folder: PathBuf) -> DownloadEntry {
+    let mut entry = test_entry(id, status, folder);
+    entry.origin = DownloadOrigin::Magnet {
+        magnet: TEST_MAGNET_BAD.to_string(),
+    };
+    entry
+}
+
+fn completed_download_progress(path: &Path, len: u64) -> DownloadProgress {
+    DownloadProgress {
+        state: EngineDownloadState::Completed,
+        progress_bytes: len,
+        total_bytes: len,
+        download_bps: 0,
+        upload_bps: 0,
+        uploaded_bytes: 0,
+        peers: None,
+        file_index: None,
+        file_len: Some(len),
+        file_path: Some(path.to_path_buf()),
+        error: None,
+    }
+}
+
+fn assert_no_active_work(view: &VistoraView, context: &str) {
+    assert!(
+        !view.downloads_runtime.has_active_work(),
+        "{context}: runtime still has active work"
+    );
+    assert_eq!(
+        view.downloads_runtime.active_ids(),
+        Vec::<String>::new(),
+        "{context}: active download ids remain"
+    );
+    assert_eq!(
+        view.downloads_runtime.seed_ids(),
+        Vec::<String>::new(),
+        "{context}: active seed ids remain"
+    );
+    assert_eq!(
+        view.downloads_runtime.share_ids(),
+        Vec::<String>::new(),
+        "{context}: active share ids remain"
+    );
+}
+
+fn assert_blocking_events_off_ui(probe: &BlockingProbe, context: &str) {
+    let violations = probe.violations();
+    assert!(
+        violations.is_empty(),
+        "{context} recorded blocking UI violations: {violations:?}"
+    );
+    let ui = probe.ui_thread_id();
+    let on_ui: Vec<_> = probe
+        .events()
+        .into_iter()
+        .filter(|event| event.thread == ui)
+        .map(|event| format!("{:?}@{}@{:?}", event.op, event.key, event.thread))
+        .collect();
+    assert!(
+        on_ui.is_empty(),
+        "{context} recorded blocking events on the UI thread: {on_ui:?}"
+    );
 }
 
 #[gpui_kit::test]
@@ -596,4 +675,679 @@ fn profile_switch_awaits_download_shutdown_and_saves_before_restart(cx: &mut Tes
     let loaded = downloads_service::load(&profile_ctx);
     assert_eq!(loaded.len(), 1, "old-profile downloads saved before switch");
     assert_eq!(loaded[0].id, id);
+}
+
+struct CompletionDownload {
+    _root: tempfile::TempDir,
+    id: &'static str,
+    folder: PathBuf,
+    video: PathBuf,
+    profile_ctx: ProfileContext,
+    completion: HandleProbe,
+    verify: BlockingProbe,
+    blocker: HandleProbe,
+}
+
+fn setup_completion_download(
+    cx: &mut TestAppContext,
+    harness: &ShellHarness,
+    id: &'static str,
+    label: &str,
+) -> CompletionDownload {
+    let root = tempfile::tempdir().expect("download root");
+    let (folder, video) = create_download_folder(root.path(), id);
+    let video_len = std::fs::metadata(&video).expect("video metadata").len();
+    let profile_ctx = cx
+        .update(|cx| harness.view.read(cx).profile_ctx().cloned())
+        .expect("profile ctx");
+    let completion = HandleProbe::new(label);
+    completion.set_download_progress(completed_download_progress(&video, video_len));
+    let verify_key = video.display().to_string();
+    let verify = BlockingProbe::new(
+        &format!("{label}-verify"),
+        BlockingOp::VerifiedCompletionStatus,
+        &verify_key,
+    );
+    verify.close_gate();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.downloads_ctl.download_root = root.path().to_path_buf();
+            view.downloads_ctl.insert_entry(magnet_test_entry(
+                id,
+                DownloadStatus::Downloading {
+                    progress_bytes: 0,
+                    total_bytes: video_len,
+                    download_bps: 0,
+                    upload_bps: 0,
+                    uploaded_bytes: 0,
+                    peers: None,
+                },
+                folder.clone(),
+            ));
+            view.test_attach_active_download(id, completion.clone(), true);
+            view.test_poll_downloads_once(cx);
+        });
+    });
+    verify.wait_for_entered(BlockingOp::VerifiedCompletionStatus, 1);
+
+    let blocker = HandleProbe::new(&format!("{label}-blocker"));
+    blocker.close_gate();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.test_attach_active_download("shutdown-blocker", blocker.clone(), true);
+        });
+    });
+    CompletionDownload {
+        _root: root,
+        id,
+        folder,
+        video,
+        profile_ctx,
+        completion,
+        verify,
+        blocker,
+    }
+}
+
+struct CancellationDownload {
+    _root: tempfile::TempDir,
+    id: &'static str,
+    folder: PathBuf,
+    video: PathBuf,
+    profile_ctx: ProfileContext,
+    stored: PathBuf,
+    cancel: HandleProbe,
+    blocker: HandleProbe,
+}
+
+fn setup_cancellation_download(
+    cx: &mut TestAppContext,
+    harness: &ShellHarness,
+    id: &'static str,
+    label: &str,
+) -> CancellationDownload {
+    let root = tempfile::tempdir().expect("download root");
+    let (folder, video) = create_download_folder(root.path(), id);
+    let profile_ctx = cx
+        .update(|cx| harness.view.read(cx).profile_ctx().cloned())
+        .expect("profile ctx");
+    let stored = write_stored_torrent(&profile_ctx, id);
+    let cancel = HandleProbe::new(label);
+    cancel.close_gate();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.downloads_ctl.download_root = root.path().to_path_buf();
+            let mut entry = magnet_test_entry(
+                id,
+                DownloadStatus::Downloading {
+                    progress_bytes: 0,
+                    total_bytes: 0,
+                    download_bps: 0,
+                    upload_bps: 0,
+                    uploaded_bytes: 0,
+                    peers: None,
+                },
+                folder.clone(),
+            );
+            entry.session.torrent_path = Some(stored.clone());
+            view.downloads_ctl.insert_entry(entry);
+            view.test_attach_active_download(id, cancel.clone(), true);
+        });
+    });
+    open_window_action(harness, cx, DownloadAction::Cancel(id.to_string()));
+    cx.run_until_parked();
+    cancel.wait_for_entered(FakeOp::Cancel, 1);
+    assert!(
+        cx.update(|cx| matches!(
+            harness
+                .view
+                .read(cx)
+                .downloads_ctl
+                .entry(id)
+                .map(|entry| &entry.status),
+            Some(DownloadStatus::Cancelling)
+        )),
+        "cancel marks the entry stopping while cleanup is in flight"
+    );
+
+    let blocker = HandleProbe::new(&format!("{label}-blocker"));
+    blocker.close_gate();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.test_attach_active_download("shutdown-blocker", blocker.clone(), true);
+        });
+    });
+    CancellationDownload {
+        _root: root,
+        id,
+        folder,
+        video,
+        profile_ctx,
+        stored,
+        cancel,
+        blocker,
+    }
+}
+
+fn request_quit(harness: &ShellHarness, cx: &mut TestAppContext) {
+    cx.update_window(harness.handle.into(), |_, _window, cx| {
+        harness.view.update(cx, VistoraView::quit_vistora);
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+}
+
+fn request_profile_switch(harness: &ShellHarness, cx: &mut TestAppContext) {
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.handle_profile_action(ProfileAction::Switch("bob".to_string()), window, cx);
+        });
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+}
+
+fn release_completion_verify(
+    harness: &ShellHarness,
+    cx: &mut TestAppContext,
+    verify: &BlockingProbe,
+    blocker: &HandleProbe,
+) {
+    verify.open_gate();
+    verify.wait_for_completed(BlockingOp::VerifiedCompletionStatus, 1);
+    blocker.wait_for_entered(FakeOp::StopPreservingFiles, 1);
+    finish_download_jobs(harness, cx);
+}
+
+fn release_cancel_cleanup(
+    harness: &ShellHarness,
+    cx: &mut TestAppContext,
+    cancel: &HandleProbe,
+    blocker: &HandleProbe,
+) {
+    cancel.open_gate();
+    cancel.wait_for_completed(FakeOp::Cancel, 1);
+    blocker.wait_for_entered(FakeOp::StopPreservingFiles, 1);
+    finish_download_jobs(harness, cx);
+}
+
+fn release_shutdown_blocker(
+    harness: &ShellHarness,
+    cx: &mut TestAppContext,
+    blocker: &HandleProbe,
+) {
+    blocker.open_gate();
+    blocker.wait_for_completed(FakeOp::StopPreservingFiles, 1);
+    cx.update(|cx| harness.view.read(cx).test_wait_for_download_shutdown());
+    cx.update(|cx| harness.view.read(cx).test_wake_download_waiters());
+    cx.run_until_parked();
+}
+
+fn assert_handles_off_ui(probe: &HandleProbe, blocker: &HandleProbe) {
+    assert_no_ui_violations(probe);
+    assert_no_ui_violations(blocker);
+    assert_events_off_ui(probe);
+    assert_events_off_ui(blocker);
+}
+
+fn entry_status(
+    harness: &ShellHarness,
+    cx: &mut TestAppContext,
+    id: &str,
+) -> Option<DownloadStatus> {
+    cx.update(|cx| {
+        harness
+            .view
+            .read(cx)
+            .downloads_ctl
+            .entry(id)
+            .map(|entry| entry.status.clone())
+    })
+}
+
+fn entry_is_removed(harness: &ShellHarness, cx: &mut TestAppContext, id: &str) -> bool {
+    cx.update(|cx| harness.view.read(cx).downloads_ctl.entry(id).is_none())
+}
+
+fn assert_completed_entry_contract(
+    entry: &DownloadEntry,
+    id: &str,
+    video: &PathBuf,
+    status_message: &str,
+    path_message: &str,
+    resume_message: &str,
+) {
+    assert_eq!(entry.id, id);
+    assert_eq!(entry.title, format!("Title {id}"));
+    assert!(
+        matches!(
+            &entry.status,
+            DownloadStatus::Completed { path } if path == video
+        ),
+        "{status_message}: {:?}",
+        entry.status
+    );
+    assert_eq!(
+        entry.session.completed_path.as_deref(),
+        Some(video.as_path()),
+        "{path_message}"
+    );
+    assert!(!entry.session.resume_on_load, "{resume_message}");
+}
+
+fn assert_quit_completion_reloaded(
+    cx: &mut TestAppContext,
+    reloaded: &ShellHarness,
+    id: &str,
+    folder: &Path,
+    video: &PathBuf,
+    profile_ctx: &ProfileContext,
+) {
+    let persisted = downloads_service::load(profile_ctx);
+    assert_eq!(
+        persisted.len(),
+        1,
+        "completed download must persist across reload: {persisted:?}"
+    );
+    assert_completed_entry_contract(
+        &persisted[0],
+        id,
+        video,
+        "persisted status is completed at the verified file path",
+        "persisted completed path matches the verified file",
+        "completed download must not auto-resume on reload",
+    );
+    assert!(video.exists(), "completed video remains on disk");
+    assert!(folder.is_dir(), "completed download folder remains on disk");
+
+    cx.update(|cx| {
+        let view = reloaded.view.read(cx);
+        assert_eq!(
+            view.downloads_ctl.entries.len(),
+            1,
+            "reloaded view holds the completed download"
+        );
+        let entry = view.downloads_ctl.entry(id).expect("reloaded entry");
+        assert_completed_entry_contract(
+            entry,
+            id,
+            video,
+            "reloaded status is completed at the verified file path",
+            "reloaded completed path matches the verified file",
+            "reloaded entry must not auto-resume",
+        );
+        assert_no_active_work(view, "reload after quit during completion");
+    });
+}
+
+fn assert_profile_switch_completion_reloaded(
+    cx: &mut TestAppContext,
+    reloaded: &ShellHarness,
+    old_ctx: &ProfileContext,
+    id: &str,
+    folder: &Path,
+    video: &PathBuf,
+) {
+    let new_ctx = cx
+        .update(|cx| reloaded.view.read(cx).profile_ctx().cloned())
+        .expect("new profile ctx");
+    assert_ne!(old_ctx, &new_ctx, "switch must target a different profile");
+    assert_eq!(
+        new_ctx.slug(),
+        Some("bob"),
+        "reload boots into switched profile"
+    );
+
+    let persisted = downloads_service::load(old_ctx);
+    assert_eq!(
+        persisted.len(),
+        1,
+        "old profile must retain the completed download across reload: {persisted:?}"
+    );
+    assert_completed_entry_contract(
+        &persisted[0],
+        id,
+        video,
+        "old profile persisted status is completed at the verified file path",
+        "old profile persisted completed path matches the verified file",
+        "old profile completed download must not auto-resume on reload",
+    );
+    let new_persisted = downloads_service::load(&new_ctx);
+    assert!(
+        new_persisted.is_empty(),
+        "new profile must not inherit old profile downloads: {new_persisted:?}"
+    );
+    assert!(
+        video.exists(),
+        "completed video remains on disk after switch"
+    );
+    assert!(
+        folder.is_dir(),
+        "completed download folder remains on disk after switch"
+    );
+
+    cx.update(|cx| {
+        let view = reloaded.view.read(cx);
+        assert!(
+            view.downloads_ctl.entries.is_empty(),
+            "new profile view must not load old profile downloads: {:?}",
+            view.downloads_ctl.entries
+        );
+        assert_eq!(view.profile_ctx(), Some(&new_ctx));
+        assert_no_active_work(view, "reload after profile switch during completion");
+    });
+}
+
+fn assert_cancelled_download_removed(folder: &Path, video: &Path, stored: &Path) {
+    assert!(!folder.exists(), "cancelled download folder is removed");
+    assert!(!video.exists(), "cancelled download video is removed");
+    assert!(
+        !stored.exists(),
+        "cancelled stored torrent state is removed"
+    );
+}
+
+fn assert_cancelled_download_stays_removed(folder: &Path, video: &Path, stored: &Path) {
+    assert!(
+        !folder.exists(),
+        "cancelled folder stays removed after reload"
+    );
+    assert!(
+        !video.exists(),
+        "cancelled video stays removed after reload"
+    );
+    assert!(
+        !stored.exists(),
+        "cancelled stored torrent state stays removed after reload"
+    );
+}
+
+fn assert_quit_cancellation_reloaded(
+    cx: &mut TestAppContext,
+    reloaded: &ShellHarness,
+    id: &str,
+    folder: &Path,
+    video: &Path,
+    stored: &Path,
+    profile_ctx: &ProfileContext,
+) {
+    let persisted = downloads_service::load(profile_ctx);
+    assert!(
+        persisted.is_empty(),
+        "cancelled download must not persist across reload: {persisted:?}"
+    );
+    assert_cancelled_download_stays_removed(folder, video, stored);
+    cx.update(|cx| {
+        let view = reloaded.view.read(cx);
+        assert!(
+            view.downloads_ctl.entry(id).is_none(),
+            "cancelled entry must not reload"
+        );
+        assert!(
+            view.downloads_ctl.entries.is_empty(),
+            "reloaded download list must be empty: {:?}",
+            view.downloads_ctl.entries
+        );
+        assert_no_active_work(view, "reload after quit during cancellation");
+    });
+}
+
+fn assert_profile_switch_cancellation_reloaded(
+    cx: &mut TestAppContext,
+    reloaded: &ShellHarness,
+    old_ctx: &ProfileContext,
+    id: &str,
+    folder: &Path,
+    video: &Path,
+    stored: &Path,
+) {
+    let new_ctx = cx
+        .update(|cx| reloaded.view.read(cx).profile_ctx().cloned())
+        .expect("new profile ctx");
+    assert_ne!(old_ctx, &new_ctx, "switch must target a different profile");
+    assert_eq!(
+        new_ctx.slug(),
+        Some("bob"),
+        "reload boots into switched profile"
+    );
+    let old_persisted = downloads_service::load(old_ctx);
+    assert!(
+        old_persisted.is_empty(),
+        "old profile must not persist the cancelled download across reload: {old_persisted:?}"
+    );
+    let new_persisted = downloads_service::load(&new_ctx);
+    assert!(
+        new_persisted.is_empty(),
+        "new profile must have no downloads across reload: {new_persisted:?}"
+    );
+    assert_cancelled_download_stays_removed(folder, video, stored);
+    cx.update(|cx| {
+        let view = reloaded.view.read(cx);
+        assert!(
+            view.downloads_ctl.entry(id).is_none(),
+            "cancelled entry must not reload in the new profile"
+        );
+        assert!(
+            view.downloads_ctl.entries.is_empty(),
+            "new profile reloaded download list must be empty: {:?}",
+            view.downloads_ctl.entries
+        );
+        assert_eq!(view.profile_ctx(), Some(&new_ctx));
+        assert_no_active_work(view, "reload after profile switch during cancellation");
+    });
+}
+
+#[gpui_kit::test]
+fn quit_during_completion_persists_completed_download_across_reload(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let CompletionDownload {
+        _root,
+        id,
+        folder,
+        video,
+        profile_ctx,
+        completion,
+        verify,
+        blocker,
+    } = setup_completion_download(cx, &harness, "qcom0001", "quit-completion");
+
+    request_quit(&harness, cx);
+    assert_eq!(
+        cx.update(|cx| harness.view.read(cx).test_quit_requests.get()),
+        0,
+        "quit waits for download shutdown"
+    );
+
+    release_completion_verify(&harness, cx, &verify, &blocker);
+    let status_while_shutdown_parked = entry_status(&harness, cx, id);
+    let quit_while_shutdown_parked = cx.update(|cx| harness.view.read(cx).test_quit_requests.get());
+    assert_blocking_events_off_ui(&verify, "completion verification");
+
+    release_shutdown_blocker(&harness, cx, &blocker);
+    assert!(
+        matches!(
+            &status_while_shutdown_parked,
+            Some(DownloadStatus::Completed { path }) if path == &video
+        ),
+        "completion callback must apply the verified file while shutdown is parked: {status_while_shutdown_parked:?}"
+    );
+    assert_eq!(
+        quit_while_shutdown_parked, 0,
+        "quit must stay pending while shutdown is parked"
+    );
+    assert_eq!(
+        cx.update(|cx| harness.view.read(cx).test_quit_requests.get()),
+        1,
+        "quit runs after download shutdown completes"
+    );
+    assert_handles_off_ui(&completion, &blocker);
+    drop(verify);
+
+    let closed = harness.close_view(cx);
+    let reloaded = closed.reopen(cx);
+    pump_download_runtime(&reloaded, cx);
+    assert_quit_completion_reloaded(cx, &reloaded, id, &folder, &video, &profile_ctx);
+}
+
+#[gpui_kit::test]
+fn profile_switch_during_completion_persists_completed_download_for_old_profile_across_reload(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_shell_with(cx, |root| {
+        profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    });
+    let CompletionDownload {
+        _root,
+        id,
+        folder,
+        video,
+        profile_ctx,
+        completion,
+        verify,
+        blocker,
+    } = setup_completion_download(cx, &harness, "pcom0001", "switch-completion");
+
+    let mut restart = cx.expect_restart();
+    request_profile_switch(&harness, cx);
+    let early_restart = restart.try_recv();
+    release_completion_verify(&harness, cx, &verify, &blocker);
+    let status_while_shutdown_parked = entry_status(&harness, cx, id);
+    let restart_while_shutdown_parked = restart.try_recv();
+    assert_blocking_events_off_ui(&verify, "completion verification");
+
+    release_shutdown_blocker(&harness, cx, &blocker);
+    let restart_after_shutdown = restart.try_recv();
+
+    assert!(
+        matches!(&early_restart, Ok(None)),
+        "profile switch must not restart before download shutdown: {early_restart:?}"
+    );
+    assert!(
+        matches!(&restart_while_shutdown_parked, Ok(None)),
+        "profile switch must stay parked while shutdown is blocked: {restart_while_shutdown_parked:?}"
+    );
+    assert!(
+        matches!(&status_while_shutdown_parked, Some(DownloadStatus::Completed { path }) if path == &video),
+        "completion callback must apply the verified file while shutdown is parked: {status_while_shutdown_parked:?}"
+    );
+    assert!(
+        matches!(&restart_after_shutdown, Ok(Some(_))),
+        "profile switch restarts after download shutdown and save: {restart_after_shutdown:?}"
+    );
+    assert_handles_off_ui(&completion, &blocker);
+    drop(verify);
+
+    let closed = harness.close_view(cx);
+    let reloaded = closed.reopen(cx);
+    pump_download_runtime(&reloaded, cx);
+    assert_profile_switch_completion_reloaded(cx, &reloaded, &profile_ctx, id, &folder, &video);
+}
+
+#[gpui_kit::test]
+fn quit_during_cancellation_persists_no_entry_across_reload(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let CancellationDownload {
+        _root,
+        id,
+        folder,
+        video,
+        profile_ctx,
+        stored,
+        cancel,
+        blocker,
+    } = setup_cancellation_download(cx, &harness, "qcan0001", "quit-cancel");
+
+    request_quit(&harness, cx);
+    assert_eq!(
+        cx.update(|cx| harness.view.read(cx).test_quit_requests.get()),
+        0,
+        "quit waits for download shutdown"
+    );
+
+    release_cancel_cleanup(&harness, cx, &cancel, &blocker);
+    let entry_removed_while_shutdown_parked = entry_is_removed(&harness, cx, id);
+    let quit_while_shutdown_parked = cx.update(|cx| harness.view.read(cx).test_quit_requests.get());
+
+    release_shutdown_blocker(&harness, cx, &blocker);
+    assert!(
+        entry_removed_while_shutdown_parked,
+        "cancellation callback must remove the entry while shutdown is parked"
+    );
+    assert_eq!(
+        quit_while_shutdown_parked, 0,
+        "quit must stay pending while shutdown is parked"
+    );
+    assert_eq!(
+        cx.update(|cx| harness.view.read(cx).test_quit_requests.get()),
+        1,
+        "quit runs after download shutdown completes"
+    );
+    assert_handles_off_ui(&cancel, &blocker);
+    assert_cancelled_download_removed(&folder, &video, &stored);
+
+    let closed = harness.close_view(cx);
+    let reloaded = closed.reopen(cx);
+    pump_download_runtime(&reloaded, cx);
+    assert_quit_cancellation_reloaded(cx, &reloaded, id, &folder, &video, &stored, &profile_ctx);
+}
+
+#[gpui_kit::test]
+fn profile_switch_during_cancellation_persists_no_entry_for_old_profile_across_reload(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_shell_with(cx, |root| {
+        profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    });
+    let CancellationDownload {
+        _root,
+        id,
+        folder,
+        video,
+        profile_ctx,
+        stored,
+        cancel,
+        blocker,
+    } = setup_cancellation_download(cx, &harness, "pcan0001", "switch-cancel");
+
+    let mut restart = cx.expect_restart();
+    request_profile_switch(&harness, cx);
+    let early_restart = restart.try_recv();
+    release_cancel_cleanup(&harness, cx, &cancel, &blocker);
+    let entry_removed_while_shutdown_parked = entry_is_removed(&harness, cx, id);
+    let restart_while_shutdown_parked = restart.try_recv();
+
+    release_shutdown_blocker(&harness, cx, &blocker);
+    let restart_after_shutdown = restart.try_recv();
+
+    assert!(
+        matches!(&early_restart, Ok(None)),
+        "profile switch must not restart before download shutdown: {early_restart:?}"
+    );
+    assert!(
+        matches!(&restart_while_shutdown_parked, Ok(None)),
+        "profile switch must stay parked while shutdown is blocked: {restart_while_shutdown_parked:?}"
+    );
+    assert!(
+        entry_removed_while_shutdown_parked,
+        "cancellation callback must remove the entry while shutdown is parked"
+    );
+    assert!(
+        matches!(&restart_after_shutdown, Ok(Some(_))),
+        "profile switch restarts after download shutdown and save: {restart_after_shutdown:?}"
+    );
+    assert_handles_off_ui(&cancel, &blocker);
+    assert_cancelled_download_removed(&folder, &video, &stored);
+
+    let closed = harness.close_view(cx);
+    let reloaded = closed.reopen(cx);
+    pump_download_runtime(&reloaded, cx);
+    assert_profile_switch_cancellation_reloaded(
+        cx,
+        &reloaded,
+        &profile_ctx,
+        id,
+        &folder,
+        &video,
+        &stored,
+    );
 }

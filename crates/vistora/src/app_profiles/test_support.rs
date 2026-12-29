@@ -15,8 +15,17 @@ pub(crate) struct ShellHarness {
 }
 
 pub(crate) struct ClosedShell {
-    _guard: StateHomeGuard,
-    _state: tempfile::TempDir,
+    guard: StateHomeGuard,
+    state: tempfile::TempDir,
+}
+
+impl ClosedShell {
+    pub(crate) fn reopen(self, cx: &mut TestAppContext) -> ShellHarness {
+        let Self { guard, state } = self;
+        drop(guard);
+        let guard = StateHomeGuard::set(state.path());
+        open_shell_window(cx, state, guard)
+    }
 }
 
 impl ShellHarness {
@@ -40,10 +49,7 @@ impl ShellHarness {
         drop(view);
         cx.update(|_| {});
         cx.run_until_parked();
-        ClosedShell {
-            _guard: guard,
-            _state: state,
-        }
+        ClosedShell { guard, state }
     }
 }
 
@@ -99,6 +105,14 @@ fn open_shell_impl(
         super::super::theme::apply(cx);
         super::super::navigation::bind_keys(cx);
     });
+    (open_shell_window(cx, state, guard), held)
+}
+
+fn open_shell_window(
+    cx: &mut TestAppContext,
+    state: tempfile::TempDir,
+    guard: StateHomeGuard,
+) -> ShellHarness {
     let mut content: Option<Entity<VistoraView>> = None;
     let handle = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
         let view = cx.new(|cx| VistoraView::new(window, cx));
@@ -107,13 +121,10 @@ fn open_shell_impl(
     });
     let view = content.expect("window builder ran");
     cx.run_until_parked();
-    (
-        ShellHarness {
-            _guard: guard,
-            state,
-            handle,
-            view,
-        },
-        held,
-    )
+    ShellHarness {
+        _guard: guard,
+        state,
+        handle,
+        view,
+    }
 }
