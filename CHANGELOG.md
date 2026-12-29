@@ -18,6 +18,11 @@ API breaks explicitly.
   catalog providers; `local_enter_flow` points provider URLs at loopback
   `MockServer` routes and asserts both Knaben and Archive requests reached
   the mock.
+- Consolidated the `vistora_ui` and `vistora_redesign_ui` headless suites into
+  one feature-organized `vistora_e2e` target with 97 isolated flows. Each flow
+  runs with fresh temp state, profile seeds, and mock lifecycles, restores
+  process environment on normal return and panic, and reports the broken flow
+  in its test path. CI and validation docs now run `vistora_e2e`.
 - Updated direct Linux `zbus` 5.19.0 -> 5.19.1 and `zbus_macros` 5.19.0 ->
   5.19.1 (via `cargo update -p zbus@5.19.0 --precise 5.19.1`), picking up
   the 5.x backport of the malformed D-Bus header field and unknown flag fixes

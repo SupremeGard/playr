@@ -291,7 +291,7 @@ Steps:
    position objectively.
 3. Pause/stop; check that the saved history position reflects the final position (see Sleep/resume).
 4. Also run the targeted player-flow tests if compiling locally:
-   `cargo test -p vistora --features vistora-tests --test vistora_ui --locked --quiet`.
+   `cargo test -p vistora --features vistora-tests --test vistora_e2e --locked --quiet`.
 
 Pass criteria: keyboard and pointer seeks move position by the expected amount (roughly 10 s for
 Right/Left) and playback continues from the new position without freezing; final position is
@@ -450,7 +450,7 @@ Steps:
    `"version": 2`, and no PIN hash (`$argon2`/`pin_phc` absent); import into a fresh state and
    confirm entries restore without overwriting unrelated files.
 4. Automated checks:
-   `cargo test -p vistora --features vistora-tests --test vistora_ui --locked --quiet` covers
+   `cargo test -p vistora --features vistora-tests --test vistora_e2e --locked --quiet` covers
    profile menu/PIN flows; targeted lib filters (`profile`, `pin`) cover service persistence.
 
 Pass criteria: profiles are isolated in CLI and VISTORA, PIN gate locks/unlocks correctly with
@@ -488,7 +488,7 @@ process or fullscreen window.
 
 Expected evidence: screenshots before/after fullscreen, compositor/window-state output if
 available, log excerpt with no errors, process cleanup check, and targeted UI test output
-(`vistora_ui` covers fullscreen flow).
+(`vistora_e2e` covers fullscreen flow).
 
 | Platform | Status | Environment / notes |
 | --- | --- | --- |
@@ -523,7 +523,7 @@ rustdoc, packaging, installers, notices). Stage 4 evidence records the Linux run
 | `python3 scripts/verify_runtime.py` safe CLI probes | PASS (16/16 probes) | UNTESTED | UNTESTED |
 | `cargo test -p playr --locked --lib` (or targeted) | PASS (663 passed) | UNTESTED | UNTESTED |
 | `cargo test -p vistora --features native-player,vistora-tests --locked --lib` | PASS (1987 passed, 3 ignored) | UNTESTED | UNTESTED |
-| `xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_ui --locked --quiet` (Linux) | PASS (1 passed, 187.05 s) | n/a (run native UI tests on macOS/Windows) | n/a |
+| `xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_e2e --locked --quiet` (Linux) | PASS (97 passed, see `docs/maintainability/evidence/vistora-e2e/verification.md`) | n/a (run native UI tests on macOS/Windows) | n/a |
 
 ## Packaging and installation checks
 

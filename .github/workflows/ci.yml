@@ -292,17 +292,14 @@ jobs:
         env:
           INSTA_UPDATE: "no"
 
-      # crates/vistora/tests/vistora_ui/main.rs mounts the shell in
+      # crates/vistora/tests/vistora_e2e/main.rs mounts the shell in
       # gpui-kit's headless TestAppContext (no real display/WebKit window;
-      # direct-media target only, no network). xvfb-run is belt-and-braces
-      # for any incidental DISPLAY probing during view construction.
-      - name: Tests (VISTORA UI integration, headless under Xvfb)
-        timeout-minutes: 10
-        run: xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_ui --locked
-
-      - name: Tests (VISTORA redesign UI integration, headless under Xvfb)
-        timeout-minutes: 15
-        run: xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_redesign_ui --locked
+      # direct-media targets only, no network). Each isolated flow receives
+      # fresh state and mocks; xvfb-run is belt-and-braces for incidental
+      # DISPLAY probing during view construction.
+      - name: Tests (VISTORA e2e UI integration, headless under Xvfb)
+        timeout-minutes: 25
+        run: xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_e2e --locked
 
       - name: Tests (VISTORA player fallback integration, headless under Xvfb)
         timeout-minutes: 10
@@ -386,13 +383,9 @@ jobs:
         env:
           INSTA_UPDATE: "no"
 
-      - name: Tests (VISTORA UI integration, headless)
-        timeout-minutes: 10
-        run: cargo test -p vistora --features vistora-tests --test vistora_ui --locked
-
-      - name: Tests (VISTORA redesign UI integration, headless)
-        timeout-minutes: 15
-        run: cargo test -p vistora --features vistora-tests --test vistora_redesign_ui --locked
+      - name: Tests (VISTORA e2e UI integration, headless)
+        timeout-minutes: 25
+        run: cargo test -p vistora --features vistora-tests --test vistora_e2e --locked
 
       - name: Tests (VISTORA player fallback integration, headless)
         timeout-minutes: 10

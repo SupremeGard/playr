@@ -157,9 +157,9 @@ build docs with `cargo doc -p vistora --no-deps --locked` under
 `RUSTDOCFLAGS="-D warnings"`, run the feature-off library tests
 `cargo test -p vistora --locked --lib` and the feature-gated library
 tests `cargo test -p vistora --features vistora-tests --lib --locked`
-under `xvfb-run -a` on Linux, and run the four headless UI suites there
-too: `vistora_ui`, `vistora_redesign_ui`, `vistora_player_fallback`, and
-`vistora_embedded_open` (`--features vistora-tests`).
+under `xvfb-run -a` on Linux, and run the three headless UI suites there
+too: `vistora_e2e`, `vistora_player_fallback`, and `vistora_embedded_open`
+(`--features vistora-tests`).
 
 CI on Linux runs default, `vistora-tests`, and `native-player` clippy,
 rustdoc, and library-test configurations and the UI suites under `xvfb-run`.
@@ -999,26 +999,29 @@ are untouched.
   styling and remain reachable via header nav, avatar menu and command
   palette; prototype-only metrics/features (CPU/RAM/streams/logs/users/
   network-only admin) were not added.
-- **Verification.** `crates/vistora/tests/vistora_redesign_ui/` covers shell nav/avatar
-  menu/notifications/inline search/legacy search/palette/responsive resize/
-  phone search, overlay layout-bound stability, status-toast auto-dismiss and
-  restart, vertical/horizontal rail-vs-page wheel behavior, local/top search
-  matching, TV shows (loading, grouped local series, watched marks, excluded
-  movies, empty/no-key notes, injected TMDB rows, Local Library action),
-  Movies (header route/active state, honest subtitles, New badges, genre/
-  sort/advanced-filter/search-within/preset/clear interactions, anchored
+- **Verification.** `crates/vistora/tests/vistora_e2e/` is the single headless
+  UI integration suite, organized into feature modules (`shell`, `search`,
+  `player`, `settings`, `library`, `downloads`) with shared `harness` fixtures.
+  Its 97 isolated flows cover shell nav/avatar menus/notifications/inline and
+  phone search/palette/responsive resize, overlay layout-bound stability,
+  status-toast auto-dismiss and restart, vertical/horizontal rail-vs-page wheel
+  behavior, local/top search matching, search latency, TV shows/details
+  (loading, grouped local series, watched marks, excluded movies, empty/no-key
+  notes, injected TMDB rows, Local Library action, episode and playback states),
+  Movies/Explore (header route/active state, honest subtitles, New badges,
+  genre/sort/advanced-filter/search-within/preset/clear interactions, anchored
   filters popover open/close/outside-click/Escape/close-action/focus-return,
   compact desktop/tablet/phone bounds and no content shift, remote
   loading/empty/error/no-key/injected rows/Load more/end states, keyboard
   focus, responsive grids), Home loading/empty/seeded/error notes/hero/card
   actions/keyboard focus/reduced motion, Details/Collection Back navigation
-  (visible origin-aware Back control at desktop/tablet/phone, focus and
-  Enter activation, exact origin page/state + scroll restoration from Home
-  rails, Movies with genre filter, TV shows, Watchlist tab, Continue
-  Watching, History via inline search, legacy Search results, nested
-  Details → Details, Collection → Details → Collection and Home/Library
-  Collection Back); `crates/vistora/tests/vistora_ui/main.rs` covers the
-  existing shell/pages/PIN/palette/settings/player flows through the new
+  (visible origin-aware Back control at desktop/tablet/phone, focus and Enter
+  activation, exact origin page/state + scroll restoration from Home rails,
+  Movies with genre filter, TV shows, Watchlist tab, Continue Watching, History
+  via inline search, legacy Search results, nested Details → Details,
+  Collection → Details → Collection and Home/Library Collection Back), player
+  search/back/fullscreen/feel/tracks, downloads, and the existing
+  shell/pages/PIN/palette/settings/shortcuts/player flows through the new
   shell. Native screenshots at 1440/820/390 are in
   `reference/shots/app-home-*.png`, `reference/shots/app-movies-*.png`,
   `reference/shots/app-movies-filters-*.png`,
@@ -1027,15 +1030,13 @@ are untouched.
   clean title, kept facts, episode rows, honest metadata states, wrapping
   phone actions, clean-title-only loopback metadata queries).
 
-**Headless UI suite roles.** The four harnesses are separate binaries because
-each is a single sequential `#[gpui_kit::test]` run and environment variables
-and GPUI state are process-global. `vistora_ui` is the fast legacy broad shell
-regression suite; `vistora_redesign_ui` is the current redesign acceptance
-suite for shell, Home, Movies, TV, details, back-navigation, and search
-latency; `vistora_player_fallback` and `vistora_embedded_open` are focused
-embedded/remux and embedded-open session suites. Separate binaries give
-independent CI timing and failure signals; audit their overlap before any
-rename or merge.
+**Headless UI suite roles.** The three harnesses are separate binaries.
+`vistora_e2e` is the feature-organized headless integration suite; each
+isolated flow holds a serialized fixture lock, uses fresh temp state and mocks,
+restores process environment on normal return and panic, and names itself in
+the test path. `vistora_player_fallback` and `vistora_embedded_open` are
+focused embedded/remux and embedded-open session suites. Separate binaries give
+independent CI timing and failure signals for the focused traces.
 
 ## Required dependencies
 
@@ -1385,7 +1386,7 @@ decoder is written; the routes were evaluated as follows:
   `PLAYBACK_RESTART`), and local HLS. Loop 14 migrated VISTORA itself to
   GPUI Fast 0.1.22 with matched `gpui-kit` and `gpui-webview` features
   and verified the Linux build, both clippy configurations, both library
-  test runs, all four headless UI suites, and real X11 shell rendering
+  test runs, all four then-existing headless UI suites, and real X11 shell rendering
   with composed-WebView H.264 MP4 playback. Loop 15 added the optional
   Linux `native-player` feature (`NativeBackend` with hand-written libmpv
   FFI, a command/poll worker thread, an SW `bgr0` render thread into a
@@ -1943,7 +1944,7 @@ driven by the host `WebViewBackend` via JS evaluation:
    WebView opt-out; WebView remains the fallback.
 8. ✅ Settings: editable preferences (persisted JSON) + live diagnostics
    (`diagnostics_service`). UI integration test
-   (`crates/vistora/tests/vistora_ui/main.rs`, feature `vistora-tests`).
+   (`crates/vistora/tests/vistora_e2e/`, feature `vistora-tests`).
    Screenshots/driver: gpui-kit 0.13.0 has no
    `driver` feature and its headless renderer is macOS/Linux-only (Linux CI
    runs under Xvfb, macOS natively), so Windows CI compiles the interaction

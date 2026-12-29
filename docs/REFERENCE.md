@@ -298,8 +298,7 @@ cargo test -p vistora --locked --lib --quiet
 cargo test -p vistora --features vistora-tests --lib --locked --quiet
 cargo test -p vistora --features native-player --locked --lib --quiet
 cargo test -p vistora --features native-player,vistora-tests --lib --locked --quiet
-DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_ui --locked --quiet
-DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_redesign_ui --locked --quiet
+DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_e2e --locked --quiet
 DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_player_fallback --locked --quiet
 DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_embedded_open --locked --quiet
 DISPLAY=:0 cargo test -p vistora --features native-player,vistora-tests --test vistora_embedded_open --locked --quiet

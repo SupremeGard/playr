@@ -776,7 +776,7 @@ audit evidence: `docs/maintainability/evidence/stage3f/verification.md`.
   `pin_panel_busy` (`state/profiles_state.rs:208-239`; `pin_panel.rs:103-151`). Profile switch
   and actions are blocked while the gate is locked (`app_profiles/actions.rs:15-24`,
   `state/profiles_state.rs:156-158`, `app_persistence.rs:206,250,430`), and the shell/navigation
-  is hidden (`app_render/overlays.rs:240-282`; UI test `tests/vistora_ui/pin.rs:30-38,103-133`).
+  is hidden (`app_render/overlays.rs:240-282`; UI test `tests/vistora_e2e/settings/pin.rs:30-38,103-133`).
   `PLAYR_PROFILE` still resolves through the boot gate (`settings_service/store.rs:64-90`),
   and state-lock acquisition precedes boot reads and is held for the view lifetime
   (`state/profiles_state/boot.rs:8-37`; tests `state/profiles_state/tests/boot.rs:192-362`;
@@ -1530,6 +1530,21 @@ cargo-machete 0.10.1. **`lua5.4` missing**.
 Skipped/untested: macOS and Windows CI jobs (platform limit; left UNTESTED); live GUI
 screenshots not yet taken (will capture in later visible stages); network-dependent tests not
 run separately beyond normal suite.
+
+## VISTORA e2e suite merge (2026-12-29)
+
+Approved test-only follow-up: merged `vistora_ui` and `vistora_redesign_ui` into one
+feature-organized `vistora_e2e` target with 97 isolated flows. Each flow holds a serialized
+fixture mutex, uses fresh temp state/library/download/TVMaze roots and environment snapshots,
+restores env on normal return and panic, and resets TMDB caches/counters. Production behavior,
+dependencies, and `vendor/` were unchanged. Evidence:
+`docs/maintainability/evidence/vistora-e2e/verification.md`.
+
+Commits (no push): `3840174` consolidated the suites by feature; `1d69f0e` split flows into
+isolated tests with fresh fixtures; final integration commit updates CI/docs/evidence and keeps
+size-budget checks green (split `player/player_fullscreen/chrome.rs`, reduced fixture helper
+arguments). Baseline three-run results on old suites: `vistora_ui` 126.07 / 130.23 / 128.20 s;
+`vistora_redesign_ui` 467.69 / 475.55 / 481.13 s, all pass with no flakes.
 
 ## Implementation plan and expected commits
 

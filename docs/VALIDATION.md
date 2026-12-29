@@ -46,8 +46,7 @@ cargo test -p vistora --locked --lib --quiet
 cargo test -p vistora --features vistora-tests --lib --locked --quiet
 cargo test -p vistora --features native-player --locked --lib --quiet
 cargo test -p vistora --features native-player,vistora-tests --lib --locked --quiet
-DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_ui --locked --quiet
-DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_redesign_ui --locked --quiet
+DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_e2e --locked --quiet
 DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_player_fallback --locked --quiet
 DISPLAY=:0 cargo test -p vistora --features vistora-tests --test vistora_embedded_open --locked --quiet
 DISPLAY=:0 cargo test -p vistora --features native-player,vistora-tests --test vistora_embedded_open --locked --quiet
@@ -768,3 +767,28 @@ Not verified: only the avatar tooltip popup was exercised in the live close
 repro; other popup types, X11, and non-Linux platforms were not live-tested,
 and the GPUI Kit upgrade path was not evaluated. The final redesign time is a
 single run and not a repeated median.
+
+### 2026-12-29 - VISTORA UI suites consolidated into vistora_e2e
+
+Merged `vistora_ui` and `vistora_redesign_ui` into one feature-organized
+`vistora_e2e` target with 97 isolated flows, fresh per-flow fixtures, serialized
+GPUI/env access, panic-safe environment restore, and flow-naming test paths.
+Test-only change; no production behavior, dependency, or vendor edits.
+
+Baseline three-run times on the old suites (all pass, no flakes):
+`vistora_ui` 126.07 / 130.23 / 128.20 s; `vistora_redesign_ui` 467.69 /
+475.55 / 481.13 s. Final `vistora_e2e` five consecutive runs: 97 passed each at
+442.27 / 438.62 / 443.53 / 433.39 / 437.28 s, median 438.62 s. Temporary
+break checks for `settings::pin::pin_gate_flow`,
+`shell::chrome::desktop_shell_navigation_flow`, and
+`player::player_fullscreen::fullscreen_layout_flow` failed with the flow names
+and were restored byte-for-byte.
+
+Final checks: fmt, all Playr/VISTORA Clippy variants, all Playr/VISTORA library
+and focused UI tests, `cargo deny check`, the GPUI dependency leak check,
+architecture and size-budget guards passed. Native-player lib reruns passed
+after an isolated pass of the timing-sensitive preview worker test. Full
+coverage mapping, run times, and commands are in
+`docs/maintainability/evidence/vistora-e2e/verification.md`. Commits:
+`3840174` consolidation, `1d69f0e` isolated fixtures, `1e149e0` size-budget
+test splits, plus the final docs/CI integration commit.
