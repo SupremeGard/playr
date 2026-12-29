@@ -24,7 +24,9 @@ Each run reported `1 passed; 0 failed`.
 - Old suite files: 75. New suite files: 80 (including `harness/fixture.rs` and
   `player/player_fullscreen/chrome.rs`).
 - Old top-level test functions: 2 single sequential tests. New isolated tests: 97.
-- Static `assert*`, `expect`, and `unwrap` call sites in old suites: 2206. New suite: 2206.
+- Static `assert*`, `expect`, and `unwrap` call sites in old suites: 2206.
+  New suite: 2210 (the original assertion call sites remain plus 4 fixture
+  setup `expect` calls).
 - Every flow is serialized by the fixture mutex and receives fresh state, empty
   library, downloads, TVMaze cache, and per-test `TMPDIR`; `HOME`,
   `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, and `XDG_DATA_HOME` resolve to a process
