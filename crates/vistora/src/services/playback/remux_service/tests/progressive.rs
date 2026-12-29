@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::progressive_support::{connect, read_simple_response, send_request, status_code};
@@ -7,6 +8,7 @@ use crate::services::playback::remux_service::progressive::{
     ProgressiveEvent, ProgressiveOptions, ProgressivePlan, VideoCrop, progressive_args,
     progressive_plan, start_progressive,
 };
+use crate::services::playback::worker_join::GatedJoinProbe;
 
 fn probe(video: Option<&str>, audio: &[&str]) -> CodecProbe {
     CodecProbe {
@@ -496,4 +498,49 @@ fn progressive_failure_returns_503_and_emits_failed_event() {
         }
     }
     started.session.shutdown_and_join();
+}
+
+#[test]
+fn progressive_teardown_joins_worker_off_ui_thread() {
+    let cancel = RemuxCancel::new();
+    let mut started = start_progressive(
+        RemuxInput::Url("http://127.0.0.1:1/never.mkv".to_string()),
+        ProgressivePlan::CopyH264,
+        ProgressiveOptions::default(),
+        cancel,
+    )
+    .expect("start progressive session");
+    let probe = Arc::new(GatedJoinProbe::new("progressive"));
+    started.session.test_attach_join_probe(Arc::clone(&probe));
+    let ui_thread = std::thread::current().id();
+    let _release_gate = probe.open_on_drop();
+    drop(started.session);
+    assert!(
+        probe.violations().is_empty(),
+        "progressive teardown joined the worker on the UI thread: {:?}",
+        probe.violations()
+    );
+    probe.wait_for_entered(1);
+    assert!(
+        probe.completed_threads().is_empty(),
+        "worker join completed before the gate was released"
+    );
+    probe.open_gate();
+    probe.wait_for_completed(1);
+    let entered = probe.entered_threads();
+    let completed = probe.completed_threads();
+    assert_eq!(entered.len(), 1, "one worker join attempt: {entered:?}");
+    assert_eq!(
+        completed.len(),
+        1,
+        "one worker join completion: {completed:?}"
+    );
+    assert_ne!(
+        entered[0], ui_thread,
+        "worker join started on a background thread"
+    );
+    assert_ne!(
+        completed[0], ui_thread,
+        "worker join finished on a background thread"
+    );
 }

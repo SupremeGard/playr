@@ -289,6 +289,7 @@ fn close_during_pending_open_flow(cx: &mut TestAppContext, state_root: &Path) {
     })
     .expect("navigate away while HTML write is pending");
     cx.run_until_parked();
+    vistora::test_api::test_wait_for_live_range_proxy_sessions(baseline_proxies);
     cx.update(|cx| {
         let state = view.read(cx);
         assert_eq!(state.page(), Page::Home);
@@ -336,6 +337,7 @@ fn failed_html_write_flow(cx: &mut TestAppContext) {
     .expect("start async open with forced HTML write failure");
     cx.run_until_parked();
     set_env(WRITE_ERROR_ENV, None);
+    vistora::test_api::test_wait_for_live_range_proxy_sessions(baseline_proxies);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         let state = view.read(cx);

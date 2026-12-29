@@ -670,12 +670,13 @@ mod tests {
             .expect("remote source gets a proxy")
             .listener_closed_flag();
         assert!(
-            !listener_closed.load(std::sync::atomic::Ordering::Acquire),
+            !listener_closed.is_closed(),
             "proxy listener starts running"
         );
         drop(wrapped);
+        listener_closed.wait_closed();
         assert!(
-            listener_closed.load(std::sync::atomic::Ordering::Acquire),
+            listener_closed.is_closed(),
             "dropping wrapped input closes the proxy listener"
         );
     }

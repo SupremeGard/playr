@@ -27,6 +27,7 @@ fn close_player_via_home(
     })
     .expect("navigate home from player");
     cx.run_until_parked();
+    vistora::test_api::test_wait_for_live_range_proxy_sessions(baseline_proxies);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         let state = view.read(cx);
@@ -99,6 +100,7 @@ pub(super) fn probe_failure_flow(cx: &mut TestAppContext) {
     .expect("start direct remote probe failure open");
     cx.run_until_parked();
     set_env(PROBE_ERROR_ENV, None);
+    vistora::test_api::test_wait_for_live_range_proxy_sessions(baseline_proxies);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         let state = view.read(cx);
@@ -138,6 +140,7 @@ pub(super) fn probe_failure_flow(cx: &mut TestAppContext) {
     .expect("start direct remote probe override failure open");
     cx.run_until_parked();
     set_env(DIRECT_PROBE_ENV, Some("ok"));
+    vistora::test_api::test_wait_for_live_range_proxy_sessions(baseline_proxies);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         let state = view.read(cx);

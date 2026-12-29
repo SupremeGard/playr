@@ -99,6 +99,11 @@ pub mod test_api {
     pub fn test_live_range_proxy_sessions() -> usize {
         super::services::range_proxy::live_session_count()
     }
+
+    /// Wait until at most `max_live` loopback media proxy sessions remain live.
+    pub fn test_wait_for_live_range_proxy_sessions(max_live: usize) {
+        super::services::range_proxy::wait_for_live_sessions_at_most(max_live);
+    }
 }
 
 use gpui_kit::component::TitleBar;

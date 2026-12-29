@@ -4,10 +4,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
 use std::sync::mpsc;
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use super::super::loopback_http;
+#[cfg(test)]
+use super::super::worker_join::GatedJoinProbe;
+use super::super::worker_join::WorkerJoin;
 use super::commands::H264_SCALE_FILTER;
 use super::hardware::{self, BackendSelection, GpuBackend};
 use super::{CodecProbe, RemuxCancel, RemuxInput, StreamMetadata};
@@ -188,7 +190,7 @@ pub(crate) struct ProgressiveSession {
     backend: GpuBackend,
     shutdown: Arc<AtomicBool>,
     cancel: RemuxCancel,
-    join: Option<JoinHandle<()>>,
+    join: Option<WorkerJoin>,
 }
 
 impl ProgressiveSession {
@@ -215,19 +217,31 @@ impl ProgressiveSession {
     pub(crate) fn shutdown_and_join(mut self) {
         self.signal_shutdown();
         if let Some(join) = self.join.take() {
-            let _ = join.join();
+            let _ = join.join_blocking();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_attach_join_probe(&mut self, probe: Arc<GatedJoinProbe>) {
+        self.join
+            .as_mut()
+            .expect("progressive stream thread active")
+            .attach_probe(probe);
     }
 }
 
 impl Drop for ProgressiveSession {
     fn drop(&mut self) {
         self.signal_shutdown();
-        if let Some(join) = self.join.take()
-            && join.join().is_err()
-        {
-            tracing::debug!("progressive stream thread panicked");
+        if let Some(join) = self.join.take() {
+            join.retire("vistora-progressive-reaper", log_progressive_panic);
         }
+    }
+}
+
+fn log_progressive_panic(panicked: bool) {
+    if panicked {
+        tracing::debug!("progressive stream thread panicked");
     }
 }
 
@@ -442,7 +456,7 @@ fn start_progressive_with_selection(
         backend,
         shutdown,
         cancel,
-        join: Some(join),
+        join: Some(WorkerJoin::new(join)),
     })
 }
 

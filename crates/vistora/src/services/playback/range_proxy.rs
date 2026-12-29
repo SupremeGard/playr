@@ -4,13 +4,20 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
 #[cfg(feature = "vistora-tests")]
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread::{self, JoinHandle};
+use std::sync::atomic::AtomicUsize;
+#[cfg(any(test, feature = "vistora-tests"))]
+use std::sync::atomic::Ordering;
+#[cfg(any(test, feature = "vistora-tests"))]
+use std::sync::{Condvar, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use crate::services::error::ServiceError;
 
 use super::loopback_http;
+#[cfg(test)]
+use super::worker_join::GatedJoinProbe;
+use super::worker_join::WorkerJoin;
 
 mod http;
 mod playlist;
@@ -37,8 +44,16 @@ fn note_session_started() {
 const fn note_session_started() {}
 
 #[cfg(feature = "vistora-tests")]
+static LIVE_SESSIONS_CHANGED: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+
+#[cfg(feature = "vistora-tests")]
 fn note_session_ended() {
     let _ = LIVE_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+    let _guard = LIVE_SESSIONS_CHANGED
+        .0
+        .lock()
+        .expect("live session wait lock poisoned");
+    LIVE_SESSIONS_CHANGED.1.notify_all();
 }
 
 #[cfg(not(feature = "vistora-tests"))]
@@ -47,6 +62,67 @@ const fn note_session_ended() {}
 #[cfg(feature = "vistora-tests")]
 pub(crate) fn live_session_count() -> usize {
     LIVE_SESSIONS.load(Ordering::Acquire)
+}
+
+#[cfg(feature = "vistora-tests")]
+pub(crate) fn wait_for_live_sessions_at_most(max_live: usize) {
+    let mut guard = LIVE_SESSIONS_CHANGED
+        .0
+        .lock()
+        .expect("live session wait lock poisoned");
+    while LIVE_SESSIONS.load(Ordering::Acquire) > max_live {
+        guard = LIVE_SESSIONS_CHANGED
+            .1
+            .wait(guard)
+            .expect("live session wait lock poisoned");
+    }
+    drop(guard);
+}
+
+#[cfg(test)]
+pub(crate) struct ListenerClosed {
+    closed: AtomicBool,
+    ready: (Mutex<()>, Condvar),
+}
+
+#[cfg(test)]
+impl ListenerClosed {
+    fn new() -> Self {
+        Self {
+            closed: AtomicBool::new(false),
+            ready: (Mutex::new(()), Condvar::new()),
+        }
+    }
+
+    fn mark(&self) {
+        self.closed.store(true, Ordering::Release);
+        let _guard = self
+            .ready
+            .0
+            .lock()
+            .expect("listener closed wait lock poisoned");
+        self.ready.1.notify_all();
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn wait_closed(&self) {
+        let mut guard = self
+            .ready
+            .0
+            .lock()
+            .expect("listener closed wait lock poisoned");
+        while !self.closed.load(Ordering::Acquire) {
+            guard = self
+                .ready
+                .1
+                .wait(guard)
+                .expect("listener closed wait lock poisoned");
+        }
+        drop(guard);
+    }
 }
 
 #[must_use]
@@ -61,9 +137,9 @@ pub(crate) const fn remote_video_limit() -> u64 {
 
 pub(crate) struct RangeProxySession {
     shared: Arc<Shared>,
-    accept_join: Option<JoinHandle<()>>,
+    accept_join: Option<WorkerJoin>,
     #[cfg(test)]
-    listener_closed: Arc<AtomicBool>,
+    listener_closed: Arc<ListenerClosed>,
 }
 
 const _: () = {
@@ -102,7 +178,7 @@ impl RangeProxySession {
         let shared = Arc::new(Shared::new(port, token, limit, allow_loopback_references));
         let accept_shared = Arc::clone(&shared);
         #[cfg(test)]
-        let listener_closed = Arc::new(AtomicBool::new(false));
+        let listener_closed = Arc::new(ListenerClosed::new());
         #[cfg(test)]
         let accept_listener_closed = Arc::clone(&listener_closed);
         let accept_join = thread::Builder::new()
@@ -110,7 +186,7 @@ impl RangeProxySession {
             .spawn(move || {
                 server::accept_loop(accept_shared, listener);
                 #[cfg(test)]
-                accept_listener_closed.store(true, std::sync::atomic::Ordering::Release);
+                accept_listener_closed.mark();
             })
             .map_err(|error| {
                 ServiceError::io_with_context(
@@ -121,7 +197,7 @@ impl RangeProxySession {
         note_session_started();
         Ok(Self {
             shared,
-            accept_join: Some(accept_join),
+            accept_join: Some(WorkerJoin::new(accept_join)),
             #[cfg(test)]
             listener_closed,
         })
@@ -152,8 +228,16 @@ impl RangeProxySession {
     }
 
     #[cfg(test)]
-    pub(crate) fn listener_closed_flag(&self) -> Arc<AtomicBool> {
+    pub(crate) fn listener_closed_flag(&self) -> Arc<ListenerClosed> {
         Arc::clone(&self.listener_closed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_attach_join_probe(&mut self, probe: Arc<GatedJoinProbe>) {
+        self.accept_join
+            .as_mut()
+            .expect("range proxy accept thread active")
+            .attach_probe(probe);
     }
 
     #[cfg(all(test, feature = "vistora-tests"))]
@@ -170,9 +254,10 @@ impl Drop for RangeProxySession {
         self.shared.shutdown_active_sockets();
         self.shared.clear_upstreams();
         if let Some(join) = self.accept_join.take() {
-            let _ = join.join();
+            join.retire("vistora-media-proxy-reaper", |_| note_session_ended());
+        } else {
+            note_session_ended();
         }
-        note_session_ended();
     }
 }
 
@@ -190,7 +275,7 @@ impl fmt::Debug for RangeProxySession {
                 &self.accept_join.as_ref().map(|_| "<thread>"),
             );
         #[cfg(test)]
-        debug.field("listener_closed", &self.listener_closed);
+        debug.field("listener_closed", &self.listener_closed.is_closed());
         debug.finish()
     }
 }

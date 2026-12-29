@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use super::super::{RangeProxySession, should_proxy};
 use super::fixtures::{TestUpstream, split_url};
+use crate::services::playback::worker_join::GatedJoinProbe;
 
 fn wait_until(mut condition: impl FnMut() -> bool, timeout: Duration) -> bool {
     let start = Instant::now();
@@ -112,6 +113,7 @@ fn drop_closes_listener_and_does_not_wait_for_slow_upstream_read() {
     started_rx
         .recv_timeout(Duration::from_secs(2))
         .expect("slow upstream started");
+    let listener_closed = session.listener_closed_flag();
     let mut prefix = [0_u8; 64];
     let _ = client.read(&mut prefix);
     let started = Instant::now();
@@ -121,6 +123,7 @@ fn drop_closes_listener_and_does_not_wait_for_slow_upstream_read() {
         elapsed < Duration::from_millis(500),
         "drop waited for slow upstream: {elapsed:?}"
     );
+    listener_closed.wait_closed();
     let address = addr
         .to_socket_addrs()
         .expect("resolve proxy address")
@@ -132,4 +135,52 @@ fn drop_closes_listener_and_does_not_wait_for_slow_upstream_read() {
         "dropped proxy listener must refuse new connections"
     );
     assert!(!should_proxy(&format!("http://{addr}/p/x/1/media")));
+}
+
+#[test]
+fn proxy_teardown_joins_accept_thread_off_ui_thread() {
+    let mut session = RangeProxySession::start_fixture(1024).expect("start proxy");
+    let probe = Arc::new(GatedJoinProbe::new("range proxy"));
+    session.test_attach_join_probe(Arc::clone(&probe));
+    let listener_closed = session.listener_closed_flag();
+    let ui_thread = thread::current().id();
+    let _release_gate = probe.open_on_drop();
+    drop(session);
+    assert!(
+        probe.violations().is_empty(),
+        "proxy teardown joined the accept thread on the UI thread: {:?}",
+        probe.violations()
+    );
+    probe.wait_for_entered(1);
+    assert!(
+        probe.completed_threads().is_empty(),
+        "accept-thread join completed before the gate was released"
+    );
+    probe.open_gate();
+    probe.wait_for_completed(1);
+    listener_closed.wait_closed();
+    assert!(
+        listener_closed.is_closed(),
+        "proxy listener closes after teardown"
+    );
+    let entered = probe.entered_threads();
+    let completed = probe.completed_threads();
+    assert_eq!(
+        entered.len(),
+        1,
+        "one accept-thread join attempt: {entered:?}"
+    );
+    assert_eq!(
+        completed.len(),
+        1,
+        "one accept-thread join completion: {completed:?}"
+    );
+    assert_ne!(
+        entered[0], ui_thread,
+        "accept-thread join started on a background thread"
+    );
+    assert_ne!(
+        completed[0], ui_thread,
+        "accept-thread join finished on a background thread"
+    );
 }

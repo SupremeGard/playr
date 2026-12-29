@@ -616,10 +616,11 @@ unguarded or silently discarded cases are recorded as known gaps in
   shared limiter. The session is owned by `PlayerShellState::source_proxy` or
   `PreparedProgressive.source_proxy`, not stored as a GPUI task. Its `Drop`
   sets shutdown, wakes the accept loop, shuts down tracked active sockets,
-  clears upstreams, and joins the accept thread; detached connection workers
-  observe shutdown through those sockets. The join is synchronous on the
-  dropping thread, including UI teardown when `source_proxy` is cleared
-  (known gap, STATUS Stage 3c/M4). Test-only `live_session_count()`
+  clears upstreams, then hands the accept-thread join to a background reaper
+  instead of joining on the dropping thread; detached connection workers
+  observe shutdown through those sockets. If the reaper thread cannot start,
+  Drop logs and detaches the join rather than joining on the UI thread.
+  Test-only `live_session_count()` decrements after the reaper join and
   asserts cleanup.
 - **Progressive stream server
   (`services/playback/remux_service/progressive.rs`).** Each progressive
@@ -627,10 +628,11 @@ unguarded or silently discarded cases are recorded as known gaps in
   running the loopback server and remux media child. Shell handles are still
   tracked by `progressive_monitor_task` and the cleanup paths above;
   `ProgressiveSession::drop` signals its `shutdown` flag and `RemuxCancel`
-  and joins the stream thread (test-only `shutdown_and_join` does the same
-  explicitly). Because `PlayerShellState::cleanup_tracked_remux` and reset
-  cleanup run in UI handlers, that join is synchronous UI-thread teardown
-  (known gap, STATUS Stage 3c/M4).
+  and hands the stream-thread join to a background reaper, which logs a
+  worker panic; test-only `shutdown_and_join` still joins synchronously.
+  `PlayerShellState::cleanup_tracked_remux`, reset, seek, and stale-remux
+  cleanup paths therefore retire progressive sessions without blocking the
+  UI thread.
 
 The detached-task gaps above are unfixed and approval-gated; file:line
 evidence, proposed fixes, and tests are in

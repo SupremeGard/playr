@@ -21,3 +21,4 @@ pub(crate) mod stream_format_service;
 pub(crate) mod subtitle_search_service;
 pub(crate) mod subtitle_service;
 mod title_match;
+mod worker_join;
