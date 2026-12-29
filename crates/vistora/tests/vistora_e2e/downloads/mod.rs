@@ -537,13 +537,7 @@ fn assert_narrow_downloads_limits_stay_in_viewport(
 #[gpui_kit::test]
 fn downloads_restore_always_flow(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
-    let always_file = fixture.downloads_restore(
-        seed::DOWNLOADS_RESTORE_PROFILE,
-        "Downloads Restore Tester",
-        seed::DOWNLOADS_RESTORE_ALWAYS_ID,
-        "seed",
-        "completed",
-    );
+    let always_file = fixture.downloads_restore_always();
     let state_root = fixture.state();
     seed::select_profile(state_root, seed::DOWNLOADS_RESTORE_PROFILE);
     let (handle, view) = open_shell_window(cx);
@@ -569,13 +563,7 @@ fn downloads_restore_always_flow(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn downloads_restore_ask_flow(cx: &mut TestAppContext) {
     let fixture = Fixture::new(cx);
-    let ask_file = fixture.downloads_restore(
-        seed::DOWNLOADS_RESTORE_ASK_PROFILE,
-        "Downloads Restore Ask Tester",
-        seed::DOWNLOADS_RESTORE_ASK_ID,
-        "ask",
-        "seeding",
-    );
+    let ask_file = fixture.downloads_restore_ask();
     let state_root = fixture.state();
     seed::select_profile(state_root, seed::DOWNLOADS_RESTORE_ASK_PROFILE);
     let (handle, view) = open_shell_window(cx);

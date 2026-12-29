@@ -225,23 +225,33 @@ impl Fixture {
         seed::seed_downloads_features_profile(self.state(), self.downloads())
     }
 
-    pub(crate) fn downloads_restore(
-        &self,
-        profile: &str,
-        name: &str,
-        entry_id: &str,
-        policy: &str,
-        outcome_state: &str,
-    ) -> PathBuf {
-        self.create_profile(profile, name);
+    pub(crate) fn downloads_restore_always(&self) -> PathBuf {
+        self.create_profile(seed::DOWNLOADS_RESTORE_PROFILE, "Downloads Restore Tester");
         seed::seed_downloads_restore_profile(
             self.state(),
             self.downloads(),
             seed::DownloadsRestoreSeed {
-                profile,
-                entry_id,
-                policy,
-                outcome_state,
+                profile: seed::DOWNLOADS_RESTORE_PROFILE,
+                entry_id: seed::DOWNLOADS_RESTORE_ALWAYS_ID,
+                policy: "seed",
+                outcome_state: "completed",
+            },
+        )
+    }
+
+    pub(crate) fn downloads_restore_ask(&self) -> PathBuf {
+        self.create_profile(
+            seed::DOWNLOADS_RESTORE_ASK_PROFILE,
+            "Downloads Restore Ask Tester",
+        );
+        seed::seed_downloads_restore_profile(
+            self.state(),
+            self.downloads(),
+            seed::DownloadsRestoreSeed {
+                profile: seed::DOWNLOADS_RESTORE_ASK_PROFILE,
+                entry_id: seed::DOWNLOADS_RESTORE_ASK_ID,
+                policy: "ask",
+                outcome_state: "seeding",
             },
         )
     }
