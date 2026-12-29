@@ -152,14 +152,17 @@ pub(crate) const fn render_update_frame_flag() -> u64 {
     1
 }
 
+#[cfg(test)]
 pub(crate) const fn render_frame_info_present() -> u64 {
     1 << 0
 }
 
+#[cfg(test)]
 pub(crate) const fn render_frame_info_redraw() -> u64 {
     1 << 1
 }
 
+#[cfg(test)]
 pub(crate) const fn render_frame_info_repeat() -> u64 {
     1 << 2
 }

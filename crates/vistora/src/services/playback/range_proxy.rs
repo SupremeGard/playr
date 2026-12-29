@@ -178,8 +178,8 @@ impl Drop for RangeProxySession {
 
 impl fmt::Debug for RangeProxySession {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("RangeProxySession")
+        let mut debug = formatter.debug_struct("RangeProxySession");
+        debug
             .field("port", &self.shared.port)
             .field("token", &"<redacted>")
             .field("upstreams", &"<redacted>")
@@ -188,7 +188,9 @@ impl fmt::Debug for RangeProxySession {
             .field(
                 "accept_thread",
                 &self.accept_join.as_ref().map(|_| "<thread>"),
-            )
-            .finish()
+            );
+        #[cfg(test)]
+        debug.field("listener_closed", &self.listener_closed);
+        debug.finish()
     }
 }

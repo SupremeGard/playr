@@ -73,8 +73,8 @@ fn collect_doctor(cli: &Cli) -> DoctorReport {
     );
 
     let resolved = crate::tools::resolve_ytdlp_bin(&cli.ytdlp_bin);
-    let ytdlp = crate::tools::probe_version(&resolved).map_or_else(
-        || DoctorYtDlp {
+    let ytdlp = crate::tools::probe_version(&resolved).map_or(
+        DoctorYtDlp {
             bin: None,
             kind: None,
             version: None,

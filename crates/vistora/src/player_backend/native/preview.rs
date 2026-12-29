@@ -172,7 +172,7 @@ enum FrameUpdateAction {
     Accept,
 }
 
-fn classify_frame_update(update_flags: u64, info: RenderFrameInfo) -> FrameUpdateAction {
+const fn classify_frame_update(update_flags: u64, info: RenderFrameInfo) -> FrameUpdateAction {
     if update_flags & render_update_frame_flag() == 0 || !info.present() {
         return FrameUpdateAction::Pending;
     }
@@ -189,19 +189,19 @@ struct SeekCaptureGate {
 }
 
 impl SeekCaptureGate {
-    fn note_restart(&mut self) {
+    const fn note_restart(&mut self) {
         self.saw_restart = true;
     }
 
-    fn note_update(&mut self, update_flags: u64, info: RenderFrameInfo) -> FrameUpdateAction {
+    const fn note_update(&mut self, update_flags: u64, info: RenderFrameInfo) -> FrameUpdateAction {
         let action = classify_frame_update(update_flags, info);
-        if action == FrameUpdateAction::Accept {
+        if matches!(action, FrameUpdateAction::Accept) {
             self.frame_ready = true;
         }
         action
     }
 
-    fn ready(&self) -> bool {
+    const fn ready(&self) -> bool {
         self.saw_restart && self.frame_ready
     }
 }
