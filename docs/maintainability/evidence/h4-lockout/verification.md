@@ -208,6 +208,22 @@ $ git diff --check
 (exit 0, no output)
 ```
 
-Not run: VISTORA UI integration suites (`tests/vistora_ui`, `vistora_redesign_ui`),
-real-window launch, macOS/Windows runners, GitHub Actions. H4 lockout only; 3f-1..3f-4,
-H3 list-formats, H5, H6, and other findings remain unchanged.
+## Screenshot evidence
+
+- `corrupt-boot-gate.png`: real VISTORA window with isolated state (corrupt `alice` active
+  profile plus default profile), showing the damaged-PIN lockout copy and
+  `Switch to Default` button. Captured from the live window with no private data, paths, or
+  accounts.
+- `pin-reset-panel.png`: real VISTORA Settings → Profiles → PIN for Alice (PIN damaged) panel
+  in the isolated profile, showing `New PIN`, `Confirm new PIN`, `RESET PIN`, and `CANCEL`.
+- Confirmation-step screenshot: **BLOCKED** in this headless Xvfb attempt because synthetic
+  XTest keyboard input into GPUI text fields did not focus/reliably type the required new PIN
+  fields; the confirmation step itself is covered by the passing UI/lib regression test
+  above. Manual capture steps: open the app with a corrupt profile, switch to another profile
+  if gated, go to Settings → Profiles → PIN… for the corrupt profile, enter a valid new PIN
+  and matching confirmation, click `RESET PIN`, and capture the confirmation panel with
+  `Reset damaged PIN?` copy and `Confirm reset`/`Cancel` buttons.
+
+Not run in this capture pass: `vistora_redesign_ui` / `vistora_embedded_open` suites; final
+all-check rerun is recorded separately in the final report. H3 list-formats was fixed
+separately (`e023c25`); H5/H6 and other findings remain unchanged.
