@@ -2,12 +2,16 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use vistora::test_api::{Page, SearchState};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::ui_helpers::{
     assert_id_visible, open_search_page_via_palette, open_shell_window,
 };
 
-pub(crate) fn watchlist_toggle_flow(cx: &mut TestAppContext, state_home: &std::path::Path) {
+#[gpui_kit::test]
+fn watchlist_toggle_flow(cx: &mut TestAppContext) {
     const QUERY: &str = "https://example.com/movie.mp4";
+    let fixture = Fixture::new(cx);
+    let state_home = fixture.state();
 
     let (handle, view) = open_shell_window(cx);
 

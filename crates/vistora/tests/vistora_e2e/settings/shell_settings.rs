@@ -1,17 +1,21 @@
-use std::path::Path;
 use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, px};
 use vistora::test_api::Page;
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     advance_clock, assert_id_absent, assert_id_visible, click_expect_page, click_id,
     element_bounds, open_shell_window, scroll_until_visible,
 };
 
-pub fn tmdb_key_snapshot_avoids_disk_reads(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn tmdb_key_snapshot_avoids_disk_reads(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "shell");
     let (handle, view) = open_shell_window(cx);
     cx.update(|_| {
@@ -50,7 +54,11 @@ pub fn tmdb_key_snapshot_avoids_disk_reads(cx: &mut TestAppContext, state_root: 
     );
 }
 
-pub fn settings_status_toast_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn settings_status_toast_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "shell");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {

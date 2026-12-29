@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window};
 use vistora::test_api::{
@@ -7,6 +5,7 @@ use vistora::test_api::{
 };
 
 use super::support::navigate_to_movies;
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, element_label, open_shell_window, scroll_and_click,
@@ -54,7 +53,11 @@ fn remote_row(id: &str, title: &str, year: i64, rating: f64, genres: &[&str]) ->
         .with_genres(genres)
 }
 
-pub(super) fn remote_states_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn remote_states_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.movies_tmdb();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "movies-tmdb");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {

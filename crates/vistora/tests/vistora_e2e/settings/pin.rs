@@ -1,11 +1,15 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use vistora::test_api::profile_service::{self, Avatar};
 use vistora::test_api::{Page, VistoraView};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::ui_helpers::{assert_id_visible, open_shell_window};
 
-pub(crate) fn pin_gate_flow(cx: &mut TestAppContext, state_home: &std::path::Path) {
-    use vistora::test_api::profile_service::{self, Avatar};
+#[gpui_kit::test]
+fn pin_gate_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let state_home = fixture.state();
 
     profile_service::create(Some(state_home), "alice", "Alice", Avatar::Orbit)
         .expect("create alice");

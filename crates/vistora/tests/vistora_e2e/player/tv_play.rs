@@ -5,10 +5,11 @@ use gpui_kit::{AppContext as _, Entity, Role, TestAppContext, Window, px};
 use vistora::test_api::{Page, VistoraView};
 
 use crate::harness::core::{
-    ShellWindow, WAIT, assert_player_failed_no_source, back_from_player,
+    ShellWindow, WAIT, assert_player_failed_no_source, back_from_player, clear_loopback_env,
     click_visible_expect_loading, deliver_failed_serve, open_shell, queue_serve, reset_serve,
-    wait_for_episodes_finished, wait_for_id,
+    set_loopback_env, wait_for_episodes_finished, wait_for_id,
 };
+use crate::harness::fixture::Fixture;
 use crate::harness::mock_http::{self, MockServer};
 use crate::harness::seed;
 use crate::harness::support::{
@@ -16,13 +17,17 @@ use crate::harness::support::{
     assert_single_player_back, click_id, element_bounds, element_label, scroll_until_visible,
 };
 
-pub(crate) fn run(
-    cx: &mut TestAppContext,
-    state_root: &Path,
-    library_dir: &Path,
-    mock: &MockServer,
-) {
-    install_routes(mock);
+#[gpui_kit::test]
+fn core_tv_play_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_dir = fixture.extra_library();
+    let library_dir = library_dir.as_path();
+    fixture.create_profile("tv", "TV Tester");
+    let state_root = fixture.state();
+    let mock = MockServer::start();
+    set_loopback_env(&mock, fixture.tv_cache());
+    seed::seed_core_tv_profile(state_root, "tv", library_dir);
+    install_routes(&mock);
     seed::select_profile(state_root, "tv");
     let (handle, view) = open_shell(cx);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -39,8 +44,10 @@ pub(crate) fn run(
     wait_for_id(cx, handle, "poster-card-tmdb-tv-9301", WAIT);
     wait_for_id(cx, handle, "poster-card-tmdb-tv-9302", WAIT);
     local_tv_flow(cx, handle, &view, library_dir);
-    remote_tv_flow(cx, handle, &view, mock);
+    remote_tv_flow(cx, handle, &view, &mock);
     reset_serve(cx, &view);
+    clear_loopback_env();
+    seed::select_profile(state_root, "");
 }
 
 fn install_routes(mock: &MockServer) {

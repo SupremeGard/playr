@@ -1,21 +1,21 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, ElementId, TestAppContext, px, size};
 use vistora::test_api::{Page, TestCatalogKind, TestCatalogRow};
 
 use super::support::{assert_back_visible, assert_details_top, scroll_page_down};
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_visible, click_expect_page, click_id, element_bounds, element_label,
     open_shell_window_sized, scroll_until_visible,
 };
 
-pub(super) fn nested_details_back_flow(
-    cx: &mut TestAppContext,
-    state_root: &Path,
-    library_seeded: &Path,
-) {
+#[gpui_kit::test]
+fn nested_details_back_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_seeded = fixture.seeded();
+    let library_seeded = library_seeded.as_path();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window_sized(cx, 1280., 620.);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -89,7 +89,11 @@ pub(super) fn nested_details_back_flow(
     cx.run_until_parked();
 }
 
-pub(super) fn collection_back_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn collection_back_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.seeded();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window_sized(cx, 1280., 560.);
     cx.update_window(handle.into(), |_, window, cx| {

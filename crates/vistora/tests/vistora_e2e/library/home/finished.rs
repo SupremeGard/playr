@@ -1,16 +1,19 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use vistora::test_api::Page;
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, click_id, element_label, open_shell_window,
     scroll_until_visible,
 };
 
-pub fn home_finished_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn home_finished_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.finished();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "finished");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {

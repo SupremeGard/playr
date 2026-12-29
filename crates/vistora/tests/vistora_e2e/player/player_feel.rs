@@ -10,6 +10,7 @@ use gpui_kit::{
 use vistora::test_api::{PlayerMenu, VistoraView};
 
 use super::player_fullscreen::{hide_chrome, open_live_player_window_sized, show_full_chrome};
+use crate::harness::fixture::Fixture;
 use crate::harness::support::{
     advance_clock, assert_id_absent, assert_id_visible, element_bounds, element_label,
 };
@@ -27,28 +28,30 @@ const COMPACT_OPTIONS_URL: &str = "https://example.com/player-compact-options-pa
 const COMPACT_VOLUME_URL: &str = "https://example.com/player-compact-volume.mp4";
 const GOTO_TIME_URL: &str = "https://example.com/player-goto-time.mp4";
 
-pub fn player_feel_flow(cx: &mut TestAppContext, state_root: &Path) {
-    rapid_seek_accumulation_flow(cx, state_root);
-    controls_wake_volume_flow(cx, state_root);
-    seek_hover_preview_flow(cx, state_root);
-    speed_hold_flow(cx, state_root);
-    goto_time_wheel_and_feedback_flow(cx, state_root);
+#[gpui_kit::test]
+fn options_panel_flow_1280(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
     options_panel_flow(
         cx,
-        state_root,
+        fixture.state(),
         (1280., 800.),
         OPTIONS_PANEL_URL,
         "Options Panel",
     );
+}
+
+#[gpui_kit::test]
+fn options_panel_flow_1024(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
     options_panel_flow(
         cx,
-        state_root,
+        fixture.state(),
         (1024., 640.),
         COMPACT_OPTIONS_URL,
         "Compact Options Panel",
     );
-    compact_volume_slider_flow(cx, state_root);
-    player_tracks::tracks_panel_subtitle_load_flow(cx, state_root);
 }
 
 fn assert_no_osd(window: &Window) {
@@ -262,7 +265,11 @@ fn assert_volume_slider_click_and_drag(
     assert_no_osd(window);
 }
 
-fn compact_volume_slider_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn compact_volume_slider_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) = open_live_player_window_sized(
         cx,
         state_root,
@@ -307,12 +314,20 @@ fn compact_volume_slider_flow(cx: &mut TestAppContext, state_root: &Path) {
     cx.run_until_parked();
 }
 
-fn speed_hold_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn speed_hold_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     speed_hold_keyboard_flow(cx, state_root);
     speed_hold_pointer_flow(cx, state_root);
 }
 
-fn goto_time_wheel_and_feedback_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn goto_time_wheel_and_feedback_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     cx.update(|cx| cx.set_reduce_motion(true));
     let (handle, view) =
         open_live_player_window_sized(cx, state_root, (1280., 800.), GOTO_TIME_URL, "Go To Time");
@@ -623,7 +638,11 @@ fn dispatch_click(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
     );
 }
 
-fn rapid_seek_accumulation_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn rapid_seek_accumulation_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) =
         open_live_player_window_sized(cx, state_root, (1280., 800.), RAPID_SEEK_URL, "Rapid Seek");
     cx.update_window(handle.into(), |_, window, cx| {
@@ -680,7 +699,11 @@ fn rapid_seek_accumulation_flow(cx: &mut TestAppContext, state_root: &Path) {
     cx.run_until_parked();
 }
 
-fn controls_wake_volume_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn controls_wake_volume_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) = open_live_player_window_sized(
         cx,
         state_root,
@@ -773,7 +796,11 @@ fn controls_wake_volume_flow(cx: &mut TestAppContext, state_root: &Path) {
     cx.run_until_parked();
 }
 
-fn seek_hover_preview_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn seek_hover_preview_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) =
         open_live_player_window_sized(cx, state_root, (1280., 800.), SEEK_HOVER_URL, "Seek Hover");
     cx.update_window(handle.into(), |_, window, cx| {

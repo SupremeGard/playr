@@ -1,15 +1,18 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 
 use super::support::navigate_to_movies;
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_visible, open_shell_window, tab_focus_labels, tab_until_focused_label,
 };
 
-pub(super) fn keyboard_focus_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn keyboard_focus_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.movies("movies-kb", "Movies Keyboard Tester");
+    let state_root = fixture.state();
     seed::select_profile(state_root, "movies-kb");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {

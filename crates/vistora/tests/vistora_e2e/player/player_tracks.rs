@@ -7,6 +7,7 @@ use serde_json::Value;
 use vistora::test_api::{PlayerMenu, VistoraView};
 
 use super::assert_no_osd;
+use crate::harness::fixture::Fixture;
 use crate::harness::support::{assert_id_visible, element_bounds, element_label};
 use crate::player::player_fullscreen::{open_live_player_window_sized, show_full_chrome};
 
@@ -583,7 +584,11 @@ pub(super) fn assert_compact_menus_fit(
     }
 }
 
-pub(super) fn tracks_panel_subtitle_load_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn tracks_panel_subtitle_load_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) = open_live_player_window_sized(
         cx,
         state_root,

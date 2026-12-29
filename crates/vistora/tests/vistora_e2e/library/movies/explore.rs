@@ -7,10 +7,11 @@ use vistora::test_api::{Page, VistoraView};
 use super::explore_filters::{card_id, filters_flow};
 use crate::harness::core::{
     DIRECT_MP4_URL, ShellWindow, WAIT, assert_player_failed_no_source,
-    assert_player_serving_fallback, back_from_player, click_retry_expect_loading,
-    click_visible_expect_loading, deliver_failed_serve, open_shell, queue_serve, reset_serve,
-    wait_for_id, wait_until,
+    assert_player_serving_fallback, back_from_player, clear_loopback_env,
+    click_retry_expect_loading, click_visible_expect_loading, deliver_failed_serve, open_shell,
+    queue_serve, reset_serve, set_loopback_env, wait_for_id, wait_until,
 };
+use crate::harness::fixture::Fixture;
 use crate::harness::mock_http::{self, MockServer};
 use crate::harness::seed;
 use crate::harness::support::{
@@ -21,13 +22,17 @@ use crate::harness::support::{
 const TRENDING_PAGE_3: &str = "trending/movie/day?page=3";
 const TRENDING_PAGE_2: &str = "trending/movie/day?page=2";
 
-pub(crate) fn run(
-    cx: &mut TestAppContext,
-    state_root: &Path,
-    library_dir: &Path,
-    mock: &MockServer,
-) {
-    install_routes(mock);
+#[gpui_kit::test]
+fn core_explore_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_dir = fixture.movies_library();
+    let library_dir = library_dir.as_path();
+    fixture.create_profile("movies-tmdb", "Movies TMDB Tester");
+    let state_root = fixture.state();
+    let mock = MockServer::start();
+    set_loopback_env(&mock, fixture.tv_cache());
+    seed::seed_core_movies_profile(state_root, "movies-tmdb", library_dir);
+    install_routes(&mock);
     seed::select_profile(state_root, "movies-tmdb");
     let (handle, view) = open_shell(cx);
     wait_until(cx, WAIT, |cx| {
@@ -43,9 +48,11 @@ pub(crate) fn run(
     wait_for_id(cx, handle, &harbor, WAIT);
     filters_flow(cx, handle, &view, library_dir);
     trending_and_play_flow(cx, handle, &view);
-    load_more_and_retry_flow(cx, handle, mock);
+    load_more_and_retry_flow(cx, handle, &mock);
     source_switches_flow(cx, handle, library_dir);
     reset_serve(cx, &view);
+    clear_loopback_env();
+    seed::select_profile(state_root, "");
 }
 
 fn install_routes(mock: &MockServer) {

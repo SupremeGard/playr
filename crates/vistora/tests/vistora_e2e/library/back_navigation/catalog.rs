@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, ElementId, TestAppContext};
 use vistora::test_api::Page;
@@ -8,13 +6,20 @@ use super::support::{
     Origin, assert_back_visible, assert_details_top, click_details_back_and_assert,
     open_from_origin, scroll_page_down,
 };
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_visible, click_expect_page, click_id, element_bounds, element_label,
     open_shell_window_sized, scroll_and_click,
 };
 
-pub(super) fn movies_back_flow(cx: &mut TestAppContext, state_root: &Path, library_movies: &Path) {
+#[gpui_kit::test]
+fn movies_back_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_movies = fixture.movies_library();
+    let library_movies = library_movies.as_path();
+    fixture.create_profile("movies-kb", "Movies Keyboard Tester");
+    let state_root = fixture.state();
     seed::seed_movies_profile(state_root, "movies-kb", library_movies);
     seed::select_profile(state_root, "movies-kb");
     let (handle, view) = open_shell_window_sized(cx, 1280., 520.);
@@ -67,7 +72,11 @@ pub(super) fn movies_back_flow(cx: &mut TestAppContext, state_root: &Path, libra
     cx.run_until_parked();
 }
 
-pub(super) fn tv_shows_back_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn tv_shows_back_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.tv();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "tv");
     let (handle, view) = open_shell_window_sized(cx, 1280., 600.);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -98,11 +107,13 @@ pub(super) fn tv_shows_back_flow(cx: &mut TestAppContext, state_root: &Path) {
     cx.run_until_parked();
 }
 
-pub(super) fn watchlist_back_flow(
-    cx: &mut TestAppContext,
-    state_root: &Path,
-    library_movies: &Path,
-) {
+#[gpui_kit::test]
+fn watchlist_back_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_movies = fixture.movies_library();
+    let library_movies = library_movies.as_path();
+    fixture.create_profile("movies-layout", "Movies Layout Tester");
+    let state_root = fixture.state();
     seed::seed_watchlist_profile(state_root, "movies-layout", library_movies);
     seed::select_profile(state_root, "movies-layout");
     let (handle, view) = open_shell_window_sized(cx, 1280., 600.);
@@ -133,7 +144,11 @@ pub(super) fn watchlist_back_flow(
     cx.run_until_parked();
 }
 
-pub(super) fn continue_watching_back_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn continue_watching_back_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.seeded();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window_sized(cx, 1280., 520.);
     cx.update_window(handle.into(), |_, window, cx| {

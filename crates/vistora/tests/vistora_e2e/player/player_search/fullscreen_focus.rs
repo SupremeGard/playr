@@ -1,18 +1,18 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window};
 use vistora::test_api::{Page, VistoraView};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{assert_id_absent, assert_id_visible, click_id, open_shell_window};
 
 const FULLSCREEN_URL: &str = "https://example.com/fullscreen-focus.mp4";
 
-pub fn fullscreen_from_header_control_keeps_root_keys_flow(
-    cx: &mut TestAppContext,
-    state_root: &Path,
-) {
+#[gpui_kit::test]
+fn fullscreen_from_header_control_keeps_root_keys_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.seeded();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window(cx);
 

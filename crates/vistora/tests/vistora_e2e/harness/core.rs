@@ -7,7 +7,6 @@ use gpui_kit::{App, AppContext as _, ElementId, Entity, TestAppContext, Window, 
 use vistora::test_api::{Page, VistoraView};
 
 use super::mock_http::MockServer;
-use super::seed;
 use super::support::{
     advance_clock, assert_id_visible, assert_single_player_back, open_shell_window_sized,
     scroll_until_visible, set_process_env,
@@ -16,26 +15,6 @@ use super::support::{
 pub(crate) type ShellWindow = WindowHandle<Root>;
 pub(crate) const WAIT: Duration = Duration::from_secs(5);
 pub(crate) const DIRECT_MP4_URL: &str = "https://example.com/core-direct.mp4";
-
-pub fn core_flows(
-    cx: &mut TestAppContext,
-    state_root: &Path,
-    movies_library: &Path,
-    tv_library: &Path,
-    seeded_library: &Path,
-) {
-    let mock = MockServer::start();
-    let tv_cache = tempfile::tempdir().expect("core TVMaze cache tempdir");
-    set_loopback_env(&mock, tv_cache.path());
-    seed::seed_core_movies_profile(state_root, "movies-tmdb", movies_library);
-    crate::library::movies::core_explore_flow(cx, state_root, movies_library, &mock);
-    seed::seed_core_tv_profile(state_root, "tv", tv_library);
-    crate::player::core_tv_play_flow(cx, state_root, tv_library, &mock);
-    seed::seed_core_search_profile(state_root, "shell", seeded_library);
-    crate::search::core_search_flow(cx, state_root, seeded_library, &mock);
-    clear_loopback_env();
-    seed::select_profile(state_root, "");
-}
 
 pub(crate) fn set_loopback_env(mock: &MockServer, tv_cache: &Path) {
     let base = mock.base();

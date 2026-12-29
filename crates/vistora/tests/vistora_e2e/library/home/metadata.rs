@@ -4,6 +4,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use vistora::test_api::{Page, VistoraView};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     advance_clock, assert_id_absent, assert_id_visible, element_label, open_shell_window,
@@ -283,7 +284,11 @@ fn open_metadata_series_details(
     .expect("update_window failed");
 }
 
-pub(super) fn metadata_trending_card_flow(cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn home_metadata_trending_card_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.seeded();
+    fixture.select("seeded");
     let (meta_handle, meta_view) = open_shell_window(cx);
     reset_scripted_serve(cx, &meta_view);
     open_metadata_movie_details(cx, meta_handle, &meta_view);

@@ -1,16 +1,21 @@
-use std::path::Path;
 use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, ScrollDelta, TestAppContext, Window, point, px};
 use vistora::test_api::VistoraView;
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     advance_clock, assert_id_visible, click_id, element_bounds, open_shell_window,
 };
 
-pub fn home_overlay_and_scroll_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn home_overlay_and_scroll_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _seeded_library = fixture.seeded();
+    fixture.scroll();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {

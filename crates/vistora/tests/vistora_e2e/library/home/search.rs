@@ -1,17 +1,21 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use vistora::test_api::{Page, SearchState};
 
 use crate::harness::core::{WAIT, wait_for_id};
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, click_expect_page, element_bounds, element_label,
     open_shell_window,
 };
 
-pub fn home_search_local_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Path) {
+#[gpui_kit::test]
+fn home_search_local_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_dir = fixture.seeded();
+    let library_dir = library_dir.as_path();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let result_id = format!(
         "search-panel-result-{}",

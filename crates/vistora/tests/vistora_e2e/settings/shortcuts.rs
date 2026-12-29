@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use gpui_kit::base::Root;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
@@ -9,6 +7,7 @@ use gpui_kit::{
 };
 use vistora::test_api::{Page, VistoraView};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::ui_helpers::{
     open_search_page_via_palette, open_settings_from_menu, open_shell_window,
     open_shell_window_sized,
@@ -201,7 +200,9 @@ fn assert_responsive_header_geometry(window: &Window, label: &str) {
     );
 }
 
-pub(crate) fn shortcuts_accessibility_flow(cx: &mut TestAppContext, _state_root: &Path) {
+#[gpui_kit::test]
+fn shortcuts_accessibility_flow(cx: &mut TestAppContext) {
+    let _fixture = Fixture::new(cx);
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         open_settings_from_menu(window, &view, cx);

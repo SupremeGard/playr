@@ -2,12 +2,15 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle};
 use vistora::test_api::{Page, SearchState, VistoraView};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::ui_helpers::{
     open_search_page_via_palette, open_shell_window, scroll_until_visible,
 };
 
-pub(crate) fn player_command_flow(cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn player_command_flow(cx: &mut TestAppContext) {
     const QUERY: &str = "https://example.com/shell-player.mp4";
+    let _fixture = Fixture::new(cx);
 
     let (handle, view) = open_shell_window(cx);
 

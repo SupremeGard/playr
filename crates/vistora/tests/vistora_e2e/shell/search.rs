@@ -1,22 +1,22 @@
-use std::path::Path;
-
 use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window, px};
 use vistora::test_api::{Page, SearchState, VistoraView};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     advance_clock, assert_id_absent, assert_id_visible, click_id, element_bounds,
     open_shell_window, open_shell_window_sized,
 };
 
-pub fn search_task_handles_bounded_and_debounce_canceled(
-    cx: &mut TestAppContext,
-    state_root: &Path,
-) {
+#[gpui_kit::test]
+fn search_task_handles_bounded_and_debounce_canceled(cx: &mut TestAppContext) {
     const QUERY: &str = "https://example.com/bounded-debounce.mp4";
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "shell");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -106,7 +106,11 @@ pub fn search_task_handles_bounded_and_debounce_canceled(
     advance_clock(cx, Duration::from_millis(300));
 }
 
-pub fn search_width_and_header_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn search_width_and_header_controls_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "shell");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {

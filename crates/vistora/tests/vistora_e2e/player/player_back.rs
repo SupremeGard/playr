@@ -1,10 +1,10 @@
-use std::path::Path;
 use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use vistora::test_api::Page;
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_visible, assert_single_player_back, click_id, open_shell_window,
@@ -12,7 +12,11 @@ use crate::harness::support::{
 
 const PLAYER_BACK_URL: &str = "https://example.com/player-back.mp4";
 
-pub fn player_back_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn player_back_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "shell");
     let (handle, view) = open_shell_window(cx);
 

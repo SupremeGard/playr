@@ -1,12 +1,15 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::ui_helpers::{
     input_value, open_settings_from_menu, open_shell_window, scroll_until_visible,
     text_input_with_value,
 };
 
-pub(crate) fn settings_save_flow(cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn settings_save_flow(cx: &mut TestAppContext) {
+    let _fixture = Fixture::new(cx);
     let (handle, view) = open_shell_window(cx);
 
     cx.update_window(handle.into(), |_, window, cx| {
@@ -56,7 +59,9 @@ pub(crate) fn settings_save_flow(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-pub(crate) fn settings_transfer_flow(cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn settings_transfer_flow(cx: &mut TestAppContext) {
+    let _fixture = Fixture::new(cx);
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         open_settings_from_menu(window, &view, cx);
@@ -119,7 +124,9 @@ pub(crate) fn settings_transfer_flow(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-pub(crate) fn settings_capture_flow(cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn settings_capture_flow(cx: &mut TestAppContext) {
+    let _fixture = Fixture::new(cx);
     let folder = tempfile::tempdir().expect("capture settings tempdir");
     let shots = folder.path().join("shots").display().to_string();
     let recordings = folder.path().join("recordings").display().to_string();

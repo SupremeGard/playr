@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, px, size};
 use vistora::test_api::Page;
@@ -7,12 +5,17 @@ use vistora::test_api::Page;
 use super::support::{
     Origin, assert_back_visible, assert_details_top, assert_origin_restored, open_from_origin,
 };
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     click_id, element_bounds, focused_snapshot, open_shell_window, open_shell_window_sized,
 };
 
-pub(super) fn home_back_and_keyboard_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn home_back_and_keyboard_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.seeded();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -45,7 +48,11 @@ pub(super) fn home_back_and_keyboard_flow(cx: &mut TestAppContext, state_root: &
     cx.run_until_parked();
 }
 
-pub(super) fn responsive_back_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn responsive_back_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.seeded();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window_sized(cx, 1440., 900.);
     cx.update_window(handle.into(), |_, window, cx| {

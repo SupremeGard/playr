@@ -1,17 +1,19 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window};
 use vistora::test_api::{Page, VistoraView};
 
-use super::metadata::metadata_trending_card_flow;
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     click_expect_page, click_id, element_label, open_shell_window, scroll_until_visible,
     tab_focus_labels, tab_until_focused_label,
 };
 
-pub fn home_seeded_actions_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn home_seeded_actions_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.seeded();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -49,6 +51,14 @@ pub fn home_seeded_actions_flow(cx: &mut TestAppContext, state_root: &Path) {
         assert_eq!(state.page(), Page::Details, "card click opens details");
         assert_eq!(state.details_media_title(), Some(seed::HARBOR_URL));
     });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn home_seeded_focus_and_keyboard_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.seeded();
+    fixture.select("seeded");
 
     let (focus_handle, focus_view) = open_shell_window(cx);
     cx.update_window(focus_handle.into(), |_, window, cx| {
@@ -105,8 +115,6 @@ pub fn home_seeded_actions_flow(cx: &mut TestAppContext, state_root: &Path) {
     })
     .expect("update_window failed");
     cx.run_until_parked();
-
-    metadata_trending_card_flow(cx);
 }
 
 fn hero_dots_and_more_info_flow(window: &mut Window, view: &Entity<VistoraView>, cx: &mut App) {

@@ -1,9 +1,8 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, Window};
 use vistora::test_api::{Page, TestHomeCounts};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, click_expect_page, element_label,
@@ -19,7 +18,11 @@ const EMPTY_COUNTS: TestHomeCounts = TestHomeCounts {
     collections: 0,
 };
 
-pub fn home_loading_and_empty_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn home_loading_and_empty_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.empty();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "empty");
     let (handle, view) = open_shell_window_raw_sized(cx, 1280., 2600.);
     cx.update_window(handle.into(), |_, window, cx| {

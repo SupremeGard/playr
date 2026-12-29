@@ -1,6 +1,6 @@
-pub(crate) mod back_navigation;
-pub(crate) mod home;
-pub(crate) mod movies;
-pub(crate) mod tv_details;
-pub(crate) mod tv_shows;
-pub(crate) mod watchlist;
+mod back_navigation;
+mod home;
+mod movies;
+mod tv_details;
+mod tv_shows;
+mod watchlist;

@@ -1,13 +1,17 @@
-use std::path::Path;
 use std::time::Duration;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{advance_clock, open_shell_window, set_process_env};
 
-pub fn home_reduced_motion_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn home_reduced_motion_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.seeded();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, _view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {

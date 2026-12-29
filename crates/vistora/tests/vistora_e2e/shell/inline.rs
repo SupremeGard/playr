@@ -5,6 +5,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window, px};
 use vistora::test_api::{Page, SearchState, VistoraView};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     advance_clock, assert_id_absent, assert_id_visible, click_id, element_bounds, element_label,
@@ -15,7 +16,11 @@ const DIRECT_QUERY: &str = "https://example.com/inline-search.mp4";
 const LINK_QUERY: &str = "https://example.com/play-link.mp4";
 const PALETTE_SEARCH_QUERY: &str = "https://example.com/legacy-search.mp4";
 
-pub fn inline_search_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn inline_search_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell_recents();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "shell");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -160,7 +165,11 @@ fn assert_recents_cleared(state_root: &Path) {
     assert_eq!(parsed, serde_json::json!([]), "clear recents persists");
 }
 
-pub fn phone_search_flow(cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn phone_search_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell_recents();
+    fixture.select("shell");
     let (handle, view) = open_shell_window_sized(cx, 390., 844.);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -216,7 +225,11 @@ pub fn phone_search_flow(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-pub fn search_via_palette_flow(cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn search_via_palette_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    fixture.select("shell");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);

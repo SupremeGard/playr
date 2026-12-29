@@ -1,17 +1,21 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, ElementId, Entity, TestAppContext, Window, px, size};
 use vistora::test_api::VistoraView;
 
 use super::support::{navigate_to_movies, seed_card_id};
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, click_id, element_bounds, element_label, focused_snapshot,
     open_shell_window_sized, tab_until_focused_label,
 };
 
-pub fn filters_panel_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Path) {
+#[gpui_kit::test]
+fn filters_panel_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_dir = fixture.movies("movies-layout", "Movies Layout Tester");
+    let library_dir = library_dir.as_path();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "movies-layout");
     let harbor = seed_card_id(library_dir, seed::MOVIES_HARBOR_FILE);
     let (handle, view) = open_shell_window_sized(cx, 1440., 900.);

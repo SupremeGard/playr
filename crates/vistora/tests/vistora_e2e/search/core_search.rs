@@ -6,19 +6,17 @@ use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{App, AppContext as _, ElementId, Entity, TestAppContext, Window};
 use vistora::test_api::{Page, SearchState, VistoraView};
 
-use crate::harness::core::{ShellWindow, WAIT, open_shell, wait_for_id, wait_until};
+use crate::harness::core::{
+    ShellWindow, WAIT, clear_loopback_env, open_shell, set_loopback_env, wait_for_id, wait_until,
+};
+use crate::harness::fixture::Fixture;
 use crate::harness::mock_http::{self, MockServer};
 use crate::harness::seed;
 use crate::harness::support::{
     advance_clock, assert_id_absent, assert_id_enabled, assert_id_visible, click_id, element_label,
 };
 
-pub(crate) fn run(
-    cx: &mut TestAppContext,
-    state_root: &Path,
-    library_dir: &Path,
-    mock: &MockServer,
-) {
+fn recents_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Path, mock: &MockServer) {
     let recents_path = seed::profile_dir(state_root, "shell").join("vistora-search-recents.json");
     let _ = fs::remove_file(&recents_path);
     seed::select_profile(state_root, "shell");
@@ -26,8 +24,55 @@ pub(crate) fn run(
     local_instant_enter_flow(cx, library_dir, &recents_path, mock);
     remote_ready_enter_flow(cx, &recents_path, mock);
     result_cap_and_click_flow(cx, &recents_path, mock);
-    mixed_playable_and_metadata_flow(cx, mock);
-    metadata_only_query_flow(cx, mock);
+}
+
+#[gpui_kit::test]
+fn core_search_recents_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_dir = fixture.extra_library();
+    let library_dir = library_dir.as_path();
+    fixture.create_profile("shell", "Shell Tester");
+    let state_root = fixture.state();
+    seed::seed_core_search_profile(state_root, "shell", library_dir);
+    let mock = MockServer::start();
+    set_loopback_env(&mock, fixture.tv_cache());
+    recents_flow(cx, state_root, library_dir, &mock);
+    clear_loopback_env();
+    seed::select_profile(state_root, "");
+}
+
+#[gpui_kit::test]
+fn core_search_mixed_playable_and_metadata_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_dir = fixture.extra_library();
+    let library_dir = library_dir.as_path();
+    fixture.create_profile("shell", "Shell Tester");
+    let state_root = fixture.state();
+    seed::seed_core_search_profile(state_root, "shell", library_dir);
+    seed::select_profile(state_root, "shell");
+    cx.update(|_| vistora::test_api::test_invalidate_tmdb_key_cache());
+    let mock = MockServer::start();
+    set_loopback_env(&mock, fixture.tv_cache());
+    mixed_playable_and_metadata_flow(cx, &mock);
+    clear_loopback_env();
+    seed::select_profile(state_root, "");
+}
+
+#[gpui_kit::test]
+fn core_search_metadata_only_query_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_dir = fixture.extra_library();
+    let library_dir = library_dir.as_path();
+    fixture.create_profile("shell", "Shell Tester");
+    let state_root = fixture.state();
+    seed::seed_core_search_profile(state_root, "shell", library_dir);
+    seed::select_profile(state_root, "shell");
+    cx.update(|_| vistora::test_api::test_invalidate_tmdb_key_cache());
+    let mock = MockServer::start();
+    set_loopback_env(&mock, fixture.tv_cache());
+    metadata_only_query_flow(cx, &mock);
+    clear_loopback_env();
+    seed::select_profile(state_root, "");
 }
 
 fn install_routes(

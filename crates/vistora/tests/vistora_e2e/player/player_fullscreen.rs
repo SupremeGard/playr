@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 use vistora::test_api::{Page, VistoraView};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, click_id, element_bounds, element_label,
@@ -21,18 +22,6 @@ const WINDOWED_GEOMETRY_URL: &str = "https://example.com/player-windowed-geometr
 const COMPACT_GEOMETRY_URL: &str = "https://example.com/player-compact-geometry.mp4";
 const ERROR_LOADING_URL: &str = "https://example.com/player-error-loading-geometry.mp4";
 const ARROW_CONTROLS_URL: &str = "https://example.com/player-arrow-controls.mp4";
-
-pub fn player_fullscreen_flow(cx: &mut TestAppContext, state_root: &Path) {
-    fullscreen_layout_flow(cx, state_root);
-    compositor_exit_inversion_flow(cx, state_root);
-    external_entry_inversion_flow(cx, state_root);
-    windowed_chrome_fade_geometry_flow(cx, state_root);
-    compact_playing_controls_flow(cx, state_root);
-    loading_playing_controller_parity_flow(cx, state_root);
-    responsive_player_geometry_flow(cx, state_root);
-    windowed_loading_error_geometry_flow(cx, state_root);
-    overlay_arrow_controls_flow(cx, state_root);
-}
 
 fn open_live_player_window(
     cx: &mut TestAppContext,
@@ -177,7 +166,11 @@ fn assert_fullscreen_video_matches_viewport(window: &Window, context: &str) {
         &format!("{context}: video bottom"),
     );
 }
-fn fullscreen_layout_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn fullscreen_layout_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) = open_live_player_window(cx, state_root, LAYOUT_URL);
     cx.update_window(handle.into(), |_, window, cx| {
         pause_for_stable_chrome(window, &view, cx);
@@ -224,7 +217,11 @@ fn fullscreen_layout_flow(cx: &mut TestAppContext, state_root: &Path) {
     cx.run_until_parked();
 }
 
-fn compositor_exit_inversion_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn compositor_exit_inversion_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) = open_live_player_window(cx, state_root, COMPOSITOR_EXIT_URL);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -258,7 +255,11 @@ fn compositor_exit_inversion_flow(cx: &mut TestAppContext, state_root: &Path) {
     cx.run_until_parked();
 }
 
-fn external_entry_inversion_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn external_entry_inversion_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) = open_live_player_window(cx, state_root, EXTERNAL_ENTRY_URL);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -706,7 +707,11 @@ fn assert_fade_preserves_geometry(
     assert_player_geometry_matches(fade, full, context);
 }
 
-fn windowed_chrome_fade_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn windowed_chrome_fade_geometry_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) = open_live_player_window_sized(
         cx,
         state_root,
@@ -756,7 +761,11 @@ fn windowed_chrome_fade_geometry_flow(cx: &mut TestAppContext, state_root: &Path
     cx.run_until_parked();
 }
 
-fn compact_playing_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn compact_playing_controls_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) = open_live_player_window_sized(
         cx,
         state_root,
@@ -854,7 +863,11 @@ fn compact_playing_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
     cx.run_until_parked();
 }
 
-fn loading_playing_controller_parity_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn loading_playing_controller_parity_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) = open_live_player_window_sized(
         cx,
         state_root,
@@ -929,7 +942,11 @@ fn loading_playing_controller_parity_flow(cx: &mut TestAppContext, state_root: &
     }
 }
 
-fn responsive_player_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn responsive_player_geometry_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     for (width, height) in [(1440., 900.), (820., 900.), (390., 844.)] {
         let url = format!("https://example.com/player-responsive-{width}.mp4");
         let (handle, view) = open_live_player_window_sized(
@@ -976,7 +993,11 @@ fn responsive_player_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
     }
 }
 
-fn windowed_loading_error_geometry_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn windowed_loading_error_geometry_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) = open_live_player_window_sized(
         cx,
         state_root,
@@ -1061,7 +1082,11 @@ fn windowed_loading_error_geometry_flow(cx: &mut TestAppContext, state_root: &Pa
     cx.run_until_parked();
 }
 
-fn overlay_arrow_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn overlay_arrow_controls_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     let (handle, view) = open_live_player_window_sized(
         cx,
         state_root,

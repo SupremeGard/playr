@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 use vistora::test_api::{Page, VistoraView};
 
-pub use crate::harness::common::{init_app, set_process_env};
+pub use crate::harness::common::set_process_env;
 
 pub fn open_shell_window(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<VistoraView>) {
     open_shell_window_sized(cx, 1280., 800.)

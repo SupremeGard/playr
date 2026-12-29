@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, ElementId, TestAppContext};
 use vistora::test_api::{Page, SearchState};
@@ -7,17 +5,19 @@ use vistora::test_api::{Page, SearchState};
 use super::support::{
     Origin, assert_back_visible, assert_details_top, click_details_back_and_assert,
 };
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_visible, click_expect_page, click_id, element_bounds, open_shell_window,
     open_shell_window_sized, scroll_until_visible,
 };
 
-pub(super) fn history_origin_back_flow(
-    cx: &mut TestAppContext,
-    state_root: &Path,
-    library_seeded: &Path,
-) {
+#[gpui_kit::test]
+fn history_origin_back_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_seeded = fixture.seeded();
+    let library_seeded = library_seeded.as_path();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window_sized(cx, 1280., 560.);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -67,7 +67,11 @@ pub(super) fn history_origin_back_flow(
     cx.run_until_parked();
 }
 
-pub(super) fn search_results_back_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn search_results_back_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.create_profile("seeded", "Seeded Tester");
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window(cx);
     let query = "https://example.com/back-search.mp4";

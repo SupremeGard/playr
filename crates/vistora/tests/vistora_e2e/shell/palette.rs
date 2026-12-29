@@ -1,14 +1,14 @@
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle, px};
-use vistora::test_api::{Page, VistoraView};
+use gpui_kit::{AppContext as _, TestAppContext, px};
+use vistora::test_api::Page;
 
-use crate::harness::ui_helpers::{element_bounds, open_shell_window_sized};
+use crate::harness::fixture::Fixture;
+use crate::harness::ui_helpers::{element_bounds, open_shell_window, open_shell_window_sized};
 
-pub(crate) fn palette_open_filter_enter(
-    cx: &mut TestAppContext,
-    handle: WindowHandle<gpui_kit::base::Root>,
-    view: &Entity<VistoraView>,
-) {
+#[gpui_kit::test]
+fn palette_open_filter_enter(cx: &mut TestAppContext) {
+    let _fixture = Fixture::new(cx);
+    let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.press("ctrl-k", cx);
@@ -60,8 +60,12 @@ pub(crate) fn palette_open_filter_enter(
     });
 }
 
-pub(crate) fn narrow_tiled_palette_keeps_player_video_height(cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn narrow_tiled_palette_keeps_player_video_height(cx: &mut TestAppContext) {
     const QUERY: &str = "https://example.com/narrow-tiled-palette.mp4";
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    fixture.select("shell");
     let (handle, view) = open_shell_window_sized(cx, 592., 696.);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -133,11 +137,18 @@ pub(crate) fn narrow_tiled_palette_keeps_player_video_height(cx: &mut TestAppCon
     cx.run_until_parked();
 }
 
-pub(crate) fn palette_escape_and_click(
-    cx: &mut TestAppContext,
-    handle: WindowHandle<gpui_kit::base::Root>,
-    view: &Entity<VistoraView>,
-) {
+#[gpui_kit::test]
+fn palette_escape_and_click(cx: &mut TestAppContext) {
+    let _fixture = Fixture::new(cx);
+    let (handle, view) = open_shell_window(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-k", cx);
+        window.input("sett", cx);
+        window.press("enter", cx);
+    })
+    .expect("open Settings through the command palette");
+    cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(

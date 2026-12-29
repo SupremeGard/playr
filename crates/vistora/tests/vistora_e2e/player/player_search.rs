@@ -1,13 +1,12 @@
 mod fallback;
 mod fullscreen_focus;
 
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, ElementId, Entity, TestAppContext, Window, px};
 use vistora::test_api::{Page, SearchState, VistoraView};
 
 use crate::harness::core::{WAIT, clear_loopback_env, set_loopback_env, wait_for_id};
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, click_id, element_bounds, element_label,
@@ -28,17 +27,11 @@ fn clear_search(window: &mut Window, view: &Entity<VistoraView>, cx: &mut App) {
     window.render_frame(cx);
 }
 
-pub fn player_search_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Path) {
-    click_typing_enter_flow(cx, state_root);
-    slash_layout_escape_and_row_flow(cx, state_root, library_dir);
-    local_enter_flow(cx, state_root, library_dir);
-    stale_focus_on_player_entry_flow(cx, state_root);
-    direct_player_commands_dismiss_header_search_flow(cx, state_root);
-    fullscreen_focus::fullscreen_from_header_control_keeps_root_keys_flow(cx, state_root);
-    fallback::player_fallback_and_serve_slash_flow(cx, state_root);
-}
-
-fn direct_player_commands_dismiss_header_search_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn direct_player_commands_dismiss_header_search_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "shell");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -101,7 +94,11 @@ fn direct_player_commands_dismiss_header_search_flow(cx: &mut TestAppContext, st
     cx.run_until_parked();
 }
 
-fn click_typing_enter_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn click_typing_enter_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "shell");
     let (handle, view) = open_shell_window(cx);
 
@@ -206,11 +203,12 @@ fn click_typing_enter_flow(cx: &mut TestAppContext, state_root: &Path) {
     cx.run_until_parked();
 }
 
-fn slash_layout_escape_and_row_flow(
-    cx: &mut TestAppContext,
-    state_root: &Path,
-    library_dir: &Path,
-) {
+#[gpui_kit::test]
+fn slash_layout_escape_and_row_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_dir = fixture.seeded();
+    let library_dir = library_dir.as_path();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window(cx);
     let local_row = format!(
@@ -307,7 +305,12 @@ fn slash_layout_escape_and_row_flow(
     cx.run_until_parked();
 }
 
-fn local_enter_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Path) {
+#[gpui_kit::test]
+fn local_enter_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_dir = fixture.seeded();
+    let library_dir = library_dir.as_path();
+    let state_root = fixture.state();
     let mock = crate::harness::mock_http::MockServer::start();
     mock.reset_routes(
         &[
@@ -319,8 +322,7 @@ fn local_enter_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Pa
         ],
         &[],
     );
-    let tv_cache = tempfile::tempdir().expect("local enter TVMaze cache tempdir");
-    set_loopback_env(&mock, tv_cache.path());
+    set_loopback_env(&mock, fixture.tv_cache());
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window(cx);
     let poster_card_id = format!(
@@ -405,7 +407,11 @@ fn local_enter_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Pa
     clear_loopback_env();
 }
 
-fn stale_focus_on_player_entry_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn stale_focus_on_player_entry_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "shell");
     let (handle, view) = open_shell_window(cx);
     let play_id = format!("search-play-{STALE_URL}");

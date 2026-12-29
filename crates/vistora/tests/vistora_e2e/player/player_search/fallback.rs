@@ -6,6 +6,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, ElementId, Entity, TestAppContext, Window, WindowHandle};
 use vistora::test_api::{Page, VistoraView};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     advance_clock, assert_id_absent, assert_id_visible, click_id, open_shell_window,
@@ -17,11 +18,6 @@ const TRANSPORT_KEYS: &str = "kmfnp-123";
 const SERVED_MKV_URL: &str = "http://127.0.0.1:3347/The.OC.S01E01.mkv";
 
 type ShellWindow = WindowHandle<Root>;
-
-pub fn player_fallback_and_serve_slash_flow(cx: &mut TestAppContext, state_root: &Path) {
-    avi_fallback_slash_flow(cx, state_root);
-    serve_and_remux_slash_flow(cx, state_root);
-}
 
 fn seed_avi_profile(state_root: &Path) -> (tempfile::TempDir, String) {
     let library = tempfile::tempdir().expect("fallback library tempdir");
@@ -176,7 +172,10 @@ fn assert_fullscreen_blocks_slash_and_exits(
     assert_eq!(view.read(cx).page(), Page::Player);
 }
 
-fn avi_fallback_slash_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn avi_fallback_slash_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let state_root = fixture.state();
     let (_library, avi_path) = seed_avi_profile(state_root);
     let (handle, view) = open_shell_window(cx);
     let row_id = format!("search-panel-result-{avi_path}");
@@ -284,7 +283,11 @@ fn click_details_play_loading(
     .expect("details play loading failed");
 }
 
-fn serve_and_remux_slash_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn serve_and_remux_slash_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.seeded();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "seeded");
     let (handle, view) = open_shell_window(cx);
     open_metadata_movie_details(cx, handle, &view);

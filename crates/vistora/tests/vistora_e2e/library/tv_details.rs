@@ -6,7 +6,6 @@ mod play;
 mod responsive;
 mod result;
 
-use std::path::Path;
 use std::time::Duration;
 
 use gpui_kit::TestAppContext;
@@ -20,16 +19,20 @@ use self::mock::{MockTvMaze, assert_clean_mock_queries};
 use self::play::{tv_episode_row_play_flow, tv_play_pending_failed_and_retry_flow};
 use self::responsive::{assert_phone_layout_and_empty_state, open_long_title_result};
 use self::result::open_reported_result;
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{advance_clock, open_shell_window, set_process_env};
 
-pub fn tv_details_flow(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn tv_details_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let _library = fixture.tv();
+    let state_root = fixture.state();
     let mock = MockTvMaze::start();
-    let cache = tempfile::tempdir().expect("tvmaze cache tempdir");
     set_process_env("PLAYR_TVMAZE_API", Some(&mock.base));
     set_process_env(
         "PLAYR_TVMAZE_CACHE_DIR",
-        Some(&cache.path().display().to_string()),
+        Some(&fixture.tv_cache().display().to_string()),
     );
 
     seed::select_profile(state_root, "tv");

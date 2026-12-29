@@ -2,11 +2,16 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, px, size};
 use vistora::test_api::Page;
 
+use crate::harness::fixture::Fixture;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, click_expect_page, open_shell_window,
 };
 
-pub fn narrow_resize_flow(cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn narrow_resize_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    fixture.select("shell");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);

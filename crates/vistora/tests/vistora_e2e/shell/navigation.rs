@@ -1,16 +1,19 @@
-use std::path::Path;
-
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window};
 use vistora::test_api::{Page, VistoraView};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_visible, click_expect_page, click_id, element_label, focused_snapshot,
     open_shell_window, tab_until_focused_label,
 };
 
-pub fn shell_navigation_and_avatar_menus(cx: &mut TestAppContext, state_root: &Path) {
+#[gpui_kit::test]
+fn shell_navigation_and_avatar_menus(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.shell();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "shell");
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {

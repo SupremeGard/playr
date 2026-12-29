@@ -5,13 +5,19 @@ use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window};
 use vistora::test_api::{Page, VistoraView};
 
 use super::support::{navigate_to_movies, seed_card_id};
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, element_bounds, element_label,
     open_shell_window_raw_sized, scroll_and_click, scroll_until_visible,
 };
 
-pub(super) fn seeded_movies_flow(cx: &mut TestAppContext, state_root: &Path, library_dir: &Path) {
+#[gpui_kit::test]
+fn seeded_movies_flow(cx: &mut TestAppContext) {
+    let mut fixture = Fixture::new(cx);
+    let library_dir = fixture.movies("movies", "Movies Tester");
+    let library_dir = library_dir.as_path();
+    let state_root = fixture.state();
     seed::select_profile(state_root, "movies");
     let (handle, view) = open_shell_window_raw_sized(cx, 1280., 900.);
     cx.update_window(handle.into(), |_, window, cx| {

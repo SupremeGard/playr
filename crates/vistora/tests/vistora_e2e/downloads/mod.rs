@@ -6,45 +6,42 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window, WindowHandle, px, size};
 use vistora::test_api::{Page, VistoraView};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, click_expect_page, click_id, element_bounds,
-    element_label, open_shell_window, scroll_until_visible, set_process_env,
+    element_label, open_shell_window, scroll_until_visible,
 };
 
-pub fn downloads_features_flow(cx: &mut TestAppContext, state_root: &Path) {
-    let downloads_root = tempfile::tempdir().expect("downloads features root");
-    let seeded = seed::seed_downloads_features_profile(state_root, downloads_root.path());
-    set_process_env(
-        "PLAYR_VISTORA_DOWNLOAD_DIR",
-        Some(&downloads_root.path().display().to_string()),
-    );
+#[gpui_kit::test]
+fn downloads_features_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let downloads_root = fixture.downloads();
+    let state_root = fixture.state();
+    let seeded = fixture.downloads_features();
     seed::select_profile(state_root, seed::DOWNLOADS_FEATURES_PROFILE);
     let (handle, view) = open_shell_window(cx);
     cx.run_until_parked();
     assert_downloads_features_initial_state(cx, handle, &view, &seeded);
     let feature_state = seed::profile_dir(state_root, seed::DOWNLOADS_FEATURES_PROFILE);
     remove_keep_prompt_download(cx, handle, &seeded, &feature_state);
-    export_torrent_refuses_overwrite(cx, handle, &view, downloads_root.path(), &feature_state);
+    export_torrent_refuses_overwrite(cx, handle, &view, downloads_root, &feature_state);
     remove_keep_remove01_keeps_file_and_siblings(
         cx,
         handle,
         &seeded,
         &feature_state,
-        downloads_root.path(),
+        downloads_root,
     );
     delete_prompt_removes_file_and_keeps_siblings(cx, handle, &seeded, &feature_state);
-    share_dialog_validates_empty_and_missing_paths(cx, handle, &view, downloads_root.path());
+    share_dialog_validates_empty_and_missing_paths(cx, handle, &view, downloads_root);
     share_flow_seeds_and_pauses_explicit_share(cx, handle, &view, &seeded);
     assert_no_stored_torrents_or_source_metadata_leaks(&feature_state, &seeded.share_source_folder);
     adjust_download_limits_and_seeding_policy(cx, handle, &view);
-    inject_transfer_rows_and_toggle_pause_all(cx, handle, &view, downloads_root.path());
+    inject_transfer_rows_and_toggle_pause_all(cx, handle, &view, downloads_root);
     assert_narrow_downloads_limits_stay_in_viewport(cx, handle);
     let _ = handle;
     drop(view);
-    cx.run_until_parked();
-    set_process_env("PLAYR_VISTORA_DOWNLOAD_DIR", None);
-    drop(downloads_root);
     cx.run_until_parked();
 }
 
@@ -537,23 +534,17 @@ fn assert_narrow_downloads_limits_stay_in_viewport(
     .expect("update_window failed");
 }
 
-pub fn downloads_restore_flow(cx: &mut TestAppContext, state_root: &Path) {
-    let downloads_root = tempfile::tempdir().expect("downloads restore root");
-    set_process_env(
-        "PLAYR_VISTORA_DOWNLOAD_DIR",
-        Some(&downloads_root.path().display().to_string()),
+#[gpui_kit::test]
+fn downloads_restore_always_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let always_file = fixture.downloads_restore(
+        seed::DOWNLOADS_RESTORE_PROFILE,
+        "Downloads Restore Tester",
+        seed::DOWNLOADS_RESTORE_ALWAYS_ID,
+        "seed",
+        "completed",
     );
-
-    let always_file = seed::seed_downloads_restore_profile(
-        state_root,
-        downloads_root.path(),
-        seed::DownloadsRestoreSeed {
-            profile: seed::DOWNLOADS_RESTORE_PROFILE,
-            entry_id: seed::DOWNLOADS_RESTORE_ALWAYS_ID,
-            policy: "seed",
-            outcome_state: "completed",
-        },
-    );
+    let state_root = fixture.state();
     seed::select_profile(state_root, seed::DOWNLOADS_RESTORE_PROFILE);
     let (handle, view) = open_shell_window(cx);
     cx.run_until_parked();
@@ -573,17 +564,19 @@ pub fn downloads_restore_flow(cx: &mut TestAppContext, state_root: &Path) {
         always_file.is_file(),
         "auto-seeding leaves the file untouched"
     );
+}
 
-    let ask_file = seed::seed_downloads_restore_profile(
-        state_root,
-        downloads_root.path(),
-        seed::DownloadsRestoreSeed {
-            profile: seed::DOWNLOADS_RESTORE_ASK_PROFILE,
-            entry_id: seed::DOWNLOADS_RESTORE_ASK_ID,
-            policy: "ask",
-            outcome_state: "seeding",
-        },
+#[gpui_kit::test]
+fn downloads_restore_ask_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let ask_file = fixture.downloads_restore(
+        seed::DOWNLOADS_RESTORE_ASK_PROFILE,
+        "Downloads Restore Ask Tester",
+        seed::DOWNLOADS_RESTORE_ASK_ID,
+        "ask",
+        "seeding",
     );
+    let state_root = fixture.state();
     seed::select_profile(state_root, seed::DOWNLOADS_RESTORE_ASK_PROFILE);
     let (handle, view) = open_shell_window(cx);
     cx.run_until_parked();
@@ -603,18 +596,14 @@ pub fn downloads_restore_flow(cx: &mut TestAppContext, state_root: &Path) {
         ask_file.is_file(),
         "resumed seeding leaves the file untouched"
     );
-    set_process_env("PLAYR_VISTORA_DOWNLOAD_DIR", None);
-    drop(downloads_root);
-    cx.run_until_parked();
 }
 
-pub fn downloads_flow(cx: &mut TestAppContext, state_root: &Path) {
-    let downloads_root = tempfile::tempdir().expect("downloads root tempdir");
-    let completed_file = seed::seed_downloads_profile(state_root, downloads_root.path());
-    set_process_env(
-        "PLAYR_VISTORA_DOWNLOAD_DIR",
-        Some(&downloads_root.path().display().to_string()),
-    );
+#[gpui_kit::test]
+fn downloads_seeded_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    let downloads_root = fixture.downloads();
+    let completed_file = fixture.downloads_default();
+    let state_root = fixture.state();
     seed::select_profile(state_root, seed::DOWNLOADS_PROFILE);
     let (handle, view) = open_shell_window(cx);
     cx.run_until_parked();
@@ -622,7 +611,7 @@ pub fn downloads_flow(cx: &mut TestAppContext, state_root: &Path) {
         window.render_frame(cx);
         click_expect_page(window, &view, cx, "header-nav-downloads", Page::Downloads);
         window.render_frame(cx);
-        assert_seeded_page(window, cx, downloads_root.path());
+        assert_seeded_page(window, cx, downloads_root);
     })
     .expect("update_window failed");
     cx.simulate_window_resize(handle.into(), size(px(390.), px(900.)));
@@ -638,10 +627,13 @@ pub fn downloads_flow(cx: &mut TestAppContext, state_root: &Path) {
     let _ = handle;
     drop(view);
     cx.run_until_parked();
-    assert_empty_page(cx, state_root);
-    set_process_env("PLAYR_VISTORA_DOWNLOAD_DIR", None);
-    drop(downloads_root);
-    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn downloads_empty_flow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(cx);
+    fixture.empty();
+    assert_empty_page(cx, fixture.state());
 }
 
 fn assert_seeded_page(window: &mut Window, cx: &mut App, downloads_root: &Path) {

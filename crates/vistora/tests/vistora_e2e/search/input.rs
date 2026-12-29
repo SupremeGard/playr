@@ -2,9 +2,12 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 use vistora::test_api::{Page, SearchState};
 
+use crate::harness::fixture::Fixture;
 use crate::harness::ui_helpers::{open_search_page_via_palette, open_shell_window};
 
-pub(crate) fn search_idle_duplicate_input(cx: &mut TestAppContext) {
+#[gpui_kit::test]
+fn search_idle_duplicate_input(cx: &mut TestAppContext) {
+    let _fixture = Fixture::new(cx);
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         open_search_page_via_palette(window, &view, cx);
