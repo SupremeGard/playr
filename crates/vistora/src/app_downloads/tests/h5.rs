@@ -1,5 +1,6 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use gpui_kit::AppContext as _;
 use gpui_kit::TestAppContext;
@@ -13,14 +14,95 @@ use crate::services::downloads_service::test_support::{
     BlockingOp, BlockingProbe, FakeOp, HandleProbe, fake_share_handle,
 };
 use crate::services::downloads_service::{
-    self, DownloadRuntime, DownloadStatus, ShareProgress, ShareState, TorrentSessionMeta,
+    self, DownloadKind, DownloadOrigin, DownloadRuntime, DownloadStatus, EngineDownloadState,
+    ShareProgress, ShareState, TorrentSessionMeta,
 };
+use crate::services::visibility_service::{Visibility, VisibilityPolicy};
 use crate::services::{MediaKind, MediaRef};
 use crate::state::downloads_state::{ExportDialog, ExportTarget, RemoveConfirm};
 
 use super::{create_download_folder, open_window_action, test_entry, write_stored_torrent};
 
 const MAGNET_BAD: &str = "magnet:?xt=urn:btih:bad";
+
+static LINK_ADMIN_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct LinkAdminEnvGuard {
+    _lock: MutexGuard<'static, ()>,
+    previous: Option<OsString>,
+}
+
+impl LinkAdminEnvGuard {
+    #[expect(
+        unsafe_code,
+        reason = "edition 2024 makes env::set_var unsafe; LINK_ADMIN_ENV_LOCK serializes PLAYR_MODERATION_ADMIN mutation"
+    )]
+    fn enable() -> Self {
+        let lock = LINK_ADMIN_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = std::env::var_os("PLAYR_MODERATION_ADMIN");
+        // SAFETY: `lock` moves into the guard and holds LINK_ADMIN_ENV_LOCK while the test runs.
+        unsafe {
+            std::env::set_var("PLAYR_MODERATION_ADMIN", "1");
+        }
+        Self {
+            _lock: lock,
+            previous,
+        }
+    }
+}
+
+impl Drop for LinkAdminEnvGuard {
+    #[expect(
+        unsafe_code,
+        reason = "edition 2024 makes env::set_var/remove_var unsafe; LINK_ADMIN_ENV_LOCK serializes PLAYR_MODERATION_ADMIN mutation"
+    )]
+    fn drop(&mut self) {
+        // SAFETY: the guard still holds LINK_ADMIN_ENV_LOCK until after this restore.
+        unsafe {
+            if let Some(value) = &self.previous {
+                std::env::set_var("PLAYR_MODERATION_ADMIN", value);
+            } else {
+                std::env::remove_var("PLAYR_MODERATION_ADMIN");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn write_fake_link_ytdlp(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let path = dir.join("fake-link-yt-dlp");
+    let body = r#"#!/bin/sh
+saw_probe=0
+for arg in "$@"; do
+  if [ "$arg" = "-g" ]; then saw_probe=1; fi
+done
+if [ "$saw_probe" = 1 ]; then
+  printf 'title:Clean Title\nhttps://cdn.example.com/media/porn/clip.mp4\n'
+  exit 0
+fi
+template=""
+expect_o=0
+for arg in "$@"; do
+  if [ "$expect_o" = 1 ]; then template="$arg"; expect_o=0; fi
+  if [ "$arg" = "-o" ]; then expect_o=1; fi
+done
+dir="${template%/*}"
+out="$dir/Movie.mp4"
+printf 'payload' > "$out"
+printf '%s\n' "$out"
+"#;
+    std::fs::write(&path, body).expect("write fake yt-dlp");
+    let mut permissions = std::fs::metadata(&path)
+        .expect("script metadata")
+        .permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&path, permissions).expect("chmod fake yt-dlp");
+    path
+}
 
 fn assert_no_violations(probe: &BlockingProbe, context: &str) {
     let violations = probe.violations();
@@ -652,6 +734,66 @@ fn start_engine_runs_once_and_cancel_discards_late_handle_off_ui(cx: &mut TestAp
             "cancel removes the entry after cleanup"
         );
     });
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn link_download_forwards_visibility_allow_adult(cx: &mut TestAppContext) {
+    let _env = LinkAdminEnvGuard::enable();
+    let root = tempfile::tempdir().expect("root");
+    let bin = write_fake_link_ytdlp(root.path());
+    let folder = root.path().join("download");
+    let harness = open_shell(cx);
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.ytdlp_bin = Some(bin.to_string_lossy().into_owned());
+            view.profiles_ctl.visibility = VisibilityPolicy::new(Visibility::Allow);
+        });
+    });
+    let job = cx.update(|cx| {
+        let view = harness.view.read(cx);
+        let mut entry = test_entry(
+            "h5link01",
+            DownloadStatus::Failed {
+                message: "retry".to_string(),
+            },
+            folder.clone(),
+        );
+        entry.origin = DownloadOrigin::Link {
+            url: "https://example.com/watch?v=1".to_string(),
+        };
+        entry.kind = DownloadKind::Link;
+        view.build_engine_start_job(&entry)
+            .expect("link start job")
+            .1
+    });
+    let handle = job().expect("start link download");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let progress = loop {
+        let progress = handle.progress();
+        if matches!(
+            progress.state,
+            EngineDownloadState::Completed
+                | EngineDownloadState::Failed
+                | EngineDownloadState::Cancelled
+        ) {
+            break progress;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for link download: {progress:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(
+        progress.state,
+        EngineDownloadState::Completed,
+        "visibility allow_adult must reach link download moderation: {progress:?}"
+    );
+    assert_eq!(
+        std::fs::read(folder.join("Movie.mp4")).expect("read output"),
+        b"payload"
+    );
 }
 
 #[gpui_kit::test]

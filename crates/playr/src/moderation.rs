@@ -75,6 +75,17 @@ impl VerdictCache {
 static VERDICT_CACHE: LazyLock<Mutex<VerdictCache>> =
     LazyLock::new(|| Mutex::new(VerdictCache::new()));
 
+#[cfg(test)]
+static MODERATION_ADMIN_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+/// Serialize `PLAYR_MODERATION_ADMIN` reads and writes across unit-test modules.
+#[cfg(test)]
+pub(crate) fn lock_moderation_admin_env() -> std::sync::MutexGuard<'static, ()> {
+    MODERATION_ADMIN_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn parse_blocked_source_lines(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in text.lines() {

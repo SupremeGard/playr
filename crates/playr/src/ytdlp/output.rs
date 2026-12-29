@@ -57,15 +57,34 @@ pub(super) fn run_child(
     policy: WaitPolicy,
     stderr_mode: StderrMode,
 ) -> Result<ProcessOutput> {
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let child = command.spawn()?;
-    run_spawned(child, policy, stderr_mode)
+    run_child_with_cancel(command, policy, stderr_mode, || false)
 }
 
+pub(super) fn run_child_with_cancel(
+    command: &mut Command,
+    policy: WaitPolicy,
+    stderr_mode: StderrMode,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<ProcessOutput> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = command.spawn()?;
+    run_spawned_with_cancel(child, policy, stderr_mode, is_cancelled)
+}
+
+#[cfg(test)]
 pub(super) fn run_spawned(
+    child: Child,
+    policy: WaitPolicy,
+    stderr_mode: StderrMode,
+) -> Result<ProcessOutput> {
+    run_spawned_with_cancel(child, policy, stderr_mode, || false)
+}
+
+pub(super) fn run_spawned_with_cancel(
     mut child: Child,
     policy: WaitPolicy,
     stderr_mode: StderrMode,
+    is_cancelled: impl Fn() -> bool,
 ) -> Result<ProcessOutput> {
     let started = Instant::now();
     let activity = Arc::new(AtomicU64::new(0));
@@ -83,7 +102,10 @@ pub(super) fn run_spawned(
         RunnerOptions {
             started,
             activity,
-            cancellation: || None,
+            cancellation: || {
+                is_cancelled()
+                    .then(|| io::Error::new(io::ErrorKind::Interrupted, "yt-dlp cancelled"))
+            },
             wait_expired: |run_started: Instant, run_activity: &AtomicU64| {
                 wait_expired(policy, run_started, run_activity)
             },

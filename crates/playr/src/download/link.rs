@@ -1,5 +1,5 @@
 use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdout, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{JoinHandle, sleep};
@@ -26,6 +26,8 @@ pub struct LinkDownloadOptions<'a> {
     pub audio_only: bool,
     /// Override the yt-dlp executable.
     pub ytdlp_bin: Option<&'a str>,
+    /// Request the moderation override; effective only with operator `PLAYR_MODERATION_ADMIN=1`.
+    pub allow_adult: bool,
 }
 
 /// Handle to a background yt-dlp link download.
@@ -86,10 +88,13 @@ pub fn start_link_download(
         path: opts.output_dir.to_path_buf(),
         source,
     })?;
+    let output_dir = std::fs::canonicalize(opts.output_dir).map_err(|source| Error::Directory {
+        path: opts.output_dir.to_path_buf(),
+        source,
+    })?;
     let shared = Arc::new(DownloadShared::new());
     let worker_shared = Arc::clone(&shared);
     let url = url.to_string();
-    let output_dir = opts.output_dir.to_path_buf();
     let spec = FormatSpec {
         audio: opts.audio_only,
         quality,
@@ -133,6 +138,9 @@ fn build_cli(opts: &LinkDownloadOptions<'_>, quality: Option<Height>) -> Result<
     if opts.audio_only {
         args.push(OsString::from("--audio"));
     }
+    if opts.allow_adult {
+        args.push(OsString::from("--allow-adult"));
+    }
     Cli::try_parse_from(args).map_err(|error| {
         Error::Io(std::io::Error::other(format!(
             "could not configure yt-dlp download: {error}"
@@ -149,6 +157,59 @@ struct LinkWorkerParams<'a> {
     spec: FormatSpec,
 }
 
+enum ProbeEnd {
+    Ready(Option<String>),
+    Cancelled,
+    Retry,
+    Failed(Error),
+}
+
+fn fail_probe(shared: &Arc<DownloadShared>, error: &Error) {
+    if matches!(error, Error::ModerationBlocked { .. }) {
+        shared.fail_error(error);
+    } else {
+        shared.fail(bounded_error(&format!("yt-dlp probe failed: {error}")));
+    }
+}
+
+fn probe_before_download(params: &mut LinkWorkerParams<'_>, attempts: u8) -> ProbeEnd {
+    let shared = params.shared;
+    let metadata = match params.ytdlp.probe_metadata_with_selector_cancellable(
+        params.url,
+        &params.spec.merge(),
+        || shared.is_cancelled(),
+    ) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            if shared.is_cancelled() {
+                return ProbeEnd::Cancelled;
+            }
+            if attempts == 1
+                && let Error::YtDlpFailed { detail } = &error
+                && crate::ytdlp::is_outdated(detail)
+            {
+                match crate::run::heal_outdated(params.cli, &mut params.ytdlp, detail) {
+                    Ok(true) => return ProbeEnd::Retry,
+                    Ok(false) => {}
+                    Err(error) => return ProbeEnd::Failed(error),
+                }
+            }
+            return ProbeEnd::Failed(error);
+        }
+    };
+    if shared.is_cancelled() {
+        return ProbeEnd::Cancelled;
+    }
+    if let Err(error) = crate::run::ensure_probe_metadata_allowed(
+        params.cli,
+        &metadata.probe,
+        metadata.title.as_deref(),
+    ) {
+        return ProbeEnd::Failed(error);
+    }
+    ProbeEnd::Ready(metadata.title)
+}
+
 fn run_worker(mut params: LinkWorkerParams<'_>) {
     let mut attempts = 0u8;
     loop {
@@ -157,6 +218,22 @@ fn run_worker(mut params: LinkWorkerParams<'_>) {
             return;
         }
         attempts = attempts.saturating_add(1);
+        let resolved_title = match probe_before_download(&mut params, attempts) {
+            ProbeEnd::Ready(title) => title,
+            ProbeEnd::Cancelled => {
+                params.shared.finish_cancelled();
+                return;
+            }
+            ProbeEnd::Retry => continue,
+            ProbeEnd::Failed(error) => {
+                fail_probe(params.shared, &error);
+                return;
+            }
+        };
+        if params.shared.is_cancelled() {
+            params.shared.finish_cancelled();
+            return;
+        }
         let outcome = run_attempt(
             params.shared,
             &params.ytdlp,
@@ -184,8 +261,13 @@ fn run_worker(mut params: LinkWorkerParams<'_>) {
                 return;
             }
             AttemptEnd::Success { reported_path } => {
-                if let Err(detail) = finish_success(params.shared, reported_path, params.output_dir)
-                {
+                if let Err(detail) = finish_success(
+                    params.shared,
+                    params.cli,
+                    reported_path,
+                    params.output_dir,
+                    resolved_title.as_deref(),
+                ) {
                     params.shared.fail(bounded_error(&detail));
                 }
                 return;
@@ -416,29 +498,112 @@ fn update_progress(shared: &DownloadShared, parsed: ParsedProgress) {
     });
 }
 
+struct ContainedOutput {
+    path: PathBuf,
+    relative: PathBuf,
+}
+
+fn validate_output_components(
+    canonical_dir: &Path,
+    candidate: &Path,
+    reported: &str,
+) -> std::result::Result<(), String> {
+    let relative = candidate.strip_prefix(canonical_dir).map_err(|_| {
+        format!("yt-dlp reported an output outside the download directory: {reported}")
+    })?;
+    let mut current = canonical_dir.to_path_buf();
+    for component in relative.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => {
+                current.push(part);
+                let metadata = std::fs::symlink_metadata(&current)
+                    .map_err(|_| format!("yt-dlp reported a missing output file: {reported}"))?;
+                if metadata.file_type().is_symlink() {
+                    return Err(format!(
+                        "yt-dlp reported a symlinked output path: {reported}"
+                    ));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "yt-dlp reported an output outside the download directory: {reported}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolve_contained_output(
+    output_dir: &Path,
+    reported: &str,
+) -> std::result::Result<ContainedOutput, String> {
+    let canonical_dir = std::fs::canonicalize(output_dir)
+        .map_err(|error| format!("could not resolve download directory: {error}"))?;
+    let reported_path = Path::new(reported);
+    if reported_path.is_absolute() && !reported_path.starts_with(&canonical_dir) {
+        return Err(format!(
+            "yt-dlp reported an output outside the download directory: {reported}"
+        ));
+    }
+    let candidate = if reported_path.is_absolute() {
+        reported_path.to_path_buf()
+    } else {
+        canonical_dir.join(reported_path)
+    };
+    validate_output_components(&canonical_dir, &candidate, reported)?;
+    let metadata = std::fs::symlink_metadata(&candidate)
+        .map_err(|_| format!("yt-dlp reported a missing output file: {reported}"))?;
+    if !metadata.file_type().is_file() {
+        return Err(format!(
+            "yt-dlp reported an output that is not a regular file: {reported}"
+        ));
+    }
+    let canonical_file = std::fs::canonicalize(&candidate)
+        .map_err(|error| format!("could not resolve yt-dlp output file: {error}"))?;
+    if !canonical_file.starts_with(&canonical_dir) || canonical_file == canonical_dir {
+        return Err(format!(
+            "yt-dlp reported an output outside the download directory: {reported}"
+        ));
+    }
+    let relative = canonical_file
+        .strip_prefix(&canonical_dir)
+        .map_err(|_| {
+            format!("yt-dlp reported an output outside the download directory: {reported}")
+        })?
+        .to_path_buf();
+    Ok(ContainedOutput {
+        path: canonical_file,
+        relative,
+    })
+}
+
 fn finish_success(
-    shared: &DownloadShared,
+    shared: &Arc<DownloadShared>,
+    cli: &Cli,
     reported_path: Option<String>,
     output_dir: &Path,
+    resolved_title: Option<&str>,
 ) -> std::result::Result<(), String> {
     let reported = reported_path.ok_or_else(|| Error::MissingOutput.to_string())?;
     let reported = reported.trim();
     if reported.is_empty() {
         return Err(Error::MissingOutput.to_string());
     }
-    let path = PathBuf::from(reported);
-    let path = if path.is_file() {
-        path
-    } else if !path.is_absolute() {
-        let joined = output_dir.join(&path);
-        if joined.is_file() { joined } else { path }
-    } else {
-        path
-    };
-    if !path.is_file() {
-        return Err(format!("yt-dlp reported a missing output file: {reported}"));
+    let output = resolve_contained_output(output_dir, reported)?;
+    if let Err(error) =
+        crate::run::ensure_output_file_allowed(cli, &output.relative, resolved_title)
+    {
+        if let Err(remove_error) = std::fs::remove_file(&output.path) {
+            return Err(format!(
+                "{error}; could not remove rejected output {}: {remove_error}",
+                output.path.display()
+            ));
+        }
+        return Err(error.to_string());
     }
-    let len = std::fs::metadata(&path).map_or(0, |metadata| metadata.len());
+    let len = std::fs::metadata(&output.path).map_or(0, |metadata| metadata.len());
     shared.update_while_active(|progress| {
         if progress.total_bytes == 0 {
             progress.total_bytes = len;
@@ -447,7 +612,7 @@ fn finish_success(
             progress.progress_bytes = len.min(progress.total_bytes);
         }
     });
-    shared.complete(path);
+    shared.complete(output.path);
     Ok(())
 }
 

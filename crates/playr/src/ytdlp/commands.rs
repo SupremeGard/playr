@@ -8,7 +8,9 @@ use crate::error::{Error, Result};
 use crate::media::FormatSpec;
 use crate::util::{command_exists, describe, error_line, is_unsupported};
 
-use super::output::{StderrMode, WaitPolicy, run_child, run_streaming};
+#[cfg(any(feature = "frontend-api", test))]
+use super::output::run_child_with_cancel;
+use super::output::{ProcessOutput, StderrMode, WaitPolicy, run_child, run_streaming};
 use super::pump::outdated_line;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +18,13 @@ use super::pump::outdated_line;
 pub(crate) enum Probe {
     Single(String),
     Merge(Vec<String>),
+}
+
+#[cfg(any(feature = "frontend-api", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProbeMetadata {
+    pub(crate) probe: Probe,
+    pub(crate) title: Option<String>,
 }
 
 #[must_use]
@@ -26,6 +35,43 @@ pub(crate) fn parse_probe_urls(stdout: &str) -> Vec<String> {
         .filter(|line| !line.is_empty())
         .map(ToOwned::to_owned)
         .collect()
+}
+
+fn probe_from_urls(urls: &[String]) -> Result<Probe> {
+    match urls {
+        [] => Err(Error::YtDlpNoUrl),
+        [single] => Ok(Probe::Single(single.clone())),
+        _ => Ok(Probe::Merge(urls.to_vec())),
+    }
+}
+
+#[cfg(any(feature = "frontend-api", test))]
+fn parse_probe_metadata(stdout: &str) -> Result<ProbeMetadata> {
+    let mut title: Option<String> = None;
+    let mut urls: Vec<String> = Vec::new();
+    let mut saw_prefixed_title = false;
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("title:") {
+            if !saw_prefixed_title {
+                title = Some(rest.to_string());
+                saw_prefixed_title = true;
+            }
+            continue;
+        }
+        if !saw_prefixed_title && title.is_none() && urls.is_empty() && !line.contains("://") {
+            title = Some(line.to_string());
+            continue;
+        }
+        urls.push(line.to_string());
+    }
+    Ok(ProbeMetadata {
+        probe: probe_from_urls(&urls)?,
+        title,
+    })
 }
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -118,23 +164,40 @@ impl YtDlp {
             WaitPolicy::Deadline(self.limits.capture),
             StderrMode::Capture,
         )?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if let Some(line) = outdated_line(&stderr) {
-                return Err(Error::YtDlpFailed { detail: line });
-            }
-            return Err(Self::classify(target, &stderr));
-        }
-
+        Self::check_probe_output(target, &output)?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let urls = super::parse_probe_urls(&stdout);
+        probe_from_urls(&urls)
+    }
 
-        match urls.as_slice() {
-            [] => Err(Error::YtDlpNoUrl),
-            [single] => Ok(Probe::Single(single.clone())),
-            _ => Ok(Probe::Merge(urls)),
+    #[cfg(any(feature = "frontend-api", test))]
+    pub(crate) fn probe_metadata_with_selector_cancellable(
+        &self,
+        target: &str,
+        selector: &str,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<ProbeMetadata> {
+        let mut command = self.metadata_probe_command(target, selector);
+        let output = run_child_with_cancel(
+            &mut command,
+            WaitPolicy::Deadline(self.limits.capture),
+            StderrMode::Capture,
+            is_cancelled,
+        )?;
+        Self::check_probe_output(target, &output)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_probe_metadata(&stdout)
+    }
+
+    fn check_probe_output(target: &str, output: &ProcessOutput) -> Result<()> {
+        if output.status.success() {
+            return Ok(());
         }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(line) = outdated_line(&stderr) {
+            return Err(Error::YtDlpFailed { detail: line });
+        }
+        Err(Self::classify(target, &stderr))
     }
 
     pub(crate) fn fetch(&self, target: &str, spec: &FormatSpec, dir: &Path) -> Result<PathBuf> {
@@ -250,6 +313,20 @@ impl YtDlp {
 
     pub(super) fn probe_command(&self, target: &str, selector: &str) -> Command {
         let mut command = self.command(&["-g", "--no-warnings", "-f", selector]);
+        command.arg("--").arg(target);
+        command
+    }
+
+    #[cfg(any(feature = "frontend-api", test))]
+    pub(super) fn metadata_probe_command(&self, target: &str, selector: &str) -> Command {
+        let mut command = self.command(&[
+            "-g",
+            "--no-warnings",
+            "-f",
+            selector,
+            "--print",
+            "title:%(title)s",
+        ]);
         command.arg("--").arg(target);
         command
     }

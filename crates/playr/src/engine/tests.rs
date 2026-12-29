@@ -52,6 +52,7 @@ fn moderation_drops_denylisted_sources_even_with_clean_titles() {
 
 #[test]
 fn moderation_passes_everything_only_when_effectively_allowed() {
+    let _env = crate::moderation::lock_moderation_admin_env();
     let adult = vec![hit("Hot.Porn.Stars.XXX.2023"), hit("xXx 2002 1080p")];
 
     let mut hits = adult.clone();

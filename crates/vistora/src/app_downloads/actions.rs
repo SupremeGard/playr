@@ -193,13 +193,14 @@ impl VistoraView {
         }
     }
 
-    fn build_engine_start_job(
+    pub(super) fn build_engine_start_job(
         &self,
         entry: &DownloadEntry,
     ) -> Option<(DownloadKind, EngineStartJob)> {
         let quality_cap = self.settings_ctl.settings.quality_cap;
         let ytdlp_bin = self.settings_ctl.settings.ytdlp_bin.clone();
         let vpn_iface = self.settings_ctl.settings.vpn_iface.clone();
+        let allow_adult = self.profiles_ctl.visibility.allow_adult();
         let discovery = settings_service::effective_torrent_discovery_config(
             self.profile_ctx(),
             self.settings_ctl.settings.torrent_discovery,
@@ -240,6 +241,7 @@ impl VistoraView {
                         quality_cap,
                         audio_only: false,
                         ytdlp_bin: ytdlp_bin.as_deref(),
+                        allow_adult,
                     };
                     downloads_service::start_link(&request).map(ActiveHandle::Link)
                 };

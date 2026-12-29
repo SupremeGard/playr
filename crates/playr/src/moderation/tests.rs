@@ -194,6 +194,7 @@ fn is_visible_override_lifts_every_direction() {
 
 #[test]
 fn is_visible_delegates_to_inner_with_current_admin_env() {
+    let _env = lock_moderation_admin_env();
     let cases: &[(&str, &[&str], Option<&str>)] = &[
         ("", &[], None),
         ("Sintel 2010 1080p", &[], Some("YTS")),
@@ -218,6 +219,7 @@ fn verdict_cache_len_counts_cached_verdicts() {
 
 #[test]
 fn status_summary_reports_always_on_and_counts() {
+    let _env = lock_moderation_admin_env();
     let summary = status_summary();
     assert!(
         summary.starts_with("Adult blocking: always on"),

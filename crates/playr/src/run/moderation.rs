@@ -262,6 +262,55 @@ pub(super) fn ensure_probe_allowed(cli: &Cli, probe: &Probe) -> Result<()> {
         Probe::Merge(urls) => ensure_resolved_urls_allowed(cli, urls),
     }
 }
+#[cfg(any(feature = "frontend-api", test))]
+pub(crate) fn ensure_probe_metadata_allowed(
+    cli: &Cli,
+    probe: &Probe,
+    resolved_title: Option<&str>,
+) -> Result<()> {
+    ensure_probe_allowed(cli, probe)?;
+    let Some(title) = resolved_title.filter(|title| !title.trim().is_empty()) else {
+        return Ok(());
+    };
+    match probe {
+        Probe::Single(url) => ensure_resolved_allowed(cli, url, Some(title)),
+        Probe::Merge(urls) => {
+            for url in urls {
+                ensure_resolved_allowed(cli, url, Some(title))?;
+            }
+            Ok(())
+        }
+    }
+}
+#[cfg(any(feature = "frontend-api", test))]
+pub(crate) fn ensure_output_file_allowed(
+    cli: &Cli,
+    relative_path: &std::path::Path,
+    resolved_title: Option<&str>,
+) -> Result<()> {
+    let allow_adult = crate::moderation::effective_allow_adult(cli.allow_adult);
+    if allow_adult {
+        return Ok(());
+    }
+    let mut titles: Vec<String> = Vec::new();
+    if let Some(title) = resolved_title.filter(|title| !title.trim().is_empty()) {
+        titles.push(title.to_string());
+    }
+    if let Some(name) = relative_path.file_name() {
+        let name = name.to_string_lossy();
+        if !name.trim().is_empty() && !titles.iter().any(|title| title == name.as_ref()) {
+            titles.push(name.into_owned());
+        }
+    }
+    if let Some(stem) = relative_path.file_stem() {
+        let stem = stem.to_string_lossy();
+        if !stem.trim().is_empty() && !titles.iter().any(|title| title == stem.as_ref()) {
+            titles.push(stem.into_owned());
+        }
+    }
+    moderation_detail_for_texts(&titles, &[])
+        .map_or(Ok(()), |detail| Err(Error::ModerationBlocked { detail }))
+}
 pub(super) fn gate_probe(cli: &Cli, probe: Result<Probe>) -> Result<()> {
     ensure_probe_allowed(cli, &probe?)
 }

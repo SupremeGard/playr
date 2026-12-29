@@ -553,6 +553,7 @@ pub(crate) struct LinkStartRequest<'a> {
     pub(crate) quality_cap: Option<u32>,
     pub(crate) audio_only: bool,
     pub(crate) ytdlp_bin: Option<&'a str>,
+    pub(crate) allow_adult: bool,
 }
 
 pub(crate) fn start_torrent(
@@ -599,6 +600,7 @@ pub(crate) fn start_link(
         quality_cap: request.quality_cap,
         audio_only: request.audio_only,
         ytdlp_bin: request.ytdlp_bin,
+        allow_adult: request.allow_adult,
     };
     match playr::backend::download::start_link_download(request.url, &options) {
         Ok(handle) => Ok(handle),

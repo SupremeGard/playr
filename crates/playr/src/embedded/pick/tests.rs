@@ -4,6 +4,7 @@ use crate::media_limit::MAX_REMOTE_VIDEO_BYTES;
 
 #[test]
 fn chosen_file_gate_allows_clean_names() {
+    let _env = crate::moderation::lock_moderation_admin_env();
     assert!(!chosen_file_blocked(
         "Sintel.2010.1080p.mkv",
         None,
@@ -36,6 +37,7 @@ fn chosen_file_gate_allows_clean_names() {
 
 #[test]
 fn chosen_file_gate_blocks_on_adult_internal_name_behind_clean_file() {
+    let _env = crate::moderation::lock_moderation_admin_env();
     assert!(chosen_file_blocked(
         "video.mkv",
         None,
@@ -54,6 +56,7 @@ fn chosen_file_gate_blocks_on_adult_internal_name_behind_clean_file() {
 
 #[test]
 fn chosen_file_gate_blocks_on_denylisted_tracker_host() {
+    let _env = crate::moderation::lock_moderation_admin_env();
     assert!(chosen_file_blocked(
         "Sintel.2010.1080p.mkv",
         Some("Sintel 2010"),
@@ -75,6 +78,7 @@ fn chosen_file_gate_blocks_on_denylisted_tracker_host() {
 
 #[test]
 fn chosen_file_gate_blocks_on_adult_subtitle_name() {
+    let _env = crate::moderation::lock_moderation_admin_env();
     assert!(chosen_file_blocked(
         "Sintel.2010.1080p.mkv",
         Some("Sintel 2010"),

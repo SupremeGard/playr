@@ -239,6 +239,7 @@ fn empty_merge_resolution_fails_closed() {
 
 #[test]
 fn allow_adult_flag_without_admin_env_still_blocks_probes() {
+    let _env = crate::moderation::lock_moderation_admin_env();
     let mut adult_cli = cli("https://example.com/watch/1");
     adult_cli.allow_adult = true;
     let error = ensure_probe_allowed(

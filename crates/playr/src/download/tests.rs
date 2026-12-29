@@ -1400,7 +1400,54 @@ fn torrent_download_is_disabled_without_embedded_feature() {
 #[cfg(unix)]
 mod link_tests {
     use super::*;
+    use std::ffi::OsString;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::MutexGuard;
+
+    struct AdminEnvGuard {
+        _lock: MutexGuard<'static, ()>,
+        previous: Option<OsString>,
+    }
+
+    impl AdminEnvGuard {
+        #[expect(
+            unsafe_code,
+            reason = "edition 2024 makes env::set_var/remove_var unsafe; the shared moderation admin env lock serializes PLAYR_MODERATION_ADMIN mutation"
+        )]
+        fn new(enable: bool) -> Self {
+            let lock = crate::moderation::lock_moderation_admin_env();
+            let previous = std::env::var_os("PLAYR_MODERATION_ADMIN");
+            // SAFETY: `lock` moves into the guard and holds the shared moderation admin env lock for the whole mutation window.
+            unsafe {
+                if enable {
+                    std::env::set_var("PLAYR_MODERATION_ADMIN", "1");
+                } else {
+                    std::env::remove_var("PLAYR_MODERATION_ADMIN");
+                }
+            }
+            Self {
+                _lock: lock,
+                previous,
+            }
+        }
+    }
+
+    impl Drop for AdminEnvGuard {
+        #[expect(
+            unsafe_code,
+            reason = "edition 2024 makes env::set_var/remove_var unsafe; the shared moderation admin env lock serializes PLAYR_MODERATION_ADMIN mutation"
+        )]
+        fn drop(&mut self) {
+            // SAFETY: the guard still holds the shared moderation admin env lock until after this restore.
+            unsafe {
+                if let Some(value) = &self.previous {
+                    std::env::set_var("PLAYR_MODERATION_ADMIN", value);
+                } else {
+                    std::env::remove_var("PLAYR_MODERATION_ADMIN");
+                }
+            }
+        }
+    }
 
     fn write_fake_ytdlp(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("fake-yt-dlp");
@@ -1413,7 +1460,7 @@ mod link_tests {
         path
     }
 
-    fn link_script(dir: &Path, tail: &str) -> String {
+    fn link_script_with_probe(dir: &Path, probe: &str, tail: &str) -> String {
         let args = format!(
             r#"#!/bin/sh
 template=""
@@ -1421,13 +1468,19 @@ selector=""
 expect_o=0
 expect_f=0
 saw_newline=0
+saw_probe=0
 for arg in "$@"; do
   if [ "$expect_o" = 1 ]; then template="$arg"; expect_o=0; fi
   if [ "$expect_f" = 1 ]; then selector="$arg"; expect_f=0; fi
   if [ "$arg" = "-o" ]; then expect_o=1; fi
   if [ "$arg" = "-f" ]; then expect_f=1; fi
   if [ "$arg" = "--newline" ]; then saw_newline=1; fi
+  if [ "$arg" = "-g" ]; then saw_probe=1; fi
 done
+if [ "$saw_probe" = 1 ]; then
+{probe}
+  exit 0
+fi
 if [ "$saw_newline" != 1 ]; then echo "ERROR: missing --newline" >&2; exit 3; fi
 dir="${{template%/*}}"
 if [ "$dir" != "{}" ]; then echo "ERROR: output dir mismatch: $dir" >&2; exit 4; fi
@@ -1435,6 +1488,522 @@ if [ "$dir" != "{}" ]; then echo "ERROR: output dir mismatch: $dir" >&2; exit 4;
             dir.display()
         );
         format!("{args}{tail}")
+    }
+
+    fn link_script(dir: &Path, tail: &str) -> String {
+        link_script_with_probe(
+            dir,
+            "  printf 'title:Sintel 2010\\nhttps://cdn.example.com/films/Sintel.mp4\\n'\n",
+            tail,
+        )
+    }
+
+    fn link_options<'a>(output_dir: &'a Path, bin: &'a Path) -> LinkDownloadOptions<'a> {
+        link_options_with_allow(output_dir, bin, false)
+    }
+
+    fn link_options_with_allow<'a>(
+        output_dir: &'a Path,
+        bin: &'a Path,
+        allow_adult: bool,
+    ) -> LinkDownloadOptions<'a> {
+        LinkDownloadOptions {
+            output_dir,
+            quality_cap: None,
+            audio_only: false,
+            ytdlp_bin: Some(bin.to_str().expect("bin path")),
+            allow_adult,
+        }
+    }
+
+    fn wait_terminal(handle: &LinkDownloadHandle) -> DownloadProgress {
+        let (done, _) = wait_for_progress(
+            || handle.progress(),
+            Duration::from_secs(10),
+            |progress| {
+                matches!(
+                    progress.state,
+                    DownloadState::Completed | DownloadState::Failed | DownloadState::Cancelled
+                )
+            },
+        );
+        done
+    }
+
+    #[test]
+    fn link_probe_failure_blocks_download_without_starting_command() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let marker = root.path().join("download-ran");
+        let script = link_script_with_probe(
+            &output_dir,
+            "  echo 'ERROR: probe failed' >&2\n  exit 1\n",
+            &format!(
+                "touch '{}'\nout=\"$dir/Movie.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' \"$out\"\n",
+                marker.display()
+            ),
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Failed, "{done:?}");
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("probe")),
+            "probe failure must be reported: {done:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "download command must not start after probe failure"
+        );
+    }
+
+    #[test]
+    fn link_adult_resolved_url_blocks_download() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let marker = root.path().join("download-ran");
+        let script = link_script_with_probe(
+            &output_dir,
+            "  printf 'title:Clean Title\\nhttps://cdn.example.com/media/porn/clip.mp4\\n'\n",
+            &format!(
+                "touch '{}'\nout=\"$dir/Movie.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' \"$out\"\n",
+                marker.display()
+            ),
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Failed, "{done:?}");
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("blocked")),
+            "adult resolved URL must be blocked by moderation: {done:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "download command must not start when the resolved URL is adult"
+        );
+    }
+
+    #[test]
+    fn link_adult_resolved_title_blocks_download() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let marker = root.path().join("download-ran");
+        let script = link_script_with_probe(
+            &output_dir,
+            "  printf 'title:Hot.Porn.Stars.XXX.2023\\nhttps://cdn.example.com/films/Sintel.mp4\\n'\n",
+            &format!(
+                "touch '{}'\nout=\"$dir/Movie.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' \"$out\"\n",
+                marker.display()
+            ),
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Failed, "{done:?}");
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("blocked")),
+            "adult resolved title must be blocked by moderation: {done:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "download command must not start when the resolved title is adult"
+        );
+    }
+
+    #[test]
+    fn link_uncertain_title_blocks_download() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let marker = root.path().join("download-ran");
+        let script = link_script_with_probe(
+            &output_dir,
+            "  printf 'title:---\\nhttps://cdn.example.com/films/Sintel.mp4\\n'\n",
+            &format!(
+                "touch '{}'\nout=\"$dir/Movie.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' \"$out\"\n",
+                marker.display()
+            ),
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Failed, "{done:?}");
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("blocked")),
+            "uncertain nonblank title must fail closed: {done:?}"
+        );
+        assert!(!marker.exists(), "download must not start");
+    }
+
+    #[test]
+    fn link_blank_title_allows_download() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let script = link_script_with_probe(
+            &output_dir,
+            "  printf 'title:\\nhttps://cdn.example.com/films/Sintel.mp4\\n'\n",
+            "out=\"$dir/Movie.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' \"$out\"\n",
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Completed, "{done:?}");
+        assert_eq!(
+            std::fs::read(output_dir.join("Movie.mp4")).expect("read output"),
+            b"payload"
+        );
+    }
+
+    #[test]
+    fn link_probe_uses_download_selector() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let selector_file = root.path().join("probe-selector");
+        let script = link_script_with_probe(
+            &output_dir,
+            &format!(
+                "  printf '%s' \"$selector\" > '{}'\n  printf 'title:Sintel 2010\\nhttps://cdn.example.com/films/Sintel.mp4\\n'\n",
+                selector_file.display()
+            ),
+            "out=\"$dir/Movie.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' \"$out\"\n",
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let mut options = link_options(&output_dir, &bin);
+        options.quality_cap = Some(720);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Completed, "{done:?}");
+        assert_eq!(
+            std::fs::read_to_string(&selector_file).expect("probe selector file"),
+            "bv*[height<=720]+ba/b[height<=720]"
+        );
+    }
+
+    #[test]
+    fn link_probe_failure_blocks_even_with_both_allow_keys() {
+        let _env = AdminEnvGuard::new(true);
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let marker = root.path().join("download-ran");
+        let script = link_script_with_probe(
+            &output_dir,
+            "  echo 'ERROR: probe failed' >&2\n  exit 1\n",
+            &format!(
+                "touch '{}'\nout=\"$dir/Movie.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' \"$out\"\n",
+                marker.display()
+            ),
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options_with_allow(&output_dir, &bin, true);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Failed, "{done:?}");
+        assert!(
+            !marker.exists(),
+            "probe failure must block download even with both allow keys"
+        );
+    }
+
+    #[test]
+    fn link_two_key_allow_adult_controls_resolved_moderation() {
+        for (allow_adult, admin) in [(false, false), (true, false), (false, true), (true, true)] {
+            let _admin = AdminEnvGuard::new(admin);
+            let root = tempfile::tempdir().expect("tempdir");
+            let output_dir = root.path().join("out");
+            let script = link_script_with_probe(
+                &output_dir,
+                "  printf 'title:Clean Title\\nhttps://cdn.example.com/media/porn/clip.mp4\\n'\n",
+                "out=\"$dir/Movie.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' \"$out\"\n",
+            );
+            let bin = write_fake_ytdlp(root.path(), &script);
+            let options = link_options_with_allow(&output_dir, &bin, allow_adult);
+            let handle = start_link_download("https://example.com/watch?v=1", &options)
+                .expect("start link download");
+            let done = wait_terminal(&handle);
+            let expected = if allow_adult && admin {
+                DownloadState::Completed
+            } else {
+                DownloadState::Failed
+            };
+            assert_eq!(
+                done.state, expected,
+                "allow_adult={allow_adult} admin={admin}: {done:?}"
+            );
+            if expected == DownloadState::Completed {
+                assert_eq!(
+                    std::fs::read(output_dir.join("Movie.mp4")).expect("read output"),
+                    b"payload"
+                );
+            } else {
+                assert!(!output_dir.join("Movie.mp4").exists(), "{done:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn link_output_outside_output_dir_rejected() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let outside = root.path().join("outside.mp4");
+        std::fs::write(&outside, b"outside").expect("write outside file");
+        let script = link_script(
+            &output_dir,
+            &format!("printf '%s\\n' '{}'\n", outside.display()),
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Failed, "{done:?}");
+        assert!(done.file_path.is_none(), "{done:?}");
+        assert_eq!(
+            std::fs::read(&outside).expect("outside file remains"),
+            b"outside"
+        );
+    }
+
+    #[test]
+    fn link_relative_output_resolves_inside_output_dir() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let script = link_script(
+            &output_dir,
+            "mkdir -p \"$dir/nested\"\nout=\"$dir/nested/Movie.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' 'nested/Movie.mp4'\n",
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Completed, "{done:?}");
+        let expected = std::fs::canonicalize(&output_dir)
+            .expect("canonical output dir")
+            .join("nested/Movie.mp4");
+        assert_eq!(done.file_path.as_deref(), Some(expected.as_path()));
+        assert_eq!(
+            std::fs::read(&expected).expect("read nested output"),
+            b"payload"
+        );
+    }
+
+    #[test]
+    fn link_cwd_relative_output_rejected() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let cwd_file = tempfile::NamedTempFile::new_in(".").expect("cwd temp file");
+        let relative = cwd_file
+            .path()
+            .file_name()
+            .expect("cwd file name")
+            .to_string_lossy()
+            .into_owned();
+        let script = link_script(&output_dir, &format!("printf '%s\\n' '{relative}'\n"));
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Failed, "{done:?}");
+        assert!(done.file_path.is_none(), "{done:?}");
+    }
+
+    #[test]
+    fn link_parent_traversal_output_rejected() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let outside = root.path().join("escape.mp4");
+        std::fs::write(&outside, b"escape").expect("write escape file");
+        let script = link_script(&output_dir, "printf '%s\\n' '../escape.mp4'\n");
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Failed, "{done:?}");
+        assert_eq!(
+            std::fs::read(&outside).expect("escape file remains"),
+            b"escape"
+        );
+    }
+
+    #[test]
+    fn link_symlink_output_rejected() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let script = link_script(
+            &output_dir,
+            "out=\"$dir/Movie.mp4\"\nprintf 'payload' > \"$dir/real.mp4\"\nln -s \"$dir/real.mp4\" \"$out\"\nprintf '%s\\n' \"$out\"\n",
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Failed, "{done:?}");
+        assert_eq!(
+            std::fs::read(output_dir.join("real.mp4")).expect("symlink target remains"),
+            b"payload"
+        );
+    }
+
+    #[test]
+    fn link_symlink_parent_escape_rejected() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let outside_dir = root.path().join("outside");
+        std::fs::create_dir_all(&outside_dir).expect("outside dir");
+        std::fs::write(outside_dir.join("Movie.mp4"), b"outside").expect("outside file");
+        let script = link_script(
+            &output_dir,
+            &format!(
+                "ln -s '{}' \"$dir/linked\"\nprintf '%s\\n' \"$dir/linked/Movie.mp4\"\n",
+                outside_dir.display()
+            ),
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Failed, "{done:?}");
+        assert_eq!(
+            std::fs::read(outside_dir.join("Movie.mp4")).expect("outside file remains"),
+            b"outside"
+        );
+    }
+
+    #[test]
+    fn link_directory_output_rejected() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let script = link_script(&output_dir, "printf '%s\\n' \"$dir\"\n");
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Failed, "{done:?}");
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("regular file")),
+            "directory output must be rejected as not a regular file: {done:?}"
+        );
+    }
+
+    #[test]
+    fn link_output_filename_moderation_removes_file() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let script = link_script(
+            &output_dir,
+            "out=\"$dir/Hot.Porn.Stars.XXX.2023.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' \"$out\"\n",
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Failed, "{done:?}");
+        assert!(
+            done.error
+                .as_deref()
+                .is_some_and(|error| error.contains("blocked")),
+            "adult output filename must be blocked: {done:?}"
+        );
+        assert!(
+            !output_dir.join("Hot.Porn.Stars.XXX.2023.mp4").exists(),
+            "rejected output must be removed after containment checks"
+        );
+    }
+
+    #[test]
+    fn link_output_parent_directory_name_not_moderated() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("porn-out");
+        let script = link_script(
+            &output_dir,
+            "out=\"$dir/Movie.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' \"$out\"\n",
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let done = wait_terminal(&handle);
+        assert_eq!(done.state, DownloadState::Completed, "{done:?}");
+        assert_eq!(
+            std::fs::read(output_dir.join("Movie.mp4")).expect("read output"),
+            b"payload"
+        );
+    }
+
+    #[test]
+    fn link_cancel_during_hanging_probe_returns_promptly() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        let probe_started = root.path().join("probe-started");
+        let download_ran = root.path().join("download-ran");
+        let script = link_script_with_probe(
+            &output_dir,
+            &format!("  touch '{}'\n  exec sleep 30\n", probe_started.display()),
+            &format!(
+                "touch '{}'\nout=\"$dir/Movie.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' \"$out\"\n",
+                download_ran.display()
+            ),
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !probe_started.exists() {
+            let progress = handle.progress();
+            assert!(
+                !matches!(
+                    progress.state,
+                    DownloadState::Completed | DownloadState::Failed | DownloadState::Cancelled
+                ),
+                "download ran without a probe: {progress:?}"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "probe did not start; progress={progress:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let started = Instant::now();
+        handle.cancel();
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancel during probe took {elapsed:?}"
+        );
+        assert_eq!(handle.progress().state, DownloadState::Cancelled);
+        assert!(
+            !download_ran.exists(),
+            "download must not start after cancel during probe"
+        );
     }
 
     #[test]
@@ -1463,6 +2032,7 @@ printf '%s\n' "$out"
             quality_cap: Some(720),
             audio_only: false,
             ytdlp_bin: Some(bin.to_str().expect("bin path")),
+            allow_adult: false,
         };
         let handle: LinkDownloadHandle =
             start_link_download("https://example.com/watch?v=1", &options)
@@ -1516,6 +2086,7 @@ printf '%s\n' "$out"
             quality_cap: Some(1080),
             audio_only: true,
             ytdlp_bin: Some(bin.to_str().expect("bin path")),
+            allow_adult: false,
         };
         let handle = start_link_download("https://example.com/watch?v=2", &options)
             .expect("start audio download");
@@ -1551,6 +2122,7 @@ exec sleep 30
             quality_cap: None,
             audio_only: false,
             ytdlp_bin: Some(bin.to_str().expect("bin path")),
+            allow_adult: false,
         };
         let handle = start_link_download("https://example.com/watch?v=3", &options)
             .expect("start link download");
@@ -1584,6 +2156,7 @@ exit 1
             quality_cap: None,
             audio_only: false,
             ytdlp_bin: Some(bin.to_str().expect("bin path")),
+            allow_adult: false,
         };
         let handle = start_link_download("https://example.com/watch?v=4", &options)
             .expect("start link download");
