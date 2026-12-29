@@ -488,7 +488,7 @@ impl VistoraView {
     /// Ids of downloads with an active stored-torrent seed (test/UI-state access).
     #[must_use]
     pub fn downloads_active_seed_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self.downloads_ctl.active_seeds.keys().cloned().collect();
+        let mut ids = self.downloads_runtime.seed_ids();
         ids.sort();
         ids
     }

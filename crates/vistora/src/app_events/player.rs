@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use gpui_kit::AppContext as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, Window};
 
@@ -7,6 +8,7 @@ use super::super::app::VistoraView;
 use super::super::app_helpers::player_chrome_desired;
 use super::super::navigation::{Page, Quit};
 use super::super::player_shell::{HoldInput, HoldRelease};
+use super::super::services::downloads_service;
 use super::super::services::playback::player_keymap::ShortcutAction;
 use super::super::state::player_shortcuts::{
     PlayerShortcutContext, PlayerShortcutPlan, chord_from_keystroke, player_shortcuts_allowed,
@@ -23,7 +25,37 @@ impl VistoraView {
         self.record_outgoing_session_facts(cx);
         self.teardown_player_session(cx);
         self.system_integration.shutdown();
-        cx.quit();
+        let entries = self.downloads_ctl.entries.clone();
+        let profile_ctx = self.profile_ctx().cloned();
+        let writes_blocked = self.profiles_ctl.writes_blocked();
+        let shutdown = self.downloads_runtime.shutdown();
+        let task = cx.spawn(async move |this, cx| {
+            let finish = cx.background_spawn(async move {
+                #[cfg(all(test, feature = "vistora-tests"))]
+                shutdown.await;
+                #[cfg(not(all(test, feature = "vistora-tests")))]
+                shutdown.wait();
+                if writes_blocked {
+                    return;
+                }
+                let Some(ctx) = profile_ctx else {
+                    return;
+                };
+                if let Err(error) = downloads_service::save(&ctx, &entries) {
+                    tracing::warn!(%error, "downloads: could not persist entries on quit");
+                }
+            });
+            finish.await;
+            let _ = this.update(cx, |view, cx| {
+                #[cfg(not(all(test, feature = "vistora-tests")))]
+                let _ = view;
+                #[cfg(all(test, feature = "vistora-tests"))]
+                view.test_quit_requests
+                    .set(view.test_quit_requests.get().saturating_add(1));
+                cx.quit();
+            });
+        });
+        task.detach();
     }
 
     pub(crate) fn on_quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {

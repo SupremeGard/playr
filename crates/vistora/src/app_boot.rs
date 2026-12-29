@@ -15,6 +15,7 @@ use super::navigation::Page;
 use super::persistence::PersistQueue;
 use super::player_backend::PresentationMode;
 use super::services::collections_service::Collection;
+use super::services::downloads_service::DownloadRuntime;
 use super::services::ratings_service::RatingItem;
 use super::services::settings_service::UserSettings;
 use super::services::storage_service;
@@ -23,6 +24,8 @@ use super::services::visibility_service;
 use super::services::watchlist_service::WatchlistItem;
 use super::state::collections_state::CollectionsState;
 use super::state::details_state::DetailsState;
+use super::state::downloads_state::DownloadsState;
+use super::state::explore_state::ExploreState;
 use super::state::history_state::HistoryState;
 use super::state::home_state::HomeState;
 use super::state::navigation_state::NavigationHistory;
@@ -279,11 +282,40 @@ impl VistoraView {
         }
     }
 
+    fn new_view_explore_ctl(
+        inputs: &BootInputs,
+        settings: &UserSettings,
+        cx: &mut Context<Self>,
+    ) -> ExploreState {
+        Self::new_explore_ctl(
+            inputs.explore_query.clone(),
+            inputs.filter_preset_name.clone(),
+            settings,
+            cx,
+        )
+    }
+
+    fn new_downloads_shell(
+        inputs: &mut BootInputs,
+        cx: &mut Context<Self>,
+    ) -> (DownloadsState, DownloadRuntime) {
+        let runtime = DownloadRuntime::new();
+        inputs
+            .subscriptions
+            .push(Self::register_downloads_quit(runtime.clone(), cx));
+        let downloads_ctl = Self::new_downloads_ctl(
+            inputs.downloads_input.clone(),
+            inputs.share_input.clone(),
+            inputs.export_input.clone(),
+        );
+        (downloads_ctl, runtime)
+    }
+
     fn new_view(assembly: ViewAssembly, cx: &mut Context<Self>) -> Self {
         let ViewAssembly {
             native_player_requested,
             presentation,
-            inputs,
+            mut inputs,
             visibility,
             settings,
             settings_inputs,
@@ -304,13 +336,9 @@ impl VistoraView {
         let boot_blocked = profiles.profile_boot_error.is_some() || profiles.pin_gate.is_some();
         let system_reduce_motion = cx.reduce_motion();
         let env_reduce_motion = env_sets_reduce_motion(var(REDUCE_MOTION_ENV).ok().as_deref());
-        let explore_ctl = Self::new_explore_ctl(
-            inputs.explore_query,
-            inputs.filter_preset_name,
-            &settings,
-            cx,
-        );
+        let explore_ctl = Self::new_view_explore_ctl(&inputs, &settings, cx);
         let settings_ctl = Self::new_settings_ctl(settings_inputs, settings);
+        let (downloads_ctl, downloads_runtime) = Self::new_downloads_shell(&mut inputs, cx);
         let player_ctl = Self::new_player_ctl(
             native_player_requested,
             presentation,
@@ -344,11 +372,8 @@ impl VistoraView {
             _subscriptions: inputs.subscriptions,
             search_debounce_task: None,
             history_ctl: HistoryState::new(Self::boot_history_state(boot_blocked)),
-            downloads_ctl: Self::new_downloads_ctl(
-                inputs.downloads_input,
-                inputs.share_input,
-                inputs.export_input,
-            ),
+            downloads_ctl,
+            downloads_runtime,
             library_ctl: Self::new_library_ctl(boot_blocked),
             search_ctl: Self::new_search_ctl(inputs.search, initial_recents),
             palette_ctl: Self::new_palette_ctl(inputs.palette_input, initial_recent_commands),
@@ -377,6 +402,8 @@ impl VistoraView {
             persistence: inputs.persistence,
             system_integration,
             media_commands_task: None,
+            #[cfg(all(test, feature = "vistora-tests"))]
+            test_quit_requests: std::rc::Rc::new(std::cell::Cell::new(0)),
         }
     }
 }

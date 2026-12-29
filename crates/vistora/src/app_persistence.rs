@@ -9,6 +9,7 @@ use super::persistence::{
     FlushMode, PersistErrorReport, PersistKey, PersistPayload, PersistQueue, register_quit_flush,
 };
 use super::services::catalog_service::{CatalogFilters, remove_filter_preset};
+use super::services::downloads_service;
 use super::services::error::ServiceError;
 use super::services::profile_service;
 use super::services::ratings_service::{self, RatingChange, RatingValue};
@@ -162,11 +163,15 @@ impl VistoraView {
         let root = self.profiles_ctl.state_root.clone();
         let slug = slug.to_string();
         let queue = self.persistence.clone();
-        let mode = if self.profiles_ctl.writes_blocked() {
+        let writes_blocked = self.profiles_ctl.writes_blocked();
+        let mode = if writes_blocked {
             FlushMode::Drop
         } else {
             FlushMode::Write
         };
+        let entries = self.downloads_ctl.entries.clone();
+        let profile_ctx = self.profile_ctx().cloned();
+        let runtime = self.downloads_runtime.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -177,6 +182,22 @@ impl VistoraView {
                         );
                         return Err(ServiceError::External(format!(
                             "Could not save pending changes before switching profiles: {message}. The switch was cancelled; try again."
+                        )));
+                    }
+                    #[cfg(all(test, feature = "vistora-tests"))]
+                    runtime.shutdown().await;
+                    #[cfg(not(all(test, feature = "vistora-tests")))]
+                    runtime.shutdown().wait();
+                    if !writes_blocked
+                        && let Some(ctx) = profile_ctx.as_ref()
+                        && let Err(error) = downloads_service::save(ctx, &entries)
+                    {
+                        tracing::warn!(
+                            %error,
+                            "profile switch aborted: downloads save failed"
+                        );
+                        return Err(ServiceError::External(format!(
+                            "Could not save downloads before switching profiles: {error}. The switch was cancelled; try again."
                         )));
                     }
                     profile_service::set_default(root.as_deref(), &slug)

@@ -1,8 +1,10 @@
 use gpui_kit::{AppContext as _, ClipboardItem, Context, Window};
 
-use crate::services::downloads_service::{self, SharePlan, ShareStartRequest, TorrentShareHandle};
+use crate::services::downloads_service::{
+    self, ShareHandle, SharePlan, ShareStartRequest, TorrentShareHandle,
+};
 use crate::services::settings_service;
-use crate::state::downloads_state::{ActiveDownload, ExportDialog, ExportTarget, ShareEntry};
+use crate::state::downloads_state::{ExportDialog, ExportTarget, ShareEntry};
 
 use super::VistoraView;
 
@@ -21,20 +23,22 @@ impl VistoraView {
     }
 
     pub(super) fn pause_share(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(share) = self.downloads_ctl.share_mut(id) else {
+        let Some(progress) = self.downloads_runtime.pause_share(id) else {
             return;
         };
-        share.handle.pause();
-        share.progress = share.handle.progress();
+        if let Some(share) = self.downloads_ctl.share_mut(id) {
+            share.progress = progress;
+        }
         cx.notify();
     }
 
     pub(super) fn resume_share(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(share) = self.downloads_ctl.share_mut(id) else {
+        let Some(progress) = self.downloads_runtime.resume_share(id) else {
             return;
         };
-        share.handle.resume();
-        share.progress = share.handle.progress();
+        if let Some(share) = self.downloads_ctl.share_mut(id) {
+            share.progress = progress;
+        }
         self.ensure_download_poll(cx);
         cx.notify();
     }
@@ -43,7 +47,7 @@ impl VistoraView {
         let Some(removed) = self.downloads_ctl.remove_share(id) else {
             return;
         };
-        removed.handle.stop();
+        self.downloads_runtime.stop_share(id);
         if let Some(profile_ctx) = self.profile_ctx()
             && let Err(error) = downloads_service::remove_stored_torrent_for_id(profile_ctx, id)
         {
@@ -129,6 +133,15 @@ impl VistoraView {
             Ok((plan, handle)) => {
                 let progress = handle.progress();
                 let name = plan.name().to_string();
+                if !self
+                    .downloads_runtime
+                    .insert_share(id.to_string(), ShareHandle::Engine(handle))
+                {
+                    self.downloads_ctl.share_error = Some("Could not start sharing".to_string());
+                    self.downloads_ctl.share_feedback = None;
+                    cx.notify();
+                    return;
+                }
                 self.downloads_ctl.shares.insert(
                     0,
                     ShareEntry {
@@ -137,7 +150,6 @@ impl VistoraView {
                         source: plan.source().to_path_buf(),
                         infohash: plan.info_hash().to_string(),
                         magnet: plan.magnet().to_string(),
-                        handle,
                         progress,
                     },
                 );
@@ -212,11 +224,7 @@ impl VistoraView {
                     self.set_export_error("Download no longer exists", cx);
                     return;
                 };
-                let active_bytes = self
-                    .downloads_ctl
-                    .active
-                    .get(id)
-                    .and_then(ActiveDownload::torrent_bytes);
+                let active_bytes = self.downloads_runtime.active_torrent_bytes(id);
                 let Some(profile_ctx) = self.profile_ctx().cloned() else {
                     return;
                 };
@@ -229,11 +237,11 @@ impl VistoraView {
                 }
             }
             ExportTarget::Share(id) => {
-                let Some(share) = self.downloads_ctl.share(id) else {
+                let Some(bytes) = self.downloads_runtime.share_torrent_bytes(id) else {
                     self.set_export_error("Share no longer exists", cx);
                     return;
                 };
-                share.handle.torrent_bytes()
+                bytes
             }
         };
         match downloads_service::export_torrent_file(&destination, &bytes) {

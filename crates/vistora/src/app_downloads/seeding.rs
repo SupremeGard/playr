@@ -3,12 +3,10 @@ use std::path::Path;
 use gpui_kit::Context;
 
 use crate::services::downloads_service::{
-    self, SeedStartRequest, SeedingDecision, SeedingPolicy, ShareState,
+    self, SeedStartRequest, SeedingDecision, SeedingPolicy, ShareHandle, ShareState,
 };
 use crate::services::settings_service;
-use crate::state::downloads_state::{
-    ActiveDownload, DownloadKind, DownloadStatus, can_pause_status,
-};
+use crate::state::downloads_state::{DownloadKind, DownloadStatus, can_pause_status};
 
 use super::VistoraView;
 
@@ -51,7 +49,7 @@ impl VistoraView {
     }
 
     pub(super) fn start_stored_seed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        if self.downloads_ctl.active_seeds.contains_key(id) {
+        if self.downloads_runtime.has_seed(id) {
             return true;
         }
         let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
@@ -89,9 +87,12 @@ impl VistoraView {
             upload_limit_bps,
         }) {
             Ok(handle) => {
-                self.downloads_ctl
-                    .active_seeds
-                    .insert(id.to_string(), handle);
+                if !self
+                    .downloads_runtime
+                    .insert_seed(id.to_string(), ShareHandle::Engine(handle))
+                {
+                    return false;
+                }
                 if let Some(entry) = self.downloads_ctl.entry_mut(id) {
                     entry.seeding_prompt = false;
                     entry.session.was_seeding = true;
@@ -110,7 +111,7 @@ impl VistoraView {
     }
 
     pub(super) fn pause_all_downloads(&mut self, cx: &mut Context<Self>) {
-        let active_ids: Vec<String> = self.downloads_ctl.active.keys().cloned().collect();
+        let active_ids = self.downloads_runtime.active_ids();
         for id in active_ids {
             let Some(entry) = self.downloads_ctl.entry(&id).cloned() else {
                 continue;
@@ -119,13 +120,9 @@ impl VistoraView {
                 continue;
             }
             let completed_path = entry.completed_file().map(Path::to_path_buf);
-            let Some(active) = self.downloads_ctl.active.get(&id) else {
+            let Some(progress) = self.downloads_runtime.pause_active(&id) else {
                 continue;
             };
-            if !active.pause_torrent() {
-                continue;
-            }
-            let progress = active.progress();
             if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
                 if let Some(path) = completed_path {
                     entry.session.completed_path = Some(path);
@@ -136,26 +133,34 @@ impl VistoraView {
                 };
             }
         }
-        let seed_ids: Vec<String> = self.downloads_ctl.active_seeds.keys().cloned().collect();
+        let seed_ids = self.downloads_runtime.seed_ids();
         for id in seed_ids {
-            if let Some(handle) = self.downloads_ctl.active_seeds.get(&id) {
-                handle.pause();
-                let progress = handle.progress();
-                if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
-                    if let Some(path) = entry.completed_file().map(Path::to_path_buf) {
-                        entry.session.completed_path = Some(path);
-                    }
-                    entry.status = DownloadStatus::Paused {
-                        progress_bytes: progress.verified_bytes,
-                        total_bytes: progress.total_bytes,
-                    };
+            let Some(progress) = self.downloads_runtime.pause_seed(&id) else {
+                continue;
+            };
+            if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
+                if let Some(path) = entry.completed_file().map(Path::to_path_buf) {
+                    entry.session.completed_path = Some(path);
                 }
+                entry.status = DownloadStatus::Paused {
+                    progress_bytes: progress.verified_bytes,
+                    total_bytes: progress.total_bytes,
+                };
             }
         }
-        for share in &mut self.downloads_ctl.shares {
-            if share.is_active() {
-                share.handle.pause();
-                share.progress = share.handle.progress();
+        let active_share_ids: Vec<String> = self
+            .downloads_ctl
+            .shares
+            .iter()
+            .filter(|share| share.is_active())
+            .map(|share| share.id.clone())
+            .collect();
+        for id in active_share_ids {
+            let Some(progress) = self.downloads_runtime.pause_share(&id) else {
+                continue;
+            };
+            if let Some(share) = self.downloads_ctl.share_mut(&id) {
+                share.progress = progress;
             }
         }
         self.persist_downloads(cx);
@@ -174,7 +179,7 @@ impl VistoraView {
     }
 
     fn resume_active_torrents(&mut self) {
-        let active_ids: Vec<String> = self.downloads_ctl.active.keys().cloned().collect();
+        let active_ids = self.downloads_runtime.active_ids();
         for id in active_ids {
             let Some(entry) = self.downloads_ctl.entry(&id).cloned() else {
                 continue;
@@ -182,13 +187,9 @@ impl VistoraView {
             if !matches!(entry.status, DownloadStatus::Paused { .. }) {
                 continue;
             }
-            let Some(active) = self.downloads_ctl.active.get(&id) else {
+            let Some(progress) = self.downloads_runtime.resume_active(&id) else {
                 continue;
             };
-            if !active.resume_torrent() {
-                continue;
-            }
-            let progress = active.progress();
             if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
                 entry.status = if entry.session.completed_path.is_some() {
                     DownloadStatus::Seeding {
@@ -213,35 +214,43 @@ impl VistoraView {
     }
 
     fn resume_active_seeds(&mut self) {
-        let seed_ids: Vec<String> = self.downloads_ctl.active_seeds.keys().cloned().collect();
+        let seed_ids = self.downloads_runtime.seed_ids();
         for id in seed_ids {
-            if let Some(handle) = self.downloads_ctl.active_seeds.get(&id) {
-                handle.resume();
-                let progress = handle.progress();
-                if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
-                    let path = entry
-                        .session
-                        .completed_path
-                        .clone()
-                        .or_else(|| entry.completed_file().map(Path::to_path_buf))
-                        .unwrap_or_else(|| entry.folder.clone());
-                    entry.status = DownloadStatus::Seeding {
-                        path,
-                        total_bytes: progress.total_bytes,
-                        uploaded_bytes: progress.uploaded_bytes,
-                        upload_bps: progress.upload_bps,
-                        peers: progress.peers,
-                    };
-                }
+            let Some(progress) = self.downloads_runtime.resume_seed(&id) else {
+                continue;
+            };
+            if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
+                let path = entry
+                    .session
+                    .completed_path
+                    .clone()
+                    .or_else(|| entry.completed_file().map(Path::to_path_buf))
+                    .unwrap_or_else(|| entry.folder.clone());
+                entry.status = DownloadStatus::Seeding {
+                    path,
+                    total_bytes: progress.total_bytes,
+                    uploaded_bytes: progress.uploaded_bytes,
+                    upload_bps: progress.upload_bps,
+                    peers: progress.peers,
+                };
             }
         }
     }
 
     fn resume_paused_shares(&mut self) {
-        for share in &mut self.downloads_ctl.shares {
-            if share.progress.state == ShareState::Paused {
-                share.handle.resume();
-                share.progress = share.handle.progress();
+        let paused_ids: Vec<String> = self
+            .downloads_ctl
+            .shares
+            .iter()
+            .filter(|share| share.progress.state == ShareState::Paused)
+            .map(|share| share.id.clone())
+            .collect();
+        for id in paused_ids {
+            let Some(progress) = self.downloads_runtime.resume_share(&id) else {
+                continue;
+            };
+            if let Some(share) = self.downloads_ctl.share_mut(&id) {
+                share.progress = progress;
             }
         }
     }
@@ -253,8 +262,8 @@ impl VistoraView {
             .iter()
             .filter(|entry| {
                 matches!(entry.status, DownloadStatus::Paused { .. })
-                    && !self.downloads_ctl.active.contains_key(&entry.id)
-                    && !self.downloads_ctl.active_seeds.contains_key(&entry.id)
+                    && !self.downloads_runtime.has_active(&entry.id)
+                    && !self.downloads_runtime.has_seed(&entry.id)
             })
             .map(|entry| entry.id.clone())
             .collect();
@@ -296,15 +305,7 @@ impl VistoraView {
         let (download_limit_bps, upload_limit_bps) = self.limit_options();
         let download = downloads_service::limit_option(download_limit_bps);
         let upload = downloads_service::limit_option(upload_limit_bps);
-        for active in self.downloads_ctl.active.values() {
-            active.set_limits(download, upload);
-        }
-        for handle in self.downloads_ctl.active_seeds.values() {
-            handle.set_limits(download, upload);
-        }
-        for share in &self.downloads_ctl.shares {
-            share.handle.set_limits(download, upload);
-        }
+        self.downloads_runtime.set_transfer_limits(download, upload);
     }
 
     pub(crate) fn apply_seeding_policy(&mut self, cx: &mut Context<Self>) {
@@ -312,9 +313,7 @@ impl VistoraView {
         self.downloads_ctl.applied_seeding_policy = policy;
         let decision = policy.decision();
         let keep = decision == SeedingDecision::Seed;
-        for active in self.downloads_ctl.active.values() {
-            active.set_seed_after_complete(keep);
-        }
+        self.downloads_runtime.set_seed_after_complete_all(keep);
         if keep {
             for entry in &mut self.downloads_ctl.entries {
                 if entry.kind == DownloadKind::Torrent {
@@ -335,8 +334,8 @@ impl VistoraView {
                             entry.status,
                             DownloadStatus::Completed { .. } | DownloadStatus::Paused { .. }
                         )
-                        && !self.downloads_ctl.active_seeds.contains_key(&entry.id)
-                        && !self.downloads_ctl.active.contains_key(&entry.id)
+                        && !self.downloads_runtime.has_seed(&entry.id)
+                        && !self.downloads_runtime.has_active(&entry.id)
                 })
                 .map(|entry| entry.id.clone())
                 .collect();
@@ -345,27 +344,21 @@ impl VistoraView {
             }
         } else {
             let seeding_ids: Vec<String> = self
-                .downloads_ctl
-                .active
-                .iter()
-                .filter(|(id, active)| {
-                    matches!(active, ActiveDownload::Torrent(_))
-                        && self.downloads_ctl.entry(id).is_some_and(|entry| {
-                            matches!(entry.status, DownloadStatus::Seeding { .. })
-                        })
+                .downloads_runtime
+                .active_ids()
+                .into_iter()
+                .filter(|id| {
+                    self.downloads_ctl
+                        .entry(id)
+                        .is_some_and(|entry| matches!(entry.status, DownloadStatus::Seeding { .. }))
                 })
-                .map(|(id, _)| id.clone())
                 .collect();
             for id in seeding_ids {
-                if let Some(active) = self.downloads_ctl.active.get(&id) {
-                    active.stop_seeding();
-                }
+                self.downloads_runtime.stop_active_seeding(&id);
             }
-            let seed_ids: Vec<String> = self.downloads_ctl.active_seeds.keys().cloned().collect();
+            let seed_ids = self.downloads_runtime.seed_ids();
             for id in seed_ids {
-                if let Some(handle) = self.downloads_ctl.take_active_seed(&id) {
-                    handle.stop();
-                }
+                self.downloads_runtime.stop_seed(&id);
                 if let Some(entry) = self.downloads_ctl.entry_mut(&id)
                     && let Some(path) = entry.session.completed_path.clone()
                 {

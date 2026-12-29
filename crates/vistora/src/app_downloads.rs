@@ -6,8 +6,8 @@ use gpui_kit::{AppContext as _, Context, Window};
 use super::app::VistoraView;
 use super::services::MediaRef;
 use super::services::downloads_service::{
-    self, ClassifiedDownload, DownloadInputKind, MediaDownloadSource, SeedingPolicy,
-    TorrentSessionMeta,
+    self, ClassifiedDownload, DownloadInputKind, DownloadRuntime, EntryCleanup,
+    MediaDownloadSource, SeedingPolicy, TorrentSessionMeta,
 };
 use super::services::playback_service;
 use super::state::downloads_state::{
@@ -18,6 +18,10 @@ mod actions;
 mod poll;
 mod seeding;
 mod share;
+#[cfg(all(test, feature = "vistora-tests"))]
+pub(crate) mod test_support;
+#[cfg(all(test, feature = "vistora-tests"))]
+mod tests;
 
 const DOWNLOAD_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const LOCAL_REJECTION: &str =
@@ -112,7 +116,7 @@ impl VistoraView {
                         persist_after_load = true;
                     }
                 }
-                if had_auto_resume || view.downloads_ctl.has_active_work() {
+                if had_auto_resume || view.has_download_work() {
                     view.ensure_download_poll(cx);
                 }
                 if persist_after_load {
@@ -363,13 +367,7 @@ impl VistoraView {
         else {
             return false;
         };
-        if let Some(previous) = self.downloads_ctl.take_pending(id) {
-            previous.cancel();
-        }
-        let cancel = playback_service::ServeCancel::new();
-        self.downloads_ctl
-            .pending_titles
-            .insert(id.to_string(), cancel.clone());
+        let cancel = self.downloads_runtime.begin_title_resolution(id);
         if let Some(entry) = self.downloads_ctl.entry_mut(id) {
             entry.status = DownloadStatus::Resolving;
         }
@@ -402,12 +400,8 @@ impl VistoraView {
         result: std::result::Result<String, String>,
         cx: &mut Context<Self>,
     ) {
-        let token = self.downloads_ctl.take_pending(id);
-        if token
-            .as_ref()
-            .is_some_and(playback_service::ServeCancel::is_cancelled)
-        {
-            if self.discard_cancelled_entry(id, cx) {
+        if self.downloads_runtime.finish_title_resolution(id) {
+            if self.discard_cancelled_entry(id) {
                 self.persist_downloads(cx);
                 cx.notify();
             }
@@ -447,17 +441,20 @@ impl VistoraView {
         cx.notify();
     }
 
-    fn discard_cancelled_entry(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        if let Some(removed) = self.downloads_ctl.remove_entry(id) {
-            self.cleanup_entry_torrent_state(&removed);
-            Self::spawn_delete_download_folder(
-                self.downloads_ctl.download_root.clone(),
-                removed.folder,
-                cx,
-            );
-            return true;
-        }
-        false
+    fn discard_cancelled_entry(&mut self, id: &str) -> bool {
+        let Some(removed) = self.downloads_ctl.remove_entry(id) else {
+            return false;
+        };
+        let root = self.downloads_ctl.download_root.clone();
+        let folder = removed.folder.clone();
+        let profile_ctx = self.profile_ctx().cloned();
+        self.downloads_runtime.cleanup_entry(EntryCleanup {
+            root,
+            folder,
+            profile_ctx,
+            entry: removed,
+        });
+        true
     }
 
     fn fail_title_resolution(&mut self, id: &str, message: String, cx: &mut Context<Self>) {
@@ -504,17 +501,38 @@ impl VistoraView {
         }
     }
 
-    pub(super) fn spawn_delete_download_folder(
-        root: PathBuf,
-        folder: PathBuf,
+    pub(super) fn has_download_work(&self) -> bool {
+        self.downloads_runtime.has_active_work()
+    }
+
+    pub(crate) fn register_downloads_quit(
+        runtime: DownloadRuntime,
         cx: &mut Context<Self>,
-    ) {
-        cx.background_spawn(async move {
-            if let Err(error) = downloads_service::remove_download_folder(&root, &folder) {
-                tracing::debug!(%error, "downloads: folder cleanup failed");
+    ) -> gpui_kit::Subscription {
+        cx.on_app_quit(move |view, cx| {
+            let entries = view.downloads_ctl.entries.clone();
+            let profile_ctx = view.profile_ctx().cloned();
+            let writes_blocked = view.profiles_ctl.writes_blocked();
+            let shutdown = runtime.shutdown();
+            let flush = cx.background_spawn(async move {
+                #[cfg(all(test, feature = "vistora-tests"))]
+                shutdown.await;
+                #[cfg(not(all(test, feature = "vistora-tests")))]
+                shutdown.wait();
+                if writes_blocked {
+                    return;
+                }
+                let Some(ctx) = profile_ctx else {
+                    return;
+                };
+                if let Err(error) = downloads_service::save(&ctx, &entries) {
+                    tracing::warn!(%error, "downloads: could not persist entries on quit");
+                }
+            });
+            async move {
+                flush.await;
             }
         })
-        .detach();
     }
 }
 

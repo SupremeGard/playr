@@ -5,7 +5,7 @@ use gpui_kit::Context;
 use crate::services::downloads_service::{
     self, DownloadProgress, EngineDownloadState, ShareProgress, ShareState,
 };
-use crate::state::downloads_state::{ActiveDownload, DownloadKind, DownloadStatus};
+use crate::state::downloads_state::{DownloadKind, DownloadStatus};
 
 use super::{DOWNLOAD_POLL_INTERVAL, VistoraView};
 
@@ -35,7 +35,7 @@ impl VistoraView {
         {
             return;
         }
-        if !self.downloads_ctl.has_active_work() {
+        if !self.has_download_work() {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
@@ -52,6 +52,11 @@ impl VistoraView {
         self.downloads_ctl.poll_task = Some(task);
     }
 
+    #[cfg(all(test, feature = "vistora-tests"))]
+    pub(crate) fn test_poll_downloads_once(&mut self, cx: &mut Context<Self>) -> bool {
+        self.poll_downloads_once(cx)
+    }
+
     fn poll_downloads_once(&mut self, cx: &mut Context<Self>) -> bool {
         let mut poll = PollUpdate::default();
         self.store_polled_torrents(&mut poll);
@@ -60,27 +65,22 @@ impl VistoraView {
         self.poll_active_seeds(&mut poll);
         self.poll_share_progress(&mut poll);
         self.finish_poll(poll, cx);
-        self.downloads_ctl.has_active_work()
+        self.has_download_work()
     }
 
     fn store_polled_torrents(&mut self, poll: &mut PollUpdate) {
         let store_ids: Vec<String> = self
-            .downloads_ctl
-            .active
-            .keys()
+            .downloads_runtime
+            .active_ids()
+            .into_iter()
             .filter(|id| {
                 self.downloads_ctl.entry(id).is_some_and(|entry| {
                     entry.kind == DownloadKind::Torrent && entry.session.torrent_path.is_none()
                 })
             })
-            .cloned()
             .collect();
         for id in store_ids {
-            let bytes = self
-                .downloads_ctl
-                .active
-                .get(&id)
-                .and_then(ActiveDownload::torrent_bytes);
+            let bytes = self.downloads_runtime.active_torrent_bytes(&id);
             if let Some(bytes) = bytes
                 && self.store_entry_torrent(&id, bytes)
             {
@@ -90,12 +90,7 @@ impl VistoraView {
     }
 
     fn poll_active_downloads(&mut self, poll: &mut PollUpdate) {
-        let snapshots: Vec<(String, DownloadProgress)> = self
-            .downloads_ctl
-            .active
-            .iter()
-            .map(|(id, active)| (id.clone(), active.progress()))
-            .collect();
+        let snapshots = self.downloads_runtime.active_snapshots();
         for (id, progress) in snapshots {
             self.poll_active_download(id, progress, poll);
         }
@@ -119,7 +114,7 @@ impl VistoraView {
     }
 
     fn handle_cancelled_active_download(&mut self, id: &str, poll: &mut PollUpdate) {
-        self.downloads_ctl.active.remove(id);
+        self.downloads_runtime.release_active(id);
         if let Some(removed) = self.downloads_ctl.remove_entry(id) {
             self.cleanup_entry_torrent_state(&removed);
             poll.cancelled_folders.push(removed.folder);
@@ -133,7 +128,7 @@ impl VistoraView {
         progress: &DownloadProgress,
         poll: &mut PollUpdate,
     ) {
-        self.downloads_ctl.active.remove(id);
+        self.downloads_runtime.release_active(id);
         if let Some(entry) = self.downloads_ctl.entry_mut(id) {
             entry.status = DownloadStatus::Paused {
                 progress_bytes: progress.progress_bytes,
@@ -150,7 +145,7 @@ impl VistoraView {
         poll: &mut PollUpdate,
     ) {
         let Some(entry_snapshot) = self.downloads_ctl.entry(id).cloned() else {
-            self.downloads_ctl.active.remove(id);
+            self.downloads_runtime.release_active(id);
             return;
         };
         let expected_len = progress.file_len.or(entry_snapshot.session.file_len);
@@ -200,7 +195,7 @@ impl VistoraView {
             poll.persist = true;
         }
         if terminal {
-            self.downloads_ctl.active.remove(id);
+            self.downloads_runtime.release_active(id);
             poll.persist = true;
             if let Some(title) = newly_completed {
                 poll.completed_title = Some(title);
@@ -218,21 +213,14 @@ impl VistoraView {
     }
 
     fn poll_active_seeds(&mut self, poll: &mut PollUpdate) {
-        let seed_snapshots: Vec<(String, ShareProgress)> = self
-            .downloads_ctl
-            .active_seeds
-            .iter()
-            .map(|(id, handle)| (id.clone(), handle.progress()))
-            .collect();
+        let seed_snapshots = self.downloads_runtime.seed_snapshots();
         for (id, share_progress) in seed_snapshots {
             self.poll_active_seed(&id, share_progress, poll);
         }
     }
 
     fn stop_active_seed(&mut self, id: &str) {
-        if let Some(handle) = self.downloads_ctl.take_active_seed(id) {
-            handle.stop();
-        }
+        self.downloads_runtime.stop_seed(id);
     }
 
     fn poll_active_seed(&mut self, id: &str, share_progress: ShareProgress, poll: &mut PollUpdate) {
@@ -260,7 +248,7 @@ impl VistoraView {
             poll.persist = true;
         }
         if terminal_seed {
-            self.downloads_ctl.active_seeds.remove(id);
+            self.downloads_runtime.release_seed(id);
             poll.persist = true;
             if share_progress.state == ShareState::Failed
                 && let Some(error) = share_progress.error
@@ -272,7 +260,9 @@ impl VistoraView {
 
     fn poll_share_progress(&mut self, poll: &mut PollUpdate) {
         for share in &mut self.downloads_ctl.shares {
-            let progress = share.handle.progress();
+            let Some(progress) = self.downloads_runtime.share_progress(&share.id) else {
+                continue;
+            };
             if progress != share.progress {
                 share.progress = progress;
                 poll.changed = true;
@@ -289,11 +279,8 @@ impl VistoraView {
             completed_ids: _,
         } = poll;
         for folder in cancelled_folders {
-            Self::spawn_delete_download_folder(
-                self.downloads_ctl.download_root.clone(),
-                folder,
-                cx,
-            );
+            self.downloads_runtime
+                .remove_folder(self.downloads_ctl.download_root.clone(), folder);
         }
         if persist {
             self.persist_downloads(cx);

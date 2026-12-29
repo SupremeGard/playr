@@ -23,16 +23,22 @@ pub(crate) use playr::backend::download::{
 pub(crate) const DOWNLOADS_FILE: &str = "vistora-downloads.json";
 pub(crate) const DOWNLOAD_DIR_ENV: &str = "PLAYR_VISTORA_DOWNLOAD_DIR";
 
+mod handles;
 mod paths;
+mod runtime;
 mod storage;
+#[cfg(all(test, feature = "vistora-tests"))]
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use handles::{ActiveHandle, ShareHandle};
 pub(crate) use paths::{
     cleanup_empty_folder, create_dedicated_folder, download_root_and_label, ensure_download_folder,
     existing_download_root, expand_input_path, new_download_id, planned_download_folder,
     remove_download_folder, sanitize_folder_component,
 };
+pub(crate) use runtime::{DownloadRuntime, EntryCleanup};
 pub(crate) use storage::{load, save};
 
 const MAX_TITLE_CHARS: usize = 80;

@@ -1,17 +1,19 @@
 use std::path::Path;
 
-use gpui_kit::{AppContext as _, Context, Window};
+#[cfg(not(all(test, feature = "vistora-tests")))]
+use gpui_kit::AppContext as _;
+use gpui_kit::{Context, Window};
 
 use crate::pages::downloads::DownloadAction;
 use crate::services::downloads_service::{
-    self, LinkStartRequest, SeedingDecision, TorrentStartRequest, verified_completion_status,
+    self, ActiveHandle, EntryCleanup, LinkStartRequest, SeedingDecision, TorrentStartRequest,
+    verified_completion_status,
 };
 use crate::services::settings_service;
 use crate::services::{ExternalIds, MediaKind, MediaRef};
 use crate::state::downloads_state::{
-    ActiveDownload, DownloadEntry, DownloadKind, DownloadOrigin, DownloadStatus, ExportTarget,
-    RemoveConfirm, can_cancel_entry, can_pause_status, can_remove_status, can_resume_status,
-    can_retry_status,
+    DownloadEntry, DownloadKind, DownloadOrigin, DownloadStatus, ExportTarget, RemoveConfirm,
+    can_cancel_entry, can_pause_status, can_remove_status, can_resume_status, can_retry_status,
 };
 
 use super::VistoraView;
@@ -115,7 +117,7 @@ impl VistoraView {
     }
 
     pub(super) fn start_download_engine(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        if self.downloads_ctl.active.contains_key(id) {
+        if self.downloads_runtime.has_active(id) {
             return true;
         }
         let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
@@ -145,7 +147,7 @@ impl VistoraView {
                     upload_limit_bps: downloads_service::limit_option(upload_limit_bps),
                     seed_after_complete,
                 })
-                .map(|handle| (ActiveDownload::Torrent(handle), DownloadKind::Torrent))
+                .map(|handle| (ActiveHandle::Torrent(handle), DownloadKind::Torrent))
             }
             (DownloadOrigin::Link { url }, _) => downloads_service::start_link(&LinkStartRequest {
                 url,
@@ -154,7 +156,7 @@ impl VistoraView {
                 audio_only: false,
                 ytdlp_bin: ytdlp_bin.as_deref(),
             })
-            .map(|handle| (ActiveDownload::Link(handle), DownloadKind::Link)),
+            .map(|handle| (ActiveHandle::Link(handle), DownloadKind::Link)),
             (DownloadOrigin::Title { .. }, _) => Err("No download source resolved yet".to_string()),
         };
         match started {
@@ -163,7 +165,9 @@ impl VistoraView {
                     entry.status = DownloadStatus::Resolving;
                     entry.kind = kind;
                 }
-                self.downloads_ctl.active.insert(id.to_string(), handle);
+                if !self.downloads_runtime.insert_active(id.to_string(), handle) {
+                    return false;
+                }
                 self.ensure_download_poll(cx);
                 true
             }
@@ -204,10 +208,7 @@ impl VistoraView {
             return;
         }
         let completed_path = entry.completed_file().map(Path::to_path_buf);
-        if let Some(active) = self.downloads_ctl.active.get(id)
-            && active.pause_torrent()
-        {
-            let progress = active.progress();
+        if let Some(progress) = self.downloads_runtime.pause_active(id) {
             if let Some(entry) = self.downloads_ctl.entry_mut(id) {
                 entry.session.apply_progress(&progress);
                 if let Some(path) = completed_path {
@@ -223,9 +224,7 @@ impl VistoraView {
             cx.notify();
             return;
         }
-        if let Some(handle) = self.downloads_ctl.active_seeds.get(id) {
-            handle.pause();
-            let progress = handle.progress();
+        if let Some(progress) = self.downloads_runtime.pause_seed(id) {
             if let Some(entry) = self.downloads_ctl.entry_mut(id) {
                 if let Some(path) = completed_path {
                     entry.session.completed_path = Some(path);
@@ -249,15 +248,12 @@ impl VistoraView {
             return;
         }
         if matches!(entry.status, DownloadStatus::Paused { .. }) {
-            if let Some(handle) = self.downloads_ctl.active_seeds.get(id) {
-                handle.resume();
+            if self.downloads_runtime.resume_seed(id).is_some() {
                 self.ensure_download_poll(cx);
                 cx.notify();
                 return;
             }
-            if let Some(active) = self.downloads_ctl.active.get(id)
-                && active.resume_torrent()
-            {
+            if self.downloads_runtime.resume_active(id).is_some() {
                 self.ensure_download_poll(cx);
                 cx.notify();
                 return;
@@ -303,9 +299,8 @@ impl VistoraView {
         if !can_cancel_entry(&entry) {
             return;
         }
-        if let Some(token) = self.downloads_ctl.take_pending(id) {
-            token.cancel();
-            self.discard_cancelled_entry(id, cx);
+        if self.downloads_runtime.cancel_pending_title(id) {
+            self.discard_cancelled_entry(id);
             self.persist_downloads(cx);
             cx.notify();
             return;
@@ -313,20 +308,25 @@ impl VistoraView {
         if let Some(entry) = self.downloads_ctl.entry_mut(id) {
             entry.status = DownloadStatus::Cancelling;
         }
-        let handle = self.downloads_ctl.take_active(id);
         let root = self.downloads_ctl.download_root.clone();
-        let folder = entry.folder;
+        let cleanup = EntryCleanup {
+            root,
+            folder: entry.folder.clone(),
+            profile_ctx: self.profile_ctx().cloned(),
+            entry,
+        };
+        let done = self.downloads_runtime.cancel_active(id, cleanup);
         let id_owned = id.to_string();
         let task = cx.spawn(async move |this, cx| {
-            cx.background_spawn(async move {
-                if let Some(handle) = handle {
-                    handle.cancel();
-                }
-                if let Err(error) = downloads_service::remove_download_folder(&root, &folder) {
-                    tracing::debug!(%error, "downloads: cancel cleanup failed");
-                }
-            })
-            .await;
+            #[cfg(all(test, feature = "vistora-tests"))]
+            let _ = done.await;
+            #[cfg(not(all(test, feature = "vistora-tests")))]
+            {
+                cx.background_spawn(async move {
+                    let _ = done.wait_blocking();
+                })
+                .await;
+            }
             let _ = this.update(cx, |view, cx| {
                 view.finish_cancel_download(&id_owned, cx);
             });
@@ -336,8 +336,7 @@ impl VistoraView {
     }
 
     fn finish_cancel_download(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(removed) = self.downloads_ctl.remove_entry(id) {
-            self.cleanup_entry_torrent_state(&removed);
+        if self.downloads_ctl.remove_entry(id).is_some() {
             self.persist_downloads(cx);
             cx.notify();
         }
@@ -384,19 +383,9 @@ impl VistoraView {
         };
         self.cleanup_entry_torrent_state(&removed);
         self.downloads_ctl.remove_confirm = None;
-        self.downloads_ctl.take_pending(id);
-        if let Some(handle) = self.downloads_ctl.take_active(id) {
-            cx.background_spawn(async move {
-                handle.stop_preserving_files();
-            })
-            .detach();
-        }
-        if let Some(handle) = self.downloads_ctl.take_active_seed(id) {
-            cx.background_spawn(async move {
-                handle.stop();
-            })
-            .detach();
-        }
+        self.downloads_runtime.cancel_pending_title(id);
+        self.downloads_runtime.stop_active_preserving(id);
+        self.downloads_runtime.stop_seed(id);
         self.close_export_dialog_for(ExportTarget::Entry(id.to_string()));
         self.persist_downloads(cx);
         self.set_status(format!("Removed {} from the list", removed.title), cx);
@@ -407,7 +396,7 @@ impl VistoraView {
         let Some(confirm) = self.downloads_ctl.remove_confirm.clone() else {
             return;
         };
-        if confirm.entry_id != id {
+        if confirm.entry_id != id || self.downloads_ctl.remove_in_progress.as_deref() == Some(id) {
             return;
         }
         if let Some(error) = confirm.error {
@@ -433,14 +422,54 @@ impl VistoraView {
                 return;
             }
         };
-        if let Some(active) = self.downloads_ctl.take_active(id) {
-            active.stop_preserving_files();
+        self.downloads_runtime.cancel_pending_title(id);
+        if !self.downloads_runtime.has_entry_handles(id) {
+            let result =
+                downloads_service::execute_entry_deletion(&plan).map_err(|error| error.to_string());
+            self.finish_remove_delete_sync(id, &entry.title, result, cx);
+            return;
         }
-        if let Some(handle) = self.downloads_ctl.take_active_seed(id) {
-            handle.stop();
-        }
-        self.downloads_ctl.take_pending(id);
-        match downloads_service::execute_entry_deletion(&plan) {
+        let profile_ctx = self.profile_ctx().cloned();
+        let entry_for_job = entry.clone();
+        let cleanup = move || {
+            let result = downloads_service::execute_entry_deletion(&plan);
+            if result.is_ok()
+                && let Some(ctx) = profile_ctx.as_ref()
+            {
+                downloads_service::cleanup_entry_torrent_state(ctx, &entry_for_job);
+            }
+            result.map_err(|error| error.to_string())
+        };
+        let done = self.downloads_runtime.stop_entry_handles_then(id, cleanup);
+        self.downloads_ctl.remove_in_progress = Some(id.to_string());
+        let id_owned = id.to_string();
+        let title = entry.title.clone();
+        let task = cx.spawn(async move |this, cx| {
+            #[cfg(all(test, feature = "vistora-tests"))]
+            let result = done
+                .await
+                .unwrap_or_else(|()| Err("Download cleanup worker stopped".to_string()));
+            #[cfg(not(all(test, feature = "vistora-tests")))]
+            let result = cx
+                .background_spawn(async move { done.wait_blocking() })
+                .await
+                .unwrap_or_else(|()| Err("Download cleanup worker stopped".to_string()));
+            let _ = this.update(cx, |view, cx| {
+                view.finish_remove_delete(&id_owned, &title, result, cx);
+            });
+        });
+        task.detach();
+        cx.notify();
+    }
+
+    fn finish_remove_delete_sync(
+        &mut self,
+        id: &str,
+        title: &str,
+        result: std::result::Result<usize, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
             Ok(count) => {
                 if let Some(removed) = self.downloads_ctl.remove_entry(id) {
                     self.cleanup_entry_torrent_state(&removed);
@@ -448,11 +477,36 @@ impl VistoraView {
                 self.downloads_ctl.remove_confirm = None;
                 self.close_export_dialog_for(ExportTarget::Entry(id.to_string()));
                 self.persist_downloads(cx);
-                self.set_status(format!("Deleted {count} file(s) from {}", entry.title), cx);
+                self.set_status(format!("Deleted {count} file(s) from {title}"), cx);
                 cx.notify();
             }
             Err(error) => {
-                self.set_remove_confirm_error(error.to_string(), cx);
+                self.set_remove_confirm_error(error, cx);
+            }
+        }
+    }
+
+    fn finish_remove_delete(
+        &mut self,
+        id: &str,
+        title: &str,
+        result: std::result::Result<usize, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.downloads_ctl.remove_in_progress.as_deref() == Some(id) {
+            self.downloads_ctl.remove_in_progress = None;
+        }
+        match result {
+            Ok(count) => {
+                self.downloads_ctl.remove_entry(id);
+                self.downloads_ctl.remove_confirm = None;
+                self.close_export_dialog_for(ExportTarget::Entry(id.to_string()));
+                self.persist_downloads(cx);
+                self.set_status(format!("Deleted {count} file(s) from {title}"), cx);
+                cx.notify();
+            }
+            Err(error) => {
+                self.set_remove_confirm_error(error, cx);
             }
         }
     }

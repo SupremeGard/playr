@@ -33,6 +33,7 @@ use super::player_shell::PlayerShellState;
 #[cfg(test)]
 use super::services::MediaRef;
 use super::services::ProfileContext;
+use super::services::downloads_service::DownloadRuntime;
 #[cfg(test)]
 use super::services::playback_decision::FallbackReason;
 #[cfg(test)]
@@ -82,6 +83,7 @@ pub struct VistoraView {
     pub(crate) search_debounce_task: Option<Task<()>>,
     pub(crate) history_ctl: HistoryState,
     pub(crate) downloads_ctl: DownloadsState,
+    pub(crate) downloads_runtime: DownloadRuntime,
     pub(crate) library_ctl: LibraryState,
     pub(crate) search_ctl: ShellSearchState,
     pub(crate) palette_ctl: PaletteShellState,
@@ -100,6 +102,8 @@ pub struct VistoraView {
     pub(crate) persistence: PersistQueue,
     pub(crate) system_integration: SystemIntegration,
     pub(crate) media_commands_task: Option<Task<()>>,
+    #[cfg(all(test, feature = "vistora-tests"))]
+    pub(crate) test_quit_requests: Rc<Cell<usize>>,
 }
 
 impl VistoraView {
@@ -307,6 +311,7 @@ pub(crate) struct PageHandlers {
 impl Drop for VistoraView {
     fn drop(&mut self) {
         self.system_integration.shutdown();
+        drop(self.downloads_runtime.shutdown());
     }
 }
 

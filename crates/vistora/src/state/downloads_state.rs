@@ -1,97 +1,14 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui_kit::Entity;
 use gpui_kit::Task;
 use gpui_kit::component::input::InputState;
 
-use crate::services::downloads_service::{
-    DownloadProgress, LinkDownloadHandle, SeedingPolicy, ShareProgress, ShareState,
-    TorrentDownloadHandle, TorrentShareHandle,
-};
-use crate::services::playback_service::ServeCancel;
+use crate::services::downloads_service::{SeedingPolicy, ShareProgress, ShareState};
 
 pub(crate) use crate::services::downloads_service::{
     DownloadEntry, DownloadKind, DownloadOrigin, DownloadStatus,
 };
-
-pub(crate) enum ActiveDownload {
-    Torrent(TorrentDownloadHandle),
-    Link(LinkDownloadHandle),
-}
-
-impl ActiveDownload {
-    pub(crate) fn progress(&self) -> DownloadProgress {
-        match self {
-            Self::Torrent(handle) => handle.progress(),
-            Self::Link(handle) => handle.progress(),
-        }
-    }
-
-    pub(crate) fn pause_torrent(&self) -> bool {
-        if let Self::Torrent(handle) = self {
-            handle.pause();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn resume_torrent(&self) -> bool {
-        if let Self::Torrent(handle) = self {
-            handle.resume();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn set_limits(
-        &self,
-        download_limit_bps: Option<u32>,
-        upload_limit_bps: Option<u32>,
-    ) {
-        if let Self::Torrent(handle) = self {
-            handle.set_limits(download_limit_bps, upload_limit_bps);
-        }
-    }
-
-    pub(crate) fn set_seed_after_complete(&self, keep_seeding: bool) {
-        if let Self::Torrent(handle) = self {
-            handle.set_seed_after_complete(keep_seeding);
-        }
-    }
-
-    pub(crate) fn stop_seeding(&self) -> bool {
-        if let Self::Torrent(handle) = self {
-            handle.stop_seeding();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(crate) fn torrent_bytes(&self) -> Option<Vec<u8>> {
-        match self {
-            Self::Torrent(handle) => handle.torrent_bytes(),
-            Self::Link(_) => None,
-        }
-    }
-
-    pub(crate) fn stop_preserving_files(&self) {
-        match self {
-            Self::Torrent(handle) => handle.stop_preserving_files(),
-            Self::Link(handle) => handle.cancel(),
-        }
-    }
-
-    pub(crate) fn cancel(self) {
-        match self {
-            Self::Torrent(handle) => handle.cancel(),
-            Self::Link(handle) => handle.cancel(),
-        }
-    }
-}
 
 pub(crate) struct ShareEntry {
     pub(crate) id: String,
@@ -99,7 +16,6 @@ pub(crate) struct ShareEntry {
     pub(crate) source: PathBuf,
     pub(crate) infohash: String,
     pub(crate) magnet: String,
-    pub(crate) handle: TorrentShareHandle,
     pub(crate) progress: ShareProgress,
 }
 
@@ -135,10 +51,7 @@ pub(crate) struct RemoveConfirm {
 
 pub(crate) struct DownloadsState {
     pub(crate) entries: Vec<DownloadEntry>,
-    pub(crate) active: HashMap<String, ActiveDownload>,
-    pub(crate) active_seeds: HashMap<String, TorrentShareHandle>,
     pub(crate) shares: Vec<ShareEntry>,
-    pub(crate) pending_titles: HashMap<String, ServeCancel>,
     pub(crate) add_input: Entity<InputState>,
     pub(crate) share_input: Entity<InputState>,
     pub(crate) export_input: Entity<InputState>,
@@ -149,6 +62,7 @@ pub(crate) struct DownloadsState {
     pub(crate) export_dialog: Option<ExportDialog>,
     pub(crate) export_feedback: Option<String>,
     pub(crate) remove_confirm: Option<RemoveConfirm>,
+    pub(crate) remove_in_progress: Option<String>,
     pub(crate) add_error: Option<String>,
     pub(crate) applied_seeding_policy: SeedingPolicy,
     pub(crate) download_dir_label: String,
@@ -157,7 +71,7 @@ pub(crate) struct DownloadsState {
 }
 
 impl DownloadsState {
-    pub(crate) fn new(
+    pub(crate) const fn new(
         add_input: Entity<InputState>,
         share_input: Entity<InputState>,
         export_input: Entity<InputState>,
@@ -166,10 +80,7 @@ impl DownloadsState {
     ) -> Self {
         Self {
             entries: Vec::new(),
-            active: HashMap::new(),
-            active_seeds: HashMap::new(),
             shares: Vec::new(),
-            pending_titles: HashMap::new(),
             add_input,
             share_input,
             export_input,
@@ -180,6 +91,7 @@ impl DownloadsState {
             export_dialog: None,
             export_feedback: None,
             remove_confirm: None,
+            remove_in_progress: None,
             add_error: None,
             applied_seeding_policy: SeedingPolicy::Ask,
             download_dir_label,
@@ -209,21 +121,6 @@ impl DownloadsState {
             .collect()
     }
 
-    pub(crate) fn has_active_work(&self) -> bool {
-        !self.active.is_empty()
-            || !self.active_seeds.is_empty()
-            || !self.pending_titles.is_empty()
-            || self.shares.iter().any(ShareEntry::is_active)
-    }
-
-    pub(crate) fn take_active(&mut self, id: &str) -> Option<ActiveDownload> {
-        self.active.remove(id)
-    }
-
-    pub(crate) fn take_active_seed(&mut self, id: &str) -> Option<TorrentShareHandle> {
-        self.active_seeds.remove(id)
-    }
-
     pub(crate) fn insert_entry(&mut self, entry: DownloadEntry) {
         self.entries.insert(0, entry);
     }
@@ -243,10 +140,6 @@ impl DownloadsState {
 
     pub(crate) fn entry_index(&self, id: &str) -> Option<usize> {
         self.entries.iter().position(|entry| entry.id == id)
-    }
-
-    pub(crate) fn take_pending(&mut self, id: &str) -> Option<ServeCancel> {
-        self.pending_titles.remove(id)
     }
 }
 
