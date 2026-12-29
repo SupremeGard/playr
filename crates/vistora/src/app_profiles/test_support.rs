@@ -14,6 +14,11 @@ pub(crate) struct ShellHarness {
     pub(crate) view: Entity<VistoraView>,
 }
 
+pub(crate) struct ClosedShell {
+    _guard: StateHomeGuard,
+    _state: tempfile::TempDir,
+}
+
 impl ShellHarness {
     pub(crate) fn state_root(&self) -> &Path {
         self.state.path()
@@ -21,6 +26,24 @@ impl ShellHarness {
 
     pub(crate) fn profile_dir(&self, slug: &str) -> PathBuf {
         self.state.path().join("playr").join("profiles").join(slug)
+    }
+
+    pub(crate) fn close_view(self, cx: &mut TestAppContext) -> ClosedShell {
+        let Self {
+            _guard: guard,
+            state,
+            handle,
+            view,
+        } = self;
+        cx.update_window(handle.into(), |_, window, _| window.remove_window())
+            .expect("remove window");
+        drop(view);
+        cx.update(|_| {});
+        cx.run_until_parked();
+        ClosedShell {
+            _guard: guard,
+            _state: state,
+        }
     }
 }
 

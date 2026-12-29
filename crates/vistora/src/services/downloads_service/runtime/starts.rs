@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use super::super::handles::{ActiveHandle, ShareHandle};
+use super::super::{ProfileContext, ShareProgress};
 use super::{PendingStart, RuntimeShared};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +41,74 @@ pub(crate) enum SeedStartOutcome {
 pub(crate) enum SeedStartFailure {
     NotEligible,
     Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StartedShare {
+    pub(crate) name: String,
+    pub(crate) source: PathBuf,
+    pub(crate) infohash: String,
+    pub(crate) magnet: String,
+    pub(crate) progress: ShareProgress,
+}
+
+pub(crate) struct PreparedShare {
+    pub(crate) handle: ShareHandle,
+    pub(crate) started: StartedShare,
+}
+
+pub(crate) enum ShareStartSubmission {
+    Unavailable,
+    Submitted(super::CompletionReceiver<ShareStartOutcome>),
+}
+
+pub(crate) enum ShareStartOutcome {
+    Started(StartedShare),
+    Failed(String),
+    Unavailable,
+}
+
+pub(super) fn run_share_start<F>(
+    shared: &RuntimeShared,
+    id: &str,
+    profile_ctx: &ProfileContext,
+    start: F,
+) -> ShareStartOutcome
+where
+    F: FnOnce() -> Result<PreparedShare, String>,
+{
+    {
+        let state = shared.state.lock().expect("download runtime lock poisoned");
+        if state.shutting_down {
+            return ShareStartOutcome::Unavailable;
+        }
+    }
+    match start() {
+        Ok(prepared) => finish_share_start(shared, id, profile_ctx, prepared),
+        Err(message) => ShareStartOutcome::Failed(message),
+    }
+}
+
+fn finish_share_start(
+    shared: &RuntimeShared,
+    id: &str,
+    profile_ctx: &ProfileContext,
+    prepared: PreparedShare,
+) -> ShareStartOutcome {
+    let PreparedShare { handle, started } = prepared;
+    let mut state = shared.state.lock().expect("download runtime lock poisoned");
+    if state.shutting_down || state.shares.contains_key(id) {
+        drop(state);
+        handle.stop();
+        super::remove_share_torrent(profile_ctx, id);
+        return ShareStartOutcome::Unavailable;
+    }
+    state.shares.insert(id.to_string(), handle);
+    state
+        .pending_share_cleanups
+        .insert(id.to_string(), profile_ctx.clone());
+    drop(state);
+    ShareStartOutcome::Started(started)
 }
 
 pub(super) fn mark_pending_canceled(

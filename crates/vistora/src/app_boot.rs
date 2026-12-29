@@ -404,6 +404,8 @@ impl VistoraView {
             media_commands_task: None,
             #[cfg(all(test, feature = "vistora-tests"))]
             test_quit_requests: std::rc::Rc::new(std::cell::Cell::new(0)),
+            #[cfg(all(test, feature = "vistora-tests"))]
+            test_share_start: None,
         }
     }
 }

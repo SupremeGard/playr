@@ -41,6 +41,35 @@ pub(super) fn spawn_completion<T, G>(
     task.detach();
 }
 
+pub(super) fn spawn_completion_with_closed<T, G, C>(
+    cx: &mut Context<VistoraView>,
+    done: CompletionReceiver<T>,
+    on_done: G,
+    on_closed: C,
+) where
+    T: Send + 'static,
+    G: FnOnce(&mut VistoraView, T, &mut Context<VistoraView>) + 'static,
+    C: FnOnce(T) + 'static,
+{
+    let task = cx.spawn(async move |this, cx| {
+        let Some(value) = wait_completion(done, cx).await else {
+            return;
+        };
+        let mut pending = Some(value);
+        let updated = this.update(cx, |view, cx| {
+            if let Some(value) = pending.take() {
+                on_done(view, value, cx);
+            }
+        });
+        if updated.is_err()
+            && let Some(value) = pending
+        {
+            on_closed(value);
+        }
+    });
+    task.detach();
+}
+
 pub(super) fn spawn_window_completion<T, G>(
     cx: &mut Context<VistoraView>,
     done: CompletionReceiver<T>,

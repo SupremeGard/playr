@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::services::downloads_service::ShareHandle;
 use crate::services::downloads_service::test_support::{
     HandleProbe, fake_active_handle, fake_share_handle,
 };
@@ -8,7 +9,13 @@ use crate::state::downloads_state::ShareEntry;
 
 use super::VistoraView;
 
+pub(crate) type ShareStartFactory = Box<dyn FnOnce() -> ShareHandle + Send + 'static>;
+
 impl VistoraView {
+    pub(crate) fn test_set_share_start(&mut self, factory: ShareStartFactory) {
+        self.test_share_start = Some(factory);
+    }
+
     pub(crate) fn test_attach_active_download(
         &mut self,
         id: &str,

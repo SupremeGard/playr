@@ -78,8 +78,8 @@ impl DeferredWakers {
 mod starts;
 
 pub(crate) use starts::{
-    ActiveStartOutcome, ActiveStartSubmission, SeedStartFailure, SeedStartOutcome,
-    SeedStartSubmission,
+    ActiveStartOutcome, ActiveStartSubmission, PreparedShare, SeedStartFailure, SeedStartOutcome,
+    SeedStartSubmission, ShareStartOutcome, ShareStartSubmission, StartedShare,
 };
 use starts::{
     StartCancelMode, finish_active_start, finish_seed_start, mark_canceled, mark_pending_canceled,
@@ -105,6 +105,7 @@ struct RuntimeState {
     pending_titles: HashMap<String, ServeCancel>,
     pending_active_starts: HashMap<String, PendingStart>,
     pending_seed_starts: HashMap<String, PendingStart>,
+    pending_share_cleanups: HashMap<String, ProfileContext>,
     next_start_token: u64,
     pending_jobs: usize,
     shutting_down: bool,
@@ -119,6 +120,7 @@ impl RuntimeState {
             && self.pending_titles.is_empty()
             && self.pending_active_starts.is_empty()
             && self.pending_seed_starts.is_empty()
+            && self.pending_share_cleanups.is_empty()
             && self.pending_jobs == 0
     }
 
@@ -411,6 +413,7 @@ impl DownloadRuntime {
         true
     }
 
+    #[cfg(all(test, feature = "vistora-tests"))]
     pub(crate) fn insert_share(&self, id: String, handle: ShareHandle) -> bool {
         let mut state = self.lock();
         if state.shutting_down || state.shares.contains_key(&id) {
@@ -419,6 +422,70 @@ impl DownloadRuntime {
             return false;
         }
         state.shares.insert(id, handle);
+        true
+    }
+
+    pub(crate) fn spawn_share_start<F>(
+        &self,
+        id: String,
+        profile_ctx: ProfileContext,
+        start: F,
+    ) -> ShareStartSubmission
+    where
+        F: FnOnce() -> Result<PreparedShare, String> + Send + 'static,
+    {
+        let mut state = self.lock();
+        if state.shutting_down {
+            drop(state);
+            return ShareStartSubmission::Unavailable;
+        }
+        let (tx, rx) = self.completion();
+        let shared = Arc::clone(&self.inner.shared);
+        self.enqueue_job_locked(
+            &mut state,
+            Box::new(move || {
+                let outcome = starts::run_share_start(&shared, &id, &profile_ctx, start);
+                tx.send(outcome);
+            }),
+        );
+        drop(state);
+        ShareStartSubmission::Submitted(rx)
+    }
+
+    pub(crate) fn confirm_share(&self, id: &str) -> bool {
+        let mut state = self.lock();
+        if state.shutting_down || !state.shares.contains_key(id) {
+            return false;
+        }
+        state.pending_share_cleanups.remove(id);
+        true
+    }
+
+    pub(crate) fn discard_pending_share(&self, id: &str) -> bool {
+        let mut state = self.lock();
+        if state.shutting_down {
+            drop(state);
+            return false;
+        }
+        let cleanup_ctx = state.pending_share_cleanups.remove(id);
+        let handle = state.shares.remove(id);
+        if cleanup_ctx.is_none() && handle.is_none() {
+            drop(state);
+            return false;
+        }
+        let id_owned = id.to_string();
+        self.enqueue_job_locked(
+            &mut state,
+            Box::new(move || {
+                if let Some(handle) = handle {
+                    handle.stop();
+                }
+                if let Some(profile_ctx) = cleanup_ctx {
+                    remove_share_torrent(&profile_ctx, &id_owned);
+                }
+            }),
+        );
+        drop(state);
         true
     }
 
@@ -556,11 +623,7 @@ impl DownloadRuntime {
     }
 
     pub(crate) fn remove_stored_torrent_for_id(&self, ctx: ProfileContext, id: String) -> bool {
-        self.spawn_detached(move || {
-            if let Err(error) = remove_stored_torrent_for_id(&ctx, &id) {
-                tracing::debug!(%error, share = id, "downloads: could not remove share .torrent state");
-            }
-        })
+        self.spawn_detached(move || remove_share_torrent(&ctx, &id))
     }
 
     pub(crate) fn has_active(&self, id: &str) -> bool {
@@ -577,6 +640,11 @@ impl DownloadRuntime {
 
     pub(crate) fn seed_ids(&self) -> Vec<String> {
         self.lock().seeds.keys().cloned().collect()
+    }
+
+    #[cfg(all(test, feature = "vistora-tests"))]
+    pub(crate) fn share_ids(&self) -> Vec<String> {
+        self.lock().shares.keys().cloned().collect()
     }
 
     pub(crate) fn active_snapshots(&self) -> Vec<(String, DownloadProgress)> {
@@ -990,12 +1058,19 @@ impl Default for DownloadRuntime {
     }
 }
 
+#[cfg(all(test, feature = "vistora-tests"))]
 fn drop_off_thread<T: Send + 'static>(value: T) {
     if let Err(error) = thread::Builder::new()
         .name(FALLBACK_NAME.to_string())
         .spawn(move || drop(value))
     {
         tracing::error!(%error, "downloads: failed to start cleanup worker");
+    }
+}
+
+fn remove_share_torrent(ctx: &ProfileContext, id: &str) {
+    if let Err(error) = remove_stored_torrent_for_id(ctx, id) {
+        tracing::debug!(%error, share = id, "downloads: could not remove share .torrent state");
     }
 }
 
@@ -1029,7 +1104,7 @@ fn finish_job(shared: &RuntimeShared) {
 }
 
 fn run_shutdown_cleanup(shared: &RuntimeShared) {
-    let (active_handles, seed_handles, share_handles, pending_tokens, signal) = {
+    let (active_handles, seed_handles, share_handles, pending_tokens, share_cleanups, signal) = {
         let mut state = shared.state.lock().expect("download runtime lock poisoned");
         let active_handles: Vec<ActiveHandle> =
             state.active.drain().map(|(_, handle)| handle).collect();
@@ -1042,6 +1117,11 @@ fn run_shutdown_cleanup(shared: &RuntimeShared) {
             .drain()
             .map(|(_, token)| token)
             .collect();
+        let share_cleanups: Vec<(ProfileContext, String)> = state
+            .pending_share_cleanups
+            .drain()
+            .map(|(id, ctx)| (ctx, id))
+            .collect();
         let signal = state.shutdown.clone();
         drop(state);
         (
@@ -1049,6 +1129,7 @@ fn run_shutdown_cleanup(shared: &RuntimeShared) {
             seed_handles,
             share_handles,
             pending_tokens,
+            share_cleanups,
             signal,
         )
     };
@@ -1063,6 +1144,9 @@ fn run_shutdown_cleanup(shared: &RuntimeShared) {
     }
     for handle in share_handles {
         handle.stop();
+    }
+    for (profile_ctx, id) in share_cleanups {
+        remove_share_torrent(&profile_ctx, &id);
     }
     if let Some(signal) = signal {
         signal.complete();

@@ -104,6 +104,8 @@ pub struct VistoraView {
     pub(crate) media_commands_task: Option<Task<()>>,
     #[cfg(all(test, feature = "vistora-tests"))]
     pub(crate) test_quit_requests: Rc<Cell<usize>>,
+    #[cfg(all(test, feature = "vistora-tests"))]
+    pub(crate) test_share_start: Option<crate::app_downloads::test_support::ShareStartFactory>,
 }
 
 impl VistoraView {

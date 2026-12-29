@@ -1,15 +1,69 @@
 use std::path::PathBuf;
 
-use gpui_kit::{AppContext as _, ClipboardItem, Context, Window};
+use gpui_kit::{ClipboardItem, Context, Window};
 
 use crate::services::ProfileContext;
 use crate::services::downloads_service::{
-    self, ShareHandle, SharePlan, ShareStartRequest, TorrentShareHandle,
+    self, PreparedShare, ShareHandle, SharePlan, ShareStartOutcome, ShareStartRequest,
+    ShareStartSubmission, StartedShare, TorrentDiscoveryConfig,
 };
 use crate::services::settings_service;
 use crate::state::downloads_state::{DownloadEntry, ExportDialog, ExportTarget, ShareEntry};
 
 use super::VistoraView;
+#[cfg(all(test, feature = "vistora-tests"))]
+use super::test_support::ShareStartFactory;
+
+struct ShareStartJob {
+    source: PathBuf,
+    discovery: TorrentDiscoveryConfig,
+    vpn_iface: Option<String>,
+    download_limit_bps: u32,
+    upload_limit_bps: u32,
+    profile_ctx: ProfileContext,
+    share_id: String,
+    #[cfg(all(test, feature = "vistora-tests"))]
+    test_share_start: Option<ShareStartFactory>,
+}
+
+impl ShareStartJob {
+    fn run(mut self) -> std::result::Result<PreparedShare, String> {
+        let plan = downloads_service::plan_share_source(&self.source, &self.discovery)
+            .map_err(|error| format!("Couldn't share {}: {error}", self.source.display()))?;
+        let handle = self.start_handle(&plan)?;
+        let torrent_bytes = plan.torrent_bytes().to_vec();
+        if let Err(error) = downloads_service::store_torrent_bytes(
+            &self.profile_ctx,
+            &self.share_id,
+            &torrent_bytes,
+        ) {
+            tracing::debug!(%error, share = %self.share_id, "downloads: could not store share .torrent");
+        }
+        let started = StartedShare {
+            name: plan.name().to_string(),
+            source: plan.source().to_path_buf(),
+            infohash: plan.info_hash().to_string(),
+            magnet: plan.magnet().to_string(),
+            progress: handle.progress(),
+        };
+        Ok(PreparedShare { handle, started })
+    }
+
+    fn start_handle(&mut self, plan: &SharePlan) -> std::result::Result<ShareHandle, String> {
+        #[cfg(all(test, feature = "vistora-tests"))]
+        if let Some(factory) = self.test_share_start.take() {
+            return Ok(factory());
+        }
+        downloads_service::start_share_plan(&ShareStartRequest {
+            plan,
+            discovery: self.discovery.clone(),
+            vpn_iface: self.vpn_iface.as_deref(),
+            download_limit_bps: self.download_limit_bps,
+            upload_limit_bps: self.upload_limit_bps,
+        })
+        .map(ShareHandle::Engine)
+    }
+}
 
 struct OpenExportContext {
     target: ExportTarget,
@@ -105,70 +159,82 @@ impl VistoraView {
         let (download_limit_bps, upload_limit_bps) = self.limit_options();
         let share_id = downloads_service::new_download_id();
         let id_for_state = share_id.clone();
+        let cleanup_id = share_id.clone();
         self.downloads_ctl.share_busy = true;
         self.downloads_ctl.share_error = None;
         self.downloads_ctl.share_feedback = Some("Preparing share…".to_string());
         cx.notify();
-        let task = cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    let plan =
-                        downloads_service::plan_share_source(&source, &discovery).map_err(|error| {
-                            format!("Couldn't share {}: {error}", source.display())
-                        })?;
-                    let handle = downloads_service::start_share_plan(&ShareStartRequest {
-                        plan: &plan,
-                        discovery: discovery.clone(),
-                        vpn_iface: vpn_iface.as_deref(),
-                        download_limit_bps,
-                        upload_limit_bps,
-                    })?;
-                    let torrent_bytes = plan.torrent_bytes().to_vec();
-                    if let Err(error) = downloads_service::store_torrent_bytes(
-                        &profile_ctx,
-                        &share_id,
-                        &torrent_bytes,
-                    ) {
-                        tracing::debug!(%error, share = %share_id, "downloads: could not store share .torrent");
-                    }
-                    Ok::<_, String>((plan, handle))
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.finish_submit_share(&id_for_state, result, cx);
-            });
-        });
-        task.detach();
+        let job = ShareStartJob {
+            source,
+            discovery,
+            vpn_iface,
+            download_limit_bps,
+            upload_limit_bps,
+            profile_ctx: profile_ctx.clone(),
+            share_id: share_id.clone(),
+            #[cfg(all(test, feature = "vistora-tests"))]
+            test_share_start: self.test_share_start.take(),
+        };
+        let runtime = self.downloads_runtime.clone();
+        match self
+            .downloads_runtime
+            .spawn_share_start(share_id, profile_ctx, move || job.run())
+        {
+            ShareStartSubmission::Unavailable => {
+                self.fail_share_start("Could not start sharing".to_string(), cx);
+            }
+            ShareStartSubmission::Submitted(done) => {
+                super::ops::spawn_completion_with_closed(
+                    cx,
+                    done,
+                    move |view, outcome, cx| {
+                        view.finish_submit_share(&id_for_state, outcome, cx);
+                    },
+                    move |outcome| {
+                        if matches!(outcome, ShareStartOutcome::Started(_)) {
+                            let _ = runtime.discard_pending_share(&cleanup_id);
+                        }
+                    },
+                );
+            }
+        }
+    }
+
+    fn fail_share_start(&mut self, message: String, cx: &mut Context<Self>) {
+        self.downloads_ctl.share_busy = false;
+        self.downloads_ctl.share_error = Some(message);
+        self.downloads_ctl.share_feedback = None;
+        cx.notify();
     }
 
     fn finish_submit_share(
         &mut self,
         id: &str,
-        result: std::result::Result<(SharePlan, TorrentShareHandle), String>,
+        outcome: ShareStartOutcome,
         cx: &mut Context<Self>,
     ) {
-        self.downloads_ctl.share_busy = false;
-        match result {
-            Ok((plan, handle)) => {
-                let progress = handle.progress();
-                let name = plan.name().to_string();
-                if !self
-                    .downloads_runtime
-                    .insert_share(id.to_string(), ShareHandle::Engine(handle))
-                {
-                    self.downloads_ctl.share_error = Some("Could not start sharing".to_string());
-                    self.downloads_ctl.share_feedback = None;
-                    cx.notify();
+        match outcome {
+            ShareStartOutcome::Started(started) => {
+                if !self.downloads_runtime.confirm_share(id) {
+                    self.fail_share_start("Could not start sharing".to_string(), cx);
                     return;
                 }
+                self.downloads_ctl.share_busy = false;
+                let StartedShare {
+                    name,
+                    source,
+                    infohash,
+                    magnet,
+                    progress,
+                } = started;
                 self.downloads_ctl.shares.insert(
                     0,
                     ShareEntry {
                         id: id.to_string(),
                         name: name.clone(),
-                        source: plan.source().to_path_buf(),
-                        infohash: plan.info_hash().to_string(),
-                        magnet: plan.magnet().to_string(),
+                        source,
+                        infohash,
+                        magnet,
                         progress,
                     },
                 );
@@ -178,10 +244,9 @@ impl VistoraView {
                 self.ensure_download_poll(cx);
                 cx.notify();
             }
-            Err(message) => {
-                self.downloads_ctl.share_error = Some(message);
-                self.downloads_ctl.share_feedback = None;
-                cx.notify();
+            ShareStartOutcome::Failed(message) => self.fail_share_start(message, cx),
+            ShareStartOutcome::Unavailable => {
+                self.fail_share_start("Could not start sharing".to_string(), cx);
             }
         }
     }

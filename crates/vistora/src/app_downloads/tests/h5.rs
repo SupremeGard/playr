@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
 
 use gpui_kit::AppContext as _;
 use gpui_kit::TestAppContext;
@@ -7,8 +8,13 @@ use gpui_kit::test::TestWindowExt as _;
 use crate::app_profiles::test_support::{ShellHarness, open_shell, open_shell_with};
 use crate::navigation::Page;
 use crate::pages::downloads::DownloadAction;
-use crate::services::downloads_service::test_support::{BlockingOp, BlockingProbe, HandleProbe};
-use crate::services::downloads_service::{self, DownloadStatus, TorrentSessionMeta};
+use crate::services::ProfileContext;
+use crate::services::downloads_service::test_support::{
+    BlockingOp, BlockingProbe, FakeOp, HandleProbe, fake_share_handle,
+};
+use crate::services::downloads_service::{
+    self, DownloadRuntime, DownloadStatus, ShareProgress, ShareState, TorrentSessionMeta,
+};
 use crate::services::{MediaKind, MediaRef};
 use crate::state::downloads_state::{ExportDialog, ExportTarget, RemoveConfirm};
 
@@ -686,6 +692,303 @@ fn persist_downloads_failure_reports_status(cx: &mut TestAppContext) {
             status.text
         );
     });
+}
+
+struct ShareStartGate {
+    state: Mutex<ShareGateState>,
+    ready: Condvar,
+}
+
+struct ShareGateState {
+    entered: bool,
+    released: bool,
+}
+
+impl ShareStartGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ShareGateState {
+                entered: false,
+                released: false,
+            }),
+            ready: Condvar::new(),
+        })
+    }
+
+    fn block_until_released(&self) {
+        let mut state = self.state.lock().expect("share gate lock poisoned");
+        state.entered = true;
+        self.ready.notify_all();
+        while !state.released {
+            state = self.ready.wait(state).expect("share gate lock poisoned");
+        }
+        drop(state);
+    }
+
+    fn wait_entered(&self) {
+        let mut state = self.state.lock().expect("share gate lock poisoned");
+        while !state.entered {
+            state = self.ready.wait(state).expect("share gate lock poisoned");
+        }
+        drop(state);
+    }
+
+    fn release(&self) {
+        let mut state = self.state.lock().expect("share gate lock poisoned");
+        state.released = true;
+        self.ready.notify_all();
+        drop(state);
+    }
+}
+
+fn write_share_source(name: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("share source dir");
+    let path = dir.path().join(name);
+    std::fs::write(&path, vec![b'x'; 32 * 1024]).expect("write share source");
+    (dir, path)
+}
+
+const fn test_share_progress() -> ShareProgress {
+    ShareProgress {
+        state: ShareState::Seeding,
+        total_bytes: 64,
+        verified_bytes: 64,
+        uploaded_bytes: 8,
+        upload_bps: 4,
+        peers: Some(2),
+        error: None,
+    }
+}
+
+fn stored_share_torrents(ctx: &ProfileContext) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(ctx.state_dir()) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.starts_with("vistora-torrent-") && name.ends_with(".torrent")
+                })
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
+fn submit_share_source(harness: &ShellHarness, source: &Path, cx: &mut TestAppContext) {
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            let input = view.downloads_ctl.share_input.clone();
+            input.update(cx, |state, cx| {
+                state.set_value(source.display().to_string(), window, cx);
+            });
+            view.downloads_ctl.share_dialog_open = true;
+            view.submit_share(window, cx);
+        });
+    })
+    .expect("update_window failed");
+}
+
+fn assert_closed_share_cleanup(
+    probe: &HandleProbe,
+    runtime: &DownloadRuntime,
+    ctx: &ProfileContext,
+) {
+    let violations = probe.violations();
+    let events = probe.events();
+    let ui = probe.ui_thread_id();
+    let on_ui: Vec<_> = events
+        .iter()
+        .filter(|event| event.thread == ui)
+        .map(|event| format!("{:?}", event.op))
+        .collect();
+    let shares = runtime.share_ids();
+    let leftover = stored_share_torrents(ctx);
+    let mut problems = Vec::new();
+    if !violations.is_empty() {
+        problems.push(format!("UI-thread handle violation: {violations:?}"));
+    }
+    if !on_ui.is_empty() {
+        problems.push(format!("handle ops on UI thread: {on_ui:?}"));
+    }
+    if !events
+        .iter()
+        .any(|event| matches!(event.op, FakeOp::Stop | FakeOp::Drop))
+    {
+        problems.push(format!(
+            "share handle was not stopped or dropped: {events:?}"
+        ));
+    }
+    if !shares.is_empty() {
+        problems.push(format!("runtime still owns shares: {shares:?}"));
+    }
+    if !leftover.is_empty() {
+        problems.push(format!("stored torrents leaked: {leftover:?}"));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("; "));
+}
+
+#[gpui_kit::test]
+fn closed_view_share_start_cleans_up_off_ui(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let (_source_dir, source) = write_share_source("Closed Share.mkv");
+    let profile_ctx = cx
+        .update(|cx| harness.view.read(cx).profile_ctx().cloned())
+        .expect("profile ctx");
+    let runtime = cx.update(|cx| harness.view.read(cx).downloads_runtime.clone());
+    let probe = HandleProbe::new("closed-share");
+    probe.set_share_progress(test_share_progress());
+    let gate = ShareStartGate::new();
+    let hook_gate = Arc::clone(&gate);
+    let hook_probe = probe.clone();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.test_set_share_start(Box::new(move || {
+                let handle = fake_share_handle(hook_probe);
+                hook_gate.block_until_released();
+                handle
+            }));
+        });
+    });
+
+    submit_share_source(&harness, &source, cx);
+    assert!(
+        cx.update(|cx| harness.view.read(cx).downloads_ctl.share_busy),
+        "submit marks share busy while the start is in flight"
+    );
+    gate.wait_entered();
+    let _closed = harness.close_view(cx);
+    assert!(
+        runtime.is_shutting_down(),
+        "dropping the view requests runtime shutdown"
+    );
+    gate.release();
+    runtime.test_wait_for_jobs();
+    runtime.test_wait_for_shutdown();
+    runtime.test_wake_pending();
+    cx.run_until_parked();
+    assert_closed_share_cleanup(&probe, &runtime, &profile_ctx);
+}
+
+#[gpui_kit::test]
+fn closed_view_share_after_adoption_cleans_up_off_ui(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let (_source_dir, source) = write_share_source("Adopted Share.mkv");
+    let profile_ctx = cx
+        .update(|cx| harness.view.read(cx).profile_ctx().cloned())
+        .expect("profile ctx");
+    let runtime = cx.update(|cx| harness.view.read(cx).downloads_runtime.clone());
+    let probe = HandleProbe::new("adopted-share");
+    probe.set_share_progress(test_share_progress());
+    let hook_probe = probe.clone();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.test_set_share_start(Box::new(move || fake_share_handle(hook_probe)));
+        });
+    });
+
+    submit_share_source(&harness, &source, cx);
+    runtime.test_wait_for_jobs();
+    let _closed = harness.close_view(cx);
+    assert!(
+        runtime.is_shutting_down(),
+        "dropping the view requests runtime shutdown"
+    );
+    runtime.test_wait_for_shutdown();
+    runtime.test_wake_pending();
+    cx.run_until_parked();
+    runtime.test_wait_for_jobs();
+    assert_closed_share_cleanup(&probe, &runtime, &profile_ctx);
+}
+
+#[gpui_kit::test]
+fn open_view_share_start_populates_row_and_stored_torrent(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let (_source_dir, source) = write_share_source("Open Share.mkv");
+    let profile_ctx = cx
+        .update(|cx| harness.view.read(cx).profile_ctx().cloned())
+        .expect("profile ctx");
+    let runtime = cx.update(|cx| harness.view.read(cx).downloads_runtime.clone());
+    let progress = test_share_progress();
+    let probe = HandleProbe::new("open-share");
+    probe.set_share_progress(progress.clone());
+    let hook_probe = probe.clone();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.test_set_share_start(Box::new(move || fake_share_handle(hook_probe)));
+        });
+    });
+
+    submit_share_source(&harness, &source, cx);
+    cx.update(|cx| harness.view.read(cx).test_wait_for_download_jobs());
+    cx.update(|cx| harness.view.read(cx).test_wake_download_waiters());
+    cx.run_until_parked();
+
+    assert!(
+        probe.violations().is_empty(),
+        "open share must not touch the handle on UI: {:?}",
+        probe.violations()
+    );
+    let view_snapshot = cx.update(|cx| {
+        let view = harness.view.read(cx);
+        let state = &view.downloads_ctl;
+        (
+            state.share_busy,
+            state.share_dialog_open,
+            state.share_error.clone(),
+            state.share_feedback.clone(),
+            state.shares.len(),
+            state.poll_task.is_some(),
+        )
+    });
+    assert!(!view_snapshot.0, "share busy clears on success");
+    assert!(!view_snapshot.1, "share dialog closes on success");
+    assert_eq!(view_snapshot.2, None, "share error stays clear");
+    assert_eq!(
+        view_snapshot.3.as_deref(),
+        Some("Sharing Open Share.mkv · copy the magnet to share it")
+    );
+    assert_eq!(view_snapshot.4, 1, "share row is added");
+    assert!(view_snapshot.5, "download poll starts for active share");
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        let share = &view.downloads_ctl.shares[0];
+        assert_eq!(share.name, "Open Share.mkv");
+        assert_eq!(share.source, source);
+        assert_eq!(share.infohash.len(), 40);
+        assert!(
+            share
+                .infohash
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        );
+        assert_eq!(
+            share.magnet,
+            format!("magnet:?xt=urn:btih:{}&dn=Open%20Share.mkv", share.infohash)
+        );
+        assert_eq!(share.progress, progress);
+        assert_eq!(runtime.share_ids(), vec![share.id.clone()]);
+    });
+    let stored = stored_share_torrents(&profile_ctx);
+    assert_eq!(stored.len(), 1, "stored share torrent is written");
+    let share_id = cx.update(|cx| harness.view.read(cx).downloads_ctl.shares[0].id.clone());
+    assert!(
+        stored[0].file_name().is_some_and(|name| {
+            name.to_str()
+                .is_some_and(|name| name == format!("vistora-torrent-{share_id}.torrent"))
+        }),
+        "stored torrent is named for the share: {stored:?}"
+    );
+    cx.update(|cx| harness.view.read(cx).test_wait_for_download_shutdown());
+    assert!(
+        probe.violations().is_empty(),
+        "share shutdown stops off UI: {:?}",
+        probe.violations()
+    );
 }
 
 #[gpui_kit::test]

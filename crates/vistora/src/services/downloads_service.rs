@@ -7,16 +7,16 @@ use super::{
 
 pub(crate) use playr::backend::download::{
     DownloadProgress, DownloadState as EngineDownloadState, SeedingDecision, SeedingPolicy,
-    SharePlan, ShareProgress, ShareState, TorrentShareHandle, adjust_rate_limit_bps,
-    rate_limit_from_step, rate_limit_step,
+    SharePlan, ShareProgress, ShareState, TorrentDiscoveryConfig, TorrentShareHandle,
+    adjust_rate_limit_bps, rate_limit_from_step, rate_limit_step,
 };
 pub(crate) use playr::backend::download::{
     LinkDownloadHandle, LinkDownloadOptions, TorrentDownloadHandle, TorrentDownloadOptions,
 };
 use playr::backend::download::{
-    ShareOptions, ShareStartOptions, TorrentDiscoveryConfig, TorrentSummary, VpnPolicy,
-    build_share_plan, inspect_seedable_torrent, share_trackers_for_mode, start_share,
-    start_torrent_seed, verified_file_len,
+    ShareOptions, ShareStartOptions, TorrentSummary, VpnPolicy, build_share_plan,
+    inspect_seedable_torrent, share_trackers_for_mode, start_share, start_torrent_seed,
+    verified_file_len,
 };
 #[cfg(all(test, feature = "vistora-tests"))]
 use test_support::{BlockingOp, observe};
@@ -51,7 +51,8 @@ pub(crate) use paths::{
 };
 pub(crate) use runtime::{
     ActiveStartOutcome, ActiveStartSubmission, CompletionReceiver, DownloadRuntime, EntryCleanup,
-    SeedStartFailure, SeedStartOutcome, SeedStartSubmission,
+    PreparedShare, SeedStartFailure, SeedStartOutcome, SeedStartSubmission, ShareStartOutcome,
+    ShareStartSubmission, StartedShare,
 };
 pub(crate) use storage::{load, save};
 pub(crate) use torrent_state::{
