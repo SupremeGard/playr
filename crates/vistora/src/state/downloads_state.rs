@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui_kit::Entity;
@@ -63,6 +64,11 @@ pub(crate) struct DownloadsState {
     pub(crate) export_feedback: Option<String>,
     pub(crate) remove_confirm: Option<RemoveConfirm>,
     pub(crate) remove_in_progress: Option<String>,
+    pub(crate) remove_plan_generation: u64,
+    pub(crate) export_generation: u64,
+    pub(crate) pending_completion_checks: HashSet<String>,
+    pub(crate) pending_torrent_stores: HashSet<String>,
+    pub(crate) pending_completed_seed_checks: HashSet<String>,
     pub(crate) add_error: Option<String>,
     pub(crate) applied_seeding_policy: SeedingPolicy,
     pub(crate) download_dir_label: String,
@@ -71,7 +77,7 @@ pub(crate) struct DownloadsState {
 }
 
 impl DownloadsState {
-    pub(crate) const fn new(
+    pub(crate) fn new(
         add_input: Entity<InputState>,
         share_input: Entity<InputState>,
         export_input: Entity<InputState>,
@@ -92,6 +98,11 @@ impl DownloadsState {
             export_feedback: None,
             remove_confirm: None,
             remove_in_progress: None,
+            remove_plan_generation: 0,
+            export_generation: 0,
+            pending_completion_checks: HashSet::new(),
+            pending_torrent_stores: HashSet::new(),
+            pending_completed_seed_checks: HashSet::new(),
             add_error: None,
             applied_seeding_policy: SeedingPolicy::Ask,
             download_dir_label,

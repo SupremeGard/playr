@@ -155,6 +155,25 @@ fn classifies_magnet_links_titles_and_local_paths() {
 }
 
 #[test]
+fn classification_treats_existing_relative_filename_as_local() {
+    let file = tempfile::Builder::new()
+        .prefix("vistora-relative-")
+        .tempfile_in(".")
+        .expect("temp file in cwd");
+    let name = file
+        .path()
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("file name");
+    let classified = classify_download_input(name).expect("relative filename classifies");
+    assert_eq!(
+        classified.kind,
+        DownloadInputKind::LocalFile,
+        "an existing relative filename must stay classified as local"
+    );
+}
+
+#[test]
 fn media_download_plan_maps_targets_and_rejects_local_items() {
     let magnet = magnet_link("Severance");
     let mut episode = MediaRef {
@@ -226,6 +245,39 @@ fn media_download_plan_maps_targets_and_rejects_local_items() {
     local_path.play_target = Some("/tmp/Elsewhere/Film.mkv".to_string());
     assert!(media_download_plan(&local_path).is_none());
     assert!(media_can_download(&local_path).eq(&false));
+}
+
+#[test]
+fn media_can_download_uses_syntactic_local_checks_and_preserves_targets() {
+    let magnet = magnet_link("Severance");
+    let mut media = MediaRef {
+        title: "Fallback Film".to_string(),
+        kind: MediaKind::Movie,
+        source_label: "Catalog".to_string(),
+        play_target: Some(magnet),
+        ..MediaRef::default()
+    };
+    assert!(media_can_download(&media), "magnet remains downloadable");
+    media.play_target = Some("https://example.com/film.mp4".to_string());
+    assert!(media_can_download(&media), "http link remains downloadable");
+    for local in [
+        "/tmp/Film.mkv",
+        "~/Film.mkv",
+        "sub/Film.mkv",
+        "sub\\Film.mkv",
+        "Film.mp4",
+    ] {
+        media.play_target = Some(local.to_string());
+        assert!(
+            !media_can_download(&media),
+            "local-looking target must not be downloadable: {local}"
+        );
+    }
+    media.play_target = None;
+    assert!(
+        media_can_download(&media),
+        "metadata title fallback remains downloadable"
+    );
 }
 
 #[test]

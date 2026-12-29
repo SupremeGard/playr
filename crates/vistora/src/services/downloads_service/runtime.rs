@@ -13,8 +13,8 @@ use std::thread;
 
 use super::handles::{ActiveHandle, ShareHandle};
 use super::{
-    DownloadEntry, DownloadProgress, ShareProgress, ShareState, cleanup_entry_torrent_state,
-    remove_download_folder,
+    DownloadEntry, DownloadProgress, ShareProgress, ShareState, cleanup_empty_folder,
+    cleanup_entry_torrent_state, remove_download_folder, remove_stored_torrent_for_id,
 };
 use crate::services::ProfileContext;
 use crate::services::playback_service::ServeCancel;
@@ -75,10 +75,26 @@ impl DeferredWakers {
     }
 }
 
+mod starts;
+
+pub(crate) use starts::{
+    ActiveStartOutcome, ActiveStartSubmission, SeedStartFailure, SeedStartOutcome,
+    SeedStartSubmission,
+};
+use starts::{
+    StartCancelMode, finish_active_start, finish_seed_start, mark_canceled, mark_pending_canceled,
+};
+
 struct RuntimeShared {
     state: Mutex<RuntimeState>,
     jobs_cv: Condvar,
     deferred: Arc<DeferredWakers>,
+}
+
+#[derive(Clone, Copy)]
+struct PendingStart {
+    token: u64,
+    canceled: Option<StartCancelMode>,
 }
 
 #[derive(Default)]
@@ -87,6 +103,9 @@ struct RuntimeState {
     seeds: HashMap<String, ShareHandle>,
     shares: HashMap<String, ShareHandle>,
     pending_titles: HashMap<String, ServeCancel>,
+    pending_active_starts: HashMap<String, PendingStart>,
+    pending_seed_starts: HashMap<String, PendingStart>,
+    next_start_token: u64,
     pending_jobs: usize,
     shutting_down: bool,
     shutdown: Option<Arc<ShutdownSignal>>,
@@ -98,7 +117,14 @@ impl RuntimeState {
             && self.seeds.is_empty()
             && self.shares.is_empty()
             && self.pending_titles.is_empty()
+            && self.pending_active_starts.is_empty()
+            && self.pending_seed_starts.is_empty()
             && self.pending_jobs == 0
+    }
+
+    fn allocate_start_token(&mut self) -> u64 {
+        self.next_start_token = self.next_start_token.wrapping_add(1).max(1);
+        self.next_start_token
     }
 }
 
@@ -361,6 +387,7 @@ impl DownloadRuntime {
         }
     }
 
+    #[cfg(all(test, feature = "vistora-tests"))]
     pub(crate) fn insert_active(&self, id: String, handle: ActiveHandle) -> bool {
         let mut state = self.lock();
         if state.shutting_down || state.active.contains_key(&id) {
@@ -372,6 +399,7 @@ impl DownloadRuntime {
         true
     }
 
+    #[cfg(all(test, feature = "vistora-tests"))]
     pub(crate) fn insert_seed(&self, id: String, handle: ShareHandle) -> bool {
         let mut state = self.lock();
         if state.shutting_down || state.seeds.contains_key(&id) {
@@ -394,17 +422,153 @@ impl DownloadRuntime {
         true
     }
 
+    pub(crate) fn spawn_blocking<T, F>(&self, job: F) -> Option<CompletionReceiver<T>>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let mut state = self.lock();
+        if state.shutting_down {
+            drop(state);
+            return None;
+        }
+        let (tx, rx) = self.completion();
+        self.enqueue_job_locked(
+            &mut state,
+            Box::new(move || {
+                let value = job();
+                tx.send(value);
+            }),
+        );
+        drop(state);
+        Some(rx)
+    }
+
+    pub(crate) fn spawn_detached<F>(&self, job: F) -> bool
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let mut state = self.lock();
+        if state.shutting_down {
+            drop(state);
+            return false;
+        }
+        self.enqueue_job_locked(&mut state, Box::new(job));
+        drop(state);
+        true
+    }
+
+    pub(crate) fn spawn_active_start<F>(&self, id: String, start: F) -> ActiveStartSubmission
+    where
+        F: FnOnce() -> Result<ActiveHandle, String> + Send + 'static,
+    {
+        let mut state = self.lock();
+        if state.shutting_down {
+            drop(state);
+            return ActiveStartSubmission::Unavailable;
+        }
+        if state.active.contains_key(&id) {
+            drop(state);
+            return ActiveStartSubmission::AlreadyRunning;
+        }
+        if state.pending_active_starts.contains_key(&id) {
+            drop(state);
+            return ActiveStartSubmission::AlreadyStarting;
+        }
+        let token = state.allocate_start_token();
+        state.pending_active_starts.insert(
+            id.clone(),
+            PendingStart {
+                token,
+                canceled: None,
+            },
+        );
+        let (tx, rx) = self.completion();
+        let shared = Arc::clone(&self.inner.shared);
+        self.enqueue_job_locked(
+            &mut state,
+            Box::new(move || {
+                let result = start();
+                let outcome = finish_active_start(&shared, &id, token, result);
+                tx.send(outcome);
+            }),
+        );
+        drop(state);
+        ActiveStartSubmission::Submitted(rx)
+    }
+
+    pub(crate) fn spawn_seed_start<F>(&self, id: String, start: F) -> SeedStartSubmission
+    where
+        F: FnOnce() -> Result<ShareHandle, SeedStartFailure> + Send + 'static,
+    {
+        let mut state = self.lock();
+        if state.shutting_down {
+            drop(state);
+            return SeedStartSubmission::Unavailable;
+        }
+        if state.seeds.contains_key(&id) {
+            drop(state);
+            return SeedStartSubmission::AlreadyRunning;
+        }
+        if state.pending_seed_starts.contains_key(&id) {
+            drop(state);
+            return SeedStartSubmission::AlreadyStarting;
+        }
+        let token = state.allocate_start_token();
+        state.pending_seed_starts.insert(
+            id.clone(),
+            PendingStart {
+                token,
+                canceled: None,
+            },
+        );
+        let (tx, rx) = self.completion();
+        let shared = Arc::clone(&self.inner.shared);
+        self.enqueue_job_locked(
+            &mut state,
+            Box::new(move || {
+                let result = start();
+                let outcome = finish_seed_start(&shared, &id, token, result);
+                tx.send(outcome);
+            }),
+        );
+        drop(state);
+        SeedStartSubmission::Submitted(rx)
+    }
+
+    pub(crate) fn cancel_pending_seed_starts(&self) {
+        let mut state = self.lock();
+        for pending in state.pending_seed_starts.values_mut() {
+            mark_canceled(pending, StartCancelMode::StopPreserving);
+        }
+    }
+
+    pub(crate) fn cleanup_entry_torrent_state(
+        &self,
+        ctx: ProfileContext,
+        entry: DownloadEntry,
+    ) -> bool {
+        self.spawn_detached(move || cleanup_entry_torrent_state(&ctx, &entry))
+    }
+
+    pub(crate) fn cleanup_empty_folder(&self, folder: PathBuf) -> bool {
+        self.spawn_detached(move || cleanup_empty_folder(&folder))
+    }
+
+    pub(crate) fn remove_stored_torrent_for_id(&self, ctx: ProfileContext, id: String) -> bool {
+        self.spawn_detached(move || {
+            if let Err(error) = remove_stored_torrent_for_id(&ctx, &id) {
+                tracing::debug!(%error, share = id, "downloads: could not remove share .torrent state");
+            }
+        })
+    }
+
     pub(crate) fn has_active(&self, id: &str) -> bool {
         self.lock().active.contains_key(id)
     }
 
     pub(crate) fn has_seed(&self, id: &str) -> bool {
         self.lock().seeds.contains_key(id)
-    }
-
-    pub(crate) fn has_entry_handles(&self, id: &str) -> bool {
-        let state = self.lock();
-        state.active.contains_key(id) || state.seeds.contains_key(id)
     }
 
     pub(crate) fn active_ids(&self) -> Vec<String> {
@@ -543,6 +707,11 @@ impl DownloadRuntime {
             drop(state);
             return false;
         }
+        mark_pending_canceled(
+            &mut state.pending_active_starts,
+            id,
+            StartCancelMode::StopPreserving,
+        );
         let Some(handle) = state.active.remove(id) else {
             drop(state);
             return false;
@@ -558,9 +727,14 @@ impl DownloadRuntime {
             drop(state);
             return false;
         }
+        let pending_stopped = mark_pending_canceled(
+            &mut state.pending_seed_starts,
+            id,
+            StartCancelMode::StopPreserving,
+        );
         let Some(handle) = state.seeds.remove(id) else {
             drop(state);
-            return false;
+            return pending_stopped;
         };
         self.enqueue_job_locked(&mut state, Box::new(move || handle.stop()));
         drop(state);
@@ -615,6 +789,11 @@ impl DownloadRuntime {
     pub(crate) fn cancel_active(&self, id: &str, cleanup: EntryCleanup) -> CompletionReceiver<()> {
         let (tx, rx) = self.completion();
         let mut state = self.lock();
+        mark_pending_canceled(
+            &mut state.pending_active_starts,
+            id,
+            StartCancelMode::Cancel,
+        );
         let handle = if state.shutting_down {
             None
         } else {
@@ -674,6 +853,16 @@ impl DownloadRuntime {
     {
         let (tx, rx) = self.completion();
         let mut state = self.lock();
+        mark_pending_canceled(
+            &mut state.pending_active_starts,
+            id,
+            StartCancelMode::StopPreserving,
+        );
+        mark_pending_canceled(
+            &mut state.pending_seed_starts,
+            id,
+            StartCancelMode::StopPreserving,
+        );
         let (active, seed) = if state.shutting_down {
             (None, None)
         } else {
@@ -703,6 +892,14 @@ impl DownloadRuntime {
         cancel
     }
 
+    pub(crate) fn has_pending_title(&self, id: &str) -> bool {
+        self.lock().pending_titles.contains_key(id)
+    }
+
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.lock().shutting_down
+    }
+
     pub(crate) fn finish_title_resolution(&self, id: &str) -> bool {
         self.lock()
             .pending_titles
@@ -719,7 +916,12 @@ impl DownloadRuntime {
 
     pub(crate) fn has_active_work(&self) -> bool {
         let state = self.lock();
-        if !state.active.is_empty() || !state.seeds.is_empty() || !state.pending_titles.is_empty() {
+        if !state.active.is_empty()
+            || !state.seeds.is_empty()
+            || !state.pending_titles.is_empty()
+            || !state.pending_active_starts.is_empty()
+            || !state.pending_seed_starts.is_empty()
+        {
             return true;
         }
         state.shares.values().any(|handle| {
@@ -749,6 +951,9 @@ impl DownloadRuntime {
         let signal = ShutdownSignal::new(Arc::clone(&self.inner.shared.deferred));
         state.shutting_down = true;
         state.shutdown = Some(Arc::clone(&signal));
+        for token in state.pending_titles.values() {
+            token.cancel();
+        }
         self.dispatch_shutdown();
         drop(state);
         ShutdownWaiter { signal }

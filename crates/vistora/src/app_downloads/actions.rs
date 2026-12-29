@@ -1,22 +1,51 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-#[cfg(not(all(test, feature = "vistora-tests")))]
-use gpui_kit::AppContext as _;
 use gpui_kit::{Context, Window};
 
 use crate::pages::downloads::DownloadAction;
 use crate::services::downloads_service::{
-    self, ActiveHandle, EntryCleanup, LinkStartRequest, SeedingDecision, TorrentStartRequest,
-    verified_completion_status,
+    self, ActiveHandle, ActiveStartOutcome, ActiveStartSubmission, DeletionPlan, DownloadKind,
+    EntryCleanup, LinkStartRequest, SeedingDecision, TorrentStartRequest,
 };
 use crate::services::settings_service;
-use crate::services::{ExternalIds, MediaKind, MediaRef};
+use crate::services::{ExternalIds, MediaKind, MediaRef, ProfileContext};
 use crate::state::downloads_state::{
-    DownloadEntry, DownloadKind, DownloadOrigin, DownloadStatus, ExportTarget, RemoveConfirm,
-    can_cancel_entry, can_pause_status, can_remove_status, can_resume_status, can_retry_status,
+    DownloadEntry, DownloadOrigin, DownloadStatus, ExportTarget, RemoveConfirm, can_cancel_entry,
+    can_pause_status, can_remove_status, can_resume_status, can_retry_status,
 };
 
-use super::VistoraView;
+use super::seeding::SeedStartIntent;
+use super::{AddNotice, VistoraView};
+
+type EngineStartJob = Box<dyn FnOnce() -> Result<ActiveHandle, String> + Send>;
+
+struct EngineStartContext {
+    id: String,
+    kind: DownloadKind,
+    notice: Option<AddNotice>,
+    expected_ctx: Option<ProfileContext>,
+}
+
+struct RemovePlanContext {
+    id: String,
+    title: String,
+    expected_status: DownloadStatus,
+    expected_ctx: Option<ProfileContext>,
+    generation: u64,
+}
+
+struct DeletePlanContext {
+    id: String,
+    title: String,
+    expected_ctx: Option<ProfileContext>,
+}
+
+struct PlayTarget {
+    id: String,
+    entry: DownloadEntry,
+    path: PathBuf,
+    expected_ctx: Option<ProfileContext>,
+}
 
 impl VistoraView {
     pub(crate) fn handle_download_action(
@@ -55,6 +84,7 @@ impl VistoraView {
                 self.run_download_write(|view| view.confirm_remove_delete(&id, cx));
             }
             DownloadAction::CancelRemoveConfirm => {
+                self.invalidate_remove_plan();
                 self.downloads_ctl.remove_confirm = None;
                 cx.notify();
             }
@@ -117,12 +147,56 @@ impl VistoraView {
     }
 
     pub(super) fn start_download_engine(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        self.start_download_engine_with_notice(id, None, cx)
+    }
+
+    pub(super) fn start_download_engine_with_notice(
+        &mut self,
+        id: &str,
+        notice: Option<AddNotice>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.downloads_runtime.has_active(id) {
             return true;
         }
         let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
             return false;
         };
+        let Some((kind, job)) = self.build_engine_start_job(&entry) else {
+            self.fail_download_entry(id, "No download source resolved yet".to_string());
+            self.report_failed_start_immediate(id, notice, cx);
+            return false;
+        };
+        let context = EngineStartContext {
+            id: id.to_string(),
+            kind,
+            notice,
+            expected_ctx: self.profile_ctx().cloned(),
+        };
+        let runtime = self.downloads_runtime.clone();
+        match runtime.spawn_active_start(id.to_string(), job) {
+            ActiveStartSubmission::AlreadyRunning | ActiveStartSubmission::AlreadyStarting => true,
+            ActiveStartSubmission::Unavailable => {
+                self.fail_download_entry(id, "Download could not start".to_string());
+                self.report_failed_start_immediate(id, notice, cx);
+                false
+            }
+            ActiveStartSubmission::Submitted(done) => {
+                if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+                    entry.status = DownloadStatus::Resolving;
+                }
+                super::ops::spawn_completion(cx, done, move |view, outcome, cx| {
+                    view.finish_download_engine(context, outcome, cx);
+                });
+                true
+            }
+        }
+    }
+
+    fn build_engine_start_job(
+        &self,
+        entry: &DownloadEntry,
+    ) -> Option<(DownloadKind, EngineStartJob)> {
         let quality_cap = self.settings_ctl.settings.quality_cap;
         let ytdlp_bin = self.settings_ctl.settings.ytdlp_bin.clone();
         let vpn_iface = self.settings_ctl.settings.vpn_iface.clone();
@@ -133,46 +207,133 @@ impl VistoraView {
         let (download_limit_bps, upload_limit_bps) = self.limit_options();
         let seed_after_complete =
             self.settings_ctl.settings.seeding_policy.decision() == SeedingDecision::Seed;
-        let started = match (&entry.origin, entry.kind) {
-            (DownloadOrigin::Magnet { magnet }, _) => {
-                downloads_service::start_torrent(&TorrentStartRequest {
-                    magnet,
-                    output_dir: &entry.folder,
-                    season: entry.season,
-                    episode: entry.episode,
-                    file_hint: None,
-                    vpn_iface: vpn_iface.as_deref(),
-                    discovery,
-                    download_limit_bps: downloads_service::limit_option(download_limit_bps),
-                    upload_limit_bps: downloads_service::limit_option(upload_limit_bps),
-                    seed_after_complete,
-                })
-                .map(|handle| (ActiveHandle::Torrent(handle), DownloadKind::Torrent))
+        match &entry.origin {
+            DownloadOrigin::Magnet { magnet } => {
+                let magnet = magnet.clone();
+                let folder = entry.folder.clone();
+                let season = entry.season;
+                let episode = entry.episode;
+                let job = move || {
+                    let request = TorrentStartRequest {
+                        magnet: &magnet,
+                        output_dir: &folder,
+                        season,
+                        episode,
+                        file_hint: None,
+                        vpn_iface: vpn_iface.as_deref(),
+                        discovery,
+                        download_limit_bps: downloads_service::limit_option(download_limit_bps),
+                        upload_limit_bps: downloads_service::limit_option(upload_limit_bps),
+                        seed_after_complete,
+                    };
+                    downloads_service::start_torrent(&request).map(ActiveHandle::Torrent)
+                };
+                Some((DownloadKind::Torrent, Box::new(job)))
             }
-            (DownloadOrigin::Link { url }, _) => downloads_service::start_link(&LinkStartRequest {
-                url,
-                output_dir: &entry.folder,
-                quality_cap,
-                audio_only: false,
-                ytdlp_bin: ytdlp_bin.as_deref(),
-            })
-            .map(|handle| (ActiveHandle::Link(handle), DownloadKind::Link)),
-            (DownloadOrigin::Title { .. }, _) => Err("No download source resolved yet".to_string()),
-        };
-        match started {
-            Ok((handle, kind)) => {
-                if let Some(entry) = self.downloads_ctl.entry_mut(id) {
-                    entry.status = DownloadStatus::Resolving;
-                    entry.kind = kind;
-                }
-                if !self.downloads_runtime.insert_active(id.to_string(), handle) {
-                    return false;
-                }
-                self.ensure_download_poll(cx);
-                true
+            DownloadOrigin::Link { url } => {
+                let url = url.clone();
+                let folder = entry.folder.clone();
+                let job = move || {
+                    let request = LinkStartRequest {
+                        url: &url,
+                        output_dir: &folder,
+                        quality_cap,
+                        audio_only: false,
+                        ytdlp_bin: ytdlp_bin.as_deref(),
+                    };
+                    downloads_service::start_link(&request).map(ActiveHandle::Link)
+                };
+                Some((DownloadKind::Link, Box::new(job)))
             }
-            Err(message) => self.fail_download_entry(id, message),
+            DownloadOrigin::Title { .. } => None,
         }
+    }
+
+    fn finish_download_engine(
+        &mut self,
+        context: EngineStartContext,
+        outcome: ActiveStartOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profile_ctx() != context.expected_ctx.as_ref() {
+            if matches!(outcome, ActiveStartOutcome::Started) {
+                self.downloads_runtime.stop_active_preserving(&context.id);
+            }
+            return;
+        }
+        match outcome {
+            ActiveStartOutcome::Started => self.finish_engine_started(context, cx),
+            ActiveStartOutcome::Failed(message) => {
+                self.finish_engine_failed(context, message, cx);
+            }
+            ActiveStartOutcome::Discarded => {}
+        }
+    }
+
+    fn finish_engine_started(&mut self, context: EngineStartContext, cx: &mut Context<Self>) {
+        let Some(entry) = self.downloads_ctl.entry(&context.id) else {
+            self.downloads_runtime.stop_active_preserving(&context.id);
+            return;
+        };
+        if !matches!(entry.status, DownloadStatus::Resolving) {
+            self.downloads_runtime.stop_active_preserving(&context.id);
+            return;
+        }
+        let title = entry.title.clone();
+        if let Some(entry) = self.downloads_ctl.entry_mut(&context.id) {
+            entry.kind = context.kind;
+        }
+        self.ensure_download_poll(cx);
+        if let Some(notice) = context.notice {
+            self.report_add_started(notice, &title, cx);
+        }
+        cx.notify();
+    }
+
+    fn finish_engine_failed(
+        &mut self,
+        context: EngineStartContext,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.downloads_ctl.entry(&context.id) else {
+            return;
+        };
+        if !matches!(entry.status, DownloadStatus::Resolving) {
+            return;
+        }
+        let title = entry.title.clone();
+        if let Some(entry) = self.downloads_ctl.entry_mut(&context.id) {
+            entry.status = DownloadStatus::Failed {
+                message: message.clone(),
+            };
+        }
+        self.persist_downloads(cx);
+        if let Some(notice) = context.notice {
+            self.report_add_failed(notice, &title, &message, cx);
+        }
+        cx.notify();
+    }
+
+    fn report_failed_start_immediate(
+        &mut self,
+        id: &str,
+        notice: Option<AddNotice>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.downloads_ctl.entry(id) else {
+            return;
+        };
+        let title = entry.title.clone();
+        let message = match &entry.status {
+            DownloadStatus::Failed { message } => message.clone(),
+            _ => "Download could not start".to_string(),
+        };
+        self.persist_downloads(cx);
+        if let Some(notice) = notice {
+            self.report_add_failed(notice, &title, &message, cx);
+        }
+        cx.notify();
     }
 
     fn fail_download_entry(&mut self, id: &str, message: String) -> bool {
@@ -258,7 +419,7 @@ impl VistoraView {
                 cx.notify();
                 return;
             }
-            if self.start_stored_seed(id, cx) {
+            if self.start_stored_seed_with_intent(id, SeedStartIntent::ResumePaused, cx) {
                 self.ensure_download_poll(cx);
                 self.persist_downloads(cx);
                 cx.notify();
@@ -317,21 +478,9 @@ impl VistoraView {
         };
         let done = self.downloads_runtime.cancel_active(id, cleanup);
         let id_owned = id.to_string();
-        let task = cx.spawn(async move |this, cx| {
-            #[cfg(all(test, feature = "vistora-tests"))]
-            let _ = done.await;
-            #[cfg(not(all(test, feature = "vistora-tests")))]
-            {
-                cx.background_spawn(async move {
-                    let _ = done.wait_blocking();
-                })
-                .await;
-            }
-            let _ = this.update(cx, |view, cx| {
-                view.finish_cancel_download(&id_owned, cx);
-            });
+        super::ops::spawn_completion(cx, done, move |view, (), cx| {
+            view.finish_cancel_download(&id_owned, cx);
         });
-        task.detach();
         cx.notify();
     }
 
@@ -343,9 +492,16 @@ impl VistoraView {
     }
 
     pub(super) fn cleanup_entry_torrent_state(&self, entry: &DownloadEntry) {
-        if let Some(profile_ctx) = self.profile_ctx() {
-            downloads_service::cleanup_entry_torrent_state(profile_ctx, entry);
+        if let Some(profile_ctx) = self.profile_ctx().cloned() {
+            let _ = self
+                .downloads_runtime
+                .cleanup_entry_torrent_state(profile_ctx, entry.clone());
         }
+    }
+
+    const fn invalidate_remove_plan(&mut self) {
+        self.downloads_ctl.remove_plan_generation =
+            self.downloads_ctl.remove_plan_generation.wrapping_add(1);
     }
 
     fn request_remove_download(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -355,22 +511,60 @@ impl VistoraView {
         if !can_remove_status(&entry.status) {
             return;
         }
-        let paths = downloads_service::deletion_candidates(&entry);
+        self.invalidate_remove_plan();
+        let generation = self.downloads_ctl.remove_plan_generation;
+        let expected_ctx = self.profile_ctx().cloned();
+        let root = self.downloads_ctl.download_root.clone();
         let protected = self.downloads_ctl.share_sources();
-        let error = if paths.is_empty() {
-            None
-        } else {
-            downloads_service::plan_entry_deletion(
-                &self.downloads_ctl.download_root,
-                &entry,
-                &protected,
-            )
-            .err()
-            .map(|error| error.to_string())
+        let context = RemovePlanContext {
+            id: entry.id.clone(),
+            title: entry.title.clone(),
+            expected_status: entry.status.clone(),
+            expected_ctx,
+            generation,
         };
+        let job = move || {
+            let paths = downloads_service::deletion_candidates(&entry);
+            let error = if paths.is_empty() {
+                None
+            } else {
+                downloads_service::plan_entry_deletion(&root, &entry, &protected)
+                    .err()
+                    .map(|error| error.to_string())
+            };
+            (paths, error)
+        };
+        let _ = super::ops::spawn_download_job(
+            &self.downloads_runtime,
+            cx,
+            job,
+            move |view, result, cx| {
+                view.finish_request_remove_plan(context, result, cx);
+            },
+        );
+    }
+
+    fn finish_request_remove_plan(
+        &mut self,
+        context: RemovePlanContext,
+        result: (Vec<PathBuf>, Option<String>),
+        cx: &mut Context<Self>,
+    ) {
+        if self.downloads_ctl.remove_plan_generation != context.generation
+            || self.profile_ctx() != context.expected_ctx.as_ref()
+        {
+            return;
+        }
+        let Some(entry) = self.downloads_ctl.entry(&context.id) else {
+            return;
+        };
+        if entry.status != context.expected_status || !can_remove_status(&entry.status) {
+            return;
+        }
+        let (paths, error) = result;
         self.downloads_ctl.remove_confirm = Some(RemoveConfirm {
-            entry_id: entry.id,
-            title: entry.title,
+            entry_id: context.id,
+            title: context.title,
             paths,
             error,
         });
@@ -381,6 +575,7 @@ impl VistoraView {
         let Some(removed) = self.downloads_ctl.remove_entry(id) else {
             return;
         };
+        self.invalidate_remove_plan();
         self.cleanup_entry_torrent_state(&removed);
         self.downloads_ctl.remove_confirm = None;
         self.downloads_runtime.cancel_pending_title(id);
@@ -410,26 +605,55 @@ impl VistoraView {
         };
         let protected = self.downloads_ctl.share_sources();
         let root = self.downloads_ctl.download_root.clone();
-        let plan = match downloads_service::plan_listed_deletion(
-            &root,
-            &entry.folder,
-            &confirm.paths,
-            &protected,
-        ) {
+        let context = DeletePlanContext {
+            id: entry.id.clone(),
+            title: entry.title.clone(),
+            expected_ctx: self.profile_ctx().cloned(),
+        };
+        let paths = confirm.paths;
+        let folder = entry.folder.clone();
+        let job = move || {
+            downloads_service::plan_listed_deletion(&root, &folder, &paths, &protected)
+                .map_err(|error| error.to_string())
+        };
+        self.downloads_ctl.remove_in_progress = Some(id.to_string());
+        let scheduled = super::ops::spawn_download_job(
+            &self.downloads_runtime,
+            cx,
+            job,
+            move |view, plan, cx| {
+                view.finish_remove_delete_plan(context, entry, plan, cx);
+            },
+        );
+        if !scheduled {
+            self.clear_remove_progress(id);
+        }
+        cx.notify();
+    }
+
+    fn finish_remove_delete_plan(
+        &mut self,
+        context: DeletePlanContext,
+        entry: DownloadEntry,
+        plan: Result<DeletionPlan, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let plan = match plan {
             Ok(plan) => plan,
             Err(error) => {
-                self.set_remove_confirm_error(error.to_string(), cx);
+                self.clear_remove_progress(&context.id);
+                self.set_remove_confirm_error(error, cx);
                 return;
             }
         };
-        self.downloads_runtime.cancel_pending_title(id);
-        if !self.downloads_runtime.has_entry_handles(id) {
-            let result =
-                downloads_service::execute_entry_deletion(&plan).map_err(|error| error.to_string());
-            self.finish_remove_delete_sync(id, &entry.title, result, cx);
+        if self.profile_ctx() != context.expected_ctx.as_ref()
+            || self.downloads_ctl.entry(&context.id).is_none()
+        {
+            self.clear_remove_progress(&context.id);
             return;
         }
-        let profile_ctx = self.profile_ctx().cloned();
+        self.downloads_runtime.cancel_pending_title(&context.id);
+        let profile_ctx = context.expected_ctx;
         let entry_for_job = entry.clone();
         let cleanup = move || {
             let result = downloads_service::execute_entry_deletion(&plan);
@@ -440,49 +664,19 @@ impl VistoraView {
             }
             result.map_err(|error| error.to_string())
         };
-        let done = self.downloads_runtime.stop_entry_handles_then(id, cleanup);
-        self.downloads_ctl.remove_in_progress = Some(id.to_string());
-        let id_owned = id.to_string();
-        let title = entry.title.clone();
-        let task = cx.spawn(async move |this, cx| {
-            #[cfg(all(test, feature = "vistora-tests"))]
-            let result = done
-                .await
-                .unwrap_or_else(|()| Err("Download cleanup worker stopped".to_string()));
-            #[cfg(not(all(test, feature = "vistora-tests")))]
-            let result = cx
-                .background_spawn(async move { done.wait_blocking() })
-                .await
-                .unwrap_or_else(|()| Err("Download cleanup worker stopped".to_string()));
-            let _ = this.update(cx, |view, cx| {
-                view.finish_remove_delete(&id_owned, &title, result, cx);
-            });
+        let done = self
+            .downloads_runtime
+            .stop_entry_handles_then(&context.id, cleanup);
+        let id_owned = context.id;
+        let title = context.title;
+        super::ops::spawn_completion(cx, done, move |view, result, cx| {
+            view.finish_remove_delete(&id_owned, &title, result, cx);
         });
-        task.detach();
-        cx.notify();
     }
 
-    fn finish_remove_delete_sync(
-        &mut self,
-        id: &str,
-        title: &str,
-        result: std::result::Result<usize, String>,
-        cx: &mut Context<Self>,
-    ) {
-        match result {
-            Ok(count) => {
-                if let Some(removed) = self.downloads_ctl.remove_entry(id) {
-                    self.cleanup_entry_torrent_state(&removed);
-                }
-                self.downloads_ctl.remove_confirm = None;
-                self.close_export_dialog_for(ExportTarget::Entry(id.to_string()));
-                self.persist_downloads(cx);
-                self.set_status(format!("Deleted {count} file(s) from {title}"), cx);
-                cx.notify();
-            }
-            Err(error) => {
-                self.set_remove_confirm_error(error, cx);
-            }
+    fn clear_remove_progress(&mut self, id: &str) {
+        if self.downloads_ctl.remove_in_progress.as_deref() == Some(id) {
+            self.downloads_ctl.remove_in_progress = None;
         }
     }
 
@@ -493,9 +687,7 @@ impl VistoraView {
         result: std::result::Result<usize, String>,
         cx: &mut Context<Self>,
     ) {
-        if self.downloads_ctl.remove_in_progress.as_deref() == Some(id) {
-            self.downloads_ctl.remove_in_progress = None;
-        }
+        self.clear_remove_progress(id);
         match result {
             Ok(count) => {
                 self.downloads_ctl.remove_entry(id);
@@ -518,7 +710,7 @@ impl VistoraView {
         cx.notify();
     }
 
-    fn play_download(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn play_download(&mut self, id: &str, _window: &mut Window, cx: &mut Context<Self>) {
         if self.profiles_ctl.pin_locked() {
             return;
         }
@@ -531,39 +723,82 @@ impl VistoraView {
             }
             _ => return,
         };
-        let verified = verified_completion_status(&path, entry.session.file_len);
+        let target = PlayTarget {
+            id: id.to_string(),
+            path: path.clone(),
+            entry: entry.clone(),
+            expected_ctx: self.profile_ctx().cloned(),
+        };
+        let expected_len = entry.session.file_len;
+        let job = move || downloads_service::verified_completion_status(&path, expected_len);
+        let _ = super::ops::spawn_download_window_job(
+            &self.downloads_runtime,
+            cx,
+            job,
+            move |view, verified, window, cx| {
+                view.finish_play_download(target, verified, window, cx);
+            },
+        );
+    }
+
+    fn finish_play_download(
+        &mut self,
+        target: PlayTarget,
+        verified: DownloadStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profile_ctx() != target.expected_ctx.as_ref() {
+            return;
+        }
+        let Some(entry) = self.downloads_ctl.entry(&target.id) else {
+            return;
+        };
+        let still_playable = match &entry.status {
+            DownloadStatus::Completed { path } | DownloadStatus::Seeding { path, .. } => {
+                path == &target.path
+            }
+            _ => false,
+        };
+        if !still_playable {
+            return;
+        }
         if !matches!(verified, DownloadStatus::Completed { .. }) {
-            if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+            if let Some(entry) = self.downloads_ctl.entry_mut(&target.id) {
                 entry.status = verified;
             }
             self.persist_downloads(cx);
             cx.notify();
             return;
         }
-        let kind = if entry.episode_label.is_some() {
-            MediaKind::Episode
-        } else {
-            MediaKind::Movie
-        };
-        let mut external_ids = ExternalIds::default();
-        let mut torrent_file_index = None;
-        if let Some((infohash, file_index)) = entry.session.resume_identity() {
-            external_ids.infohash = Some(infohash.to_string());
-            torrent_file_index = Some(file_index);
-        }
-        let media = MediaRef {
-            id: format!("download:{id}"),
-            title: entry.title,
-            kind,
-            source_label: "Download".to_string(),
-            episode_label: entry.episode_label,
-            play_target: Some(path.to_string_lossy().into_owned()),
-            poster_path: entry.poster_path,
-            external_ids,
-            torrent_file_index,
-            available: true,
-            ..MediaRef::default()
-        };
+        let media = download_media(&target.entry, &target.id, &target.path);
         self.play_media(&media, window, cx);
+    }
+}
+
+fn download_media(entry: &DownloadEntry, id: &str, path: &Path) -> MediaRef {
+    let kind = if entry.episode_label.is_some() {
+        MediaKind::Episode
+    } else {
+        MediaKind::Movie
+    };
+    let mut external_ids = ExternalIds::default();
+    let mut torrent_file_index = None;
+    if let Some((infohash, file_index)) = entry.session.resume_identity() {
+        external_ids.infohash = Some(infohash.to_string());
+        torrent_file_index = Some(file_index);
+    }
+    MediaRef {
+        id: format!("download:{id}"),
+        title: entry.title.clone(),
+        kind,
+        source_label: "Download".to_string(),
+        episode_label: entry.episode_label.clone(),
+        play_target: Some(path.to_string_lossy().into_owned()),
+        poster_path: entry.poster_path.clone(),
+        external_ids,
+        torrent_file_index,
+        available: true,
+        ..MediaRef::default()
     }
 }

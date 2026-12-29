@@ -14,6 +14,8 @@ use crate::services::downloads_service::{
 };
 use crate::services::profile_service::{self, Avatar};
 
+mod h5;
+
 fn test_entry(id: &str, status: DownloadStatus, folder: PathBuf) -> DownloadEntry {
     DownloadEntry {
         id: id.to_string(),
@@ -73,6 +75,12 @@ fn open_window_action(harness: &ShellHarness, cx: &mut TestAppContext, action: D
     .expect("update_window failed");
 }
 
+fn finish_download_jobs(harness: &ShellHarness, cx: &mut TestAppContext) {
+    cx.update(|cx| harness.view.read(cx).test_wait_for_download_jobs());
+    cx.update(|cx| harness.view.read(cx).test_wake_download_waiters());
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 fn remove_delete_stops_handles_off_ui_and_cleans_state(cx: &mut TestAppContext) {
     let harness = open_shell(cx);
@@ -104,8 +112,9 @@ fn remove_delete_stops_handles_off_ui_and_cleans_state(cx: &mut TestAppContext) 
         })
     });
     open_window_action(&harness, cx, DownloadAction::RequestRemove(id.to_string()));
+    finish_download_jobs(&harness, cx);
     open_window_action(&harness, cx, DownloadAction::RemoveDelete(id.to_string()));
-    cx.run_until_parked();
+    finish_download_jobs(&harness, cx);
     assert_no_ui_violations(&probe);
 
     probe.wait_for_entered(FakeOp::StopPreservingFiles, 1);
@@ -153,8 +162,10 @@ fn remove_delete_without_handles_still_cancels_pending_title(cx: &mut TestAppCon
         })
     });
     open_window_action(&harness, cx, DownloadAction::RequestRemove(id.to_string()));
+    finish_download_jobs(&harness, cx);
     open_window_action(&harness, cx, DownloadAction::RemoveDelete(id.to_string()));
-    cx.run_until_parked();
+    finish_download_jobs(&harness, cx);
+    finish_download_jobs(&harness, cx);
     assert!(
         token.is_cancelled(),
         "remove delete must cancel pending title tokens"

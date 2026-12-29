@@ -1,8 +1,271 @@
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
 
 use super::handles::{ActiveHandle, ShareHandle};
 use super::{DownloadProgress, EngineDownloadState, ShareProgress, ShareState};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockingOp {
+    ClassifyInput,
+    ExistingPathProbe,
+    CreateFolder,
+    StartTorrent,
+    StartLink,
+    CanSeedFromStored,
+    LoadStoredTorrentBytes,
+    StartStoredSeed,
+    CleanupEmptyFolder,
+    RemoveDownloadFolder,
+    CleanupEntryTorrentState,
+    RemoveStoredTorrentForId,
+    CleanupOrphanTorrentFiles,
+    StoreTorrentBytes,
+    EntryTorrentBytes,
+    ExportTorrentFile,
+    DefaultExportPath,
+    DeletionCandidates,
+    PlanEntryDeletion,
+    PlanListedDeletion,
+    ExecuteEntryDeletion,
+    VerifiedCompletionStatus,
+    LoadDownloads,
+    SaveDownloads,
+}
+
+impl BlockingOp {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::ClassifyInput => "classify download input",
+            Self::ExistingPathProbe => "probe existing relative path",
+            Self::CreateFolder => "create download folder",
+            Self::StartTorrent => "start torrent download",
+            Self::StartLink => "start link download",
+            Self::CanSeedFromStored => "inspect stored seed eligibility",
+            Self::LoadStoredTorrentBytes => "load stored torrent bytes",
+            Self::StartStoredSeed => "start stored seed",
+            Self::CleanupEmptyFolder => "clean up empty download folder",
+            Self::RemoveDownloadFolder => "remove download folder",
+            Self::CleanupEntryTorrentState => "clean up entry torrent state",
+            Self::RemoveStoredTorrentForId => "remove stored torrent for id",
+            Self::CleanupOrphanTorrentFiles => "clean up orphan torrent files",
+            Self::StoreTorrentBytes => "store torrent bytes",
+            Self::EntryTorrentBytes => "read entry torrent bytes",
+            Self::ExportTorrentFile => "export torrent file",
+            Self::DefaultExportPath => "resolve default export path",
+            Self::DeletionCandidates => "list deletion candidates",
+            Self::PlanEntryDeletion => "plan entry deletion",
+            Self::PlanListedDeletion => "plan listed deletion",
+            Self::ExecuteEntryDeletion => "execute entry deletion",
+            Self::VerifiedCompletionStatus => "verify completion metadata",
+            Self::LoadDownloads => "load downloads",
+            Self::SaveDownloads => "save downloads",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BlockingEvent {
+    pub(crate) op: BlockingOp,
+    pub(crate) key: String,
+    pub(crate) thread: ThreadId,
+}
+
+struct BlockingProbeState {
+    violations: Vec<String>,
+    events: Vec<BlockingEvent>,
+    entered: Vec<BlockingEvent>,
+    completed: Vec<BlockingEvent>,
+    gate_closed: bool,
+}
+
+struct BlockingProbeInner {
+    label: String,
+    op: BlockingOp,
+    key_prefix: String,
+    ui_thread: ThreadId,
+    state: Mutex<BlockingProbeState>,
+    ready: Condvar,
+}
+
+static BLOCKING_PROBES: OnceLock<Mutex<Vec<Arc<BlockingProbeInner>>>> = OnceLock::new();
+
+fn blocking_probe_registry() -> &'static Mutex<Vec<Arc<BlockingProbeInner>>> {
+    BLOCKING_PROBES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub(crate) fn observe(op: BlockingOp, key: &str) {
+    let probes: Vec<Arc<BlockingProbeInner>> = {
+        let registry = blocking_probe_registry()
+            .lock()
+            .expect("blocking probe registry lock poisoned");
+        registry
+            .iter()
+            .filter(|probe| probe.op == op && key.starts_with(&probe.key_prefix))
+            .cloned()
+            .collect()
+    };
+    for probe in probes {
+        probe.hit(op, key);
+    }
+}
+
+impl BlockingProbeInner {
+    fn hit(&self, op: BlockingOp, key: &str) {
+        let event = BlockingEvent {
+            op,
+            key: key.to_string(),
+            thread: thread::current().id(),
+        };
+        let mut state = self
+            .state
+            .lock()
+            .expect("blocking probe state lock poisoned");
+        state.events.push(event.clone());
+        if event.thread == self.ui_thread {
+            state.violations.push(format!(
+                "{} ({op:?}) ran on the UI thread for {} (key {key})",
+                op.label(),
+                self.label
+            ));
+            drop(state);
+            self.ready.notify_all();
+            return;
+        }
+        state.entered.push(event.clone());
+        drop(state);
+        self.ready.notify_all();
+        let mut state = self
+            .state
+            .lock()
+            .expect("blocking probe state lock poisoned");
+        while state.gate_closed {
+            state = self
+                .ready
+                .wait(state)
+                .expect("blocking probe state lock poisoned");
+        }
+        state.completed.push(event);
+        drop(state);
+        self.ready.notify_all();
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct BlockingProbe {
+    inner: Arc<BlockingProbeInner>,
+}
+
+impl BlockingProbe {
+    pub(crate) fn new(label: &str, op: BlockingOp, key_prefix: &str) -> Self {
+        let inner = Arc::new(BlockingProbeInner {
+            label: label.to_string(),
+            op,
+            key_prefix: key_prefix.to_string(),
+            ui_thread: thread::current().id(),
+            state: Mutex::new(BlockingProbeState {
+                violations: Vec::new(),
+                events: Vec::new(),
+                entered: Vec::new(),
+                completed: Vec::new(),
+                gate_closed: false,
+            }),
+            ready: Condvar::new(),
+        });
+        blocking_probe_registry()
+            .lock()
+            .expect("blocking probe registry lock poisoned")
+            .push(Arc::clone(&inner));
+        Self { inner }
+    }
+
+    pub(crate) fn ui_thread_id(&self) -> ThreadId {
+        self.inner.ui_thread
+    }
+
+    pub(crate) fn close_gate(&self) {
+        self.inner
+            .state
+            .lock()
+            .expect("blocking probe state lock poisoned")
+            .gate_closed = true;
+    }
+
+    pub(crate) fn open_gate(&self) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("blocking probe state lock poisoned");
+        state.gate_closed = false;
+        drop(state);
+        self.inner.ready.notify_all();
+    }
+
+    pub(crate) fn violations(&self) -> Vec<String> {
+        self.inner
+            .state
+            .lock()
+            .expect("blocking probe state lock poisoned")
+            .violations
+            .clone()
+    }
+
+    pub(crate) fn events(&self) -> Vec<BlockingEvent> {
+        self.inner
+            .state
+            .lock()
+            .expect("blocking probe state lock poisoned")
+            .events
+            .clone()
+    }
+
+    pub(crate) fn wait_for_entered(&self, op: BlockingOp, count: usize) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("blocking probe state lock poisoned");
+        while state.entered.iter().filter(|event| event.op == op).count() < count {
+            state = self
+                .inner
+                .ready
+                .wait(state)
+                .expect("blocking probe state lock poisoned");
+        }
+        drop(state);
+    }
+
+    pub(crate) fn wait_for_completed(&self, op: BlockingOp, count: usize) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("blocking probe state lock poisoned");
+        while state
+            .completed
+            .iter()
+            .filter(|event| event.op == op)
+            .count()
+            < count
+        {
+            state = self
+                .inner
+                .ready
+                .wait(state)
+                .expect("blocking probe state lock poisoned");
+        }
+        drop(state);
+    }
+}
+
+impl Drop for BlockingProbe {
+    fn drop(&mut self) {
+        let mut registry = blocking_probe_registry()
+            .lock()
+            .expect("blocking probe registry lock poisoned");
+        registry.retain(|probe| !Arc::ptr_eq(probe, &self.inner));
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FakeOp {

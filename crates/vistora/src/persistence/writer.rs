@@ -1,5 +1,6 @@
 use gpui_kit::AppContext as _;
 
+use super::super::services::downloads_service;
 use super::super::services::error::Result;
 use super::super::services::profile::settings_service;
 use super::super::services::ratings_service;
@@ -19,6 +20,7 @@ pub(super) fn default_write(ctx: &ProfileContext, payload: &PersistPayload) -> R
         PersistPayload::ViewingResume(updates) => {
             history_service::apply_viewing_resume_updates(ctx, updates)
         }
+        PersistPayload::Downloads(entries) => downloads_service::save(ctx, entries),
     }
 }
 

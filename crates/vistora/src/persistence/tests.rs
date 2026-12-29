@@ -41,6 +41,11 @@ fn payload_label(payload: &PersistPayload) -> String {
             .map(|update| update.key.infohash().to_string())
             .collect::<Vec<_>>()
             .join(","),
+        PersistPayload::Downloads(entries) => entries
+            .iter()
+            .map(|entry| entry.title.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
     }
 }
 

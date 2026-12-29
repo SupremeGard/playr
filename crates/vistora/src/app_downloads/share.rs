@@ -1,12 +1,29 @@
+use std::path::PathBuf;
+
 use gpui_kit::{AppContext as _, ClipboardItem, Context, Window};
 
+use crate::services::ProfileContext;
 use crate::services::downloads_service::{
     self, ShareHandle, SharePlan, ShareStartRequest, TorrentShareHandle,
 };
 use crate::services::settings_service;
-use crate::state::downloads_state::{ExportDialog, ExportTarget, ShareEntry};
+use crate::state::downloads_state::{DownloadEntry, ExportDialog, ExportTarget, ShareEntry};
 
 use super::VistoraView;
+
+struct OpenExportContext {
+    target: ExportTarget,
+    title: String,
+    error: Option<String>,
+    generation: u64,
+    expected_ctx: Option<ProfileContext>,
+}
+
+struct ExportConfirmContext {
+    destination: PathBuf,
+    generation: u64,
+    expected_ctx: Option<ProfileContext>,
+}
 
 impl VistoraView {
     pub(super) fn copy_share_magnet(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -48,10 +65,10 @@ impl VistoraView {
             return;
         };
         self.downloads_runtime.stop_share(id);
-        if let Some(profile_ctx) = self.profile_ctx()
-            && let Err(error) = downloads_service::remove_stored_torrent_for_id(profile_ctx, id)
-        {
-            tracing::debug!(%error, share = id, "downloads: could not remove share .torrent state");
+        if let Some(profile_ctx) = self.profile_ctx().cloned() {
+            let _ = self
+                .downloads_runtime
+                .remove_stored_torrent_for_id(profile_ctx, id.to_string());
         }
         self.close_export_dialog_for(ExportTarget::Share(id.to_string()));
         self.downloads_ctl.share_feedback = Some(format!("Stopped sharing {}", removed.name));
@@ -107,9 +124,11 @@ impl VistoraView {
                         upload_limit_bps,
                     })?;
                     let torrent_bytes = plan.torrent_bytes().to_vec();
-                    if let Err(error) =
-                        downloads_service::store_torrent_bytes(&profile_ctx, &share_id, &torrent_bytes)
-                    {
+                    if let Err(error) = downloads_service::store_torrent_bytes(
+                        &profile_ctx,
+                        &share_id,
+                        &torrent_bytes,
+                    ) {
                         tracing::debug!(%error, share = %share_id, "downloads: could not store share .torrent");
                     }
                     Ok::<_, String>((plan, handle))
@@ -169,7 +188,7 @@ impl VistoraView {
 
     pub(super) fn open_export_dialog(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
         target: ExportTarget,
         error: Option<String>,
@@ -184,23 +203,59 @@ impl VistoraView {
                 None => return,
             },
         };
-        let default = downloads_service::default_export_path(
-            &self.downloads_ctl.download_root,
-            &default_title,
-        );
-        let input = self.downloads_ctl.export_input.clone();
-        input.update(cx, |state, cx| {
-            state.set_value(default.to_string_lossy().into_owned(), window, cx);
-        });
-        self.downloads_ctl.export_dialog = Some(ExportDialog {
+        self.downloads_ctl.export_generation = self.downloads_ctl.export_generation.wrapping_add(1);
+        let context = OpenExportContext {
             target,
             title,
             error,
+            generation: self.downloads_ctl.export_generation,
+            expected_ctx: self.profile_ctx().cloned(),
+        };
+        let root = self.downloads_ctl.download_root.clone();
+        let job = move || downloads_service::default_export_path(&root, &default_title);
+        let _ = super::ops::spawn_download_window_job(
+            &self.downloads_runtime,
+            cx,
+            job,
+            move |view, path, window, cx| {
+                view.finish_open_export_dialog(context, path, window, cx);
+            },
+        );
+    }
+
+    fn finish_open_export_dialog(
+        &mut self,
+        context: OpenExportContext,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.downloads_ctl.export_generation != context.generation
+            || self.profile_ctx() != context.expected_ctx.as_ref()
+        {
+            return;
+        }
+        let target_exists = match &context.target {
+            ExportTarget::Entry(id) => self.downloads_ctl.entry(id).is_some(),
+            ExportTarget::Share(id) => self.downloads_ctl.share(id).is_some(),
+        };
+        if !target_exists {
+            return;
+        }
+        let input = self.downloads_ctl.export_input.clone();
+        input.update(cx, |state, cx| {
+            state.set_value(path.to_string_lossy().into_owned(), window, cx);
+        });
+        self.downloads_ctl.export_dialog = Some(ExportDialog {
+            target: context.target,
+            title: context.title,
+            error: context.error,
         });
         cx.notify();
     }
 
     pub(super) fn cancel_torrent_export(&mut self, cx: &mut Context<Self>) {
+        self.downloads_ctl.export_generation = self.downloads_ctl.export_generation.wrapping_add(1);
         self.downloads_ctl.export_dialog = None;
         cx.notify();
     }
@@ -218,44 +273,71 @@ impl VistoraView {
             self.set_export_error("Enter an absolute .torrent export path", cx);
             return;
         };
-        let bytes = match &dialog.target {
+        let (job_entry, profile_ctx) = match &dialog.target {
             ExportTarget::Entry(id) => {
                 let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
                     self.set_export_error("Download no longer exists", cx);
                     return;
                 };
-                let active_bytes = self.downloads_runtime.active_torrent_bytes(id);
                 let Some(profile_ctx) = self.profile_ctx().cloned() else {
                     return;
                 };
-                match downloads_service::entry_torrent_bytes(&profile_ctx, &entry, active_bytes) {
-                    Ok(bytes) => bytes,
-                    Err(message) => {
-                        self.set_export_error(&message, cx);
-                        return;
-                    }
-                }
+                (Some(entry), Some(profile_ctx))
             }
-            ExportTarget::Share(id) => {
-                let Some(bytes) = self.downloads_runtime.share_torrent_bytes(id) else {
-                    self.set_export_error("Share no longer exists", cx);
-                    return;
-                };
-                bytes
-            }
+            ExportTarget::Share(_) => (None, None),
         };
-        match downloads_service::export_torrent_file(&destination, &bytes) {
+        let context = ExportConfirmContext {
+            destination: destination.clone(),
+            generation: self.downloads_ctl.export_generation,
+            expected_ctx: self.profile_ctx().cloned(),
+        };
+        let runtime = self.downloads_runtime.clone();
+        let job_target = dialog.target;
+        let job_destination = destination;
+        let job = move || {
+            execute_export(
+                &runtime,
+                &job_target,
+                job_entry,
+                profile_ctx,
+                &job_destination,
+            )
+        };
+        let _ = super::ops::spawn_download_job(
+            &self.downloads_runtime,
+            cx,
+            job,
+            move |view, result, cx| {
+                view.finish_torrent_export(context, result, cx);
+            },
+        );
+    }
+
+    fn finish_torrent_export(
+        &mut self,
+        context: ExportConfirmContext,
+        result: std::result::Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profile_ctx() != context.expected_ctx.as_ref()
+            || self.downloads_ctl.export_generation != context.generation
+        {
+            return;
+        }
+        match result {
             Ok(()) => {
                 self.downloads_ctl.export_dialog = None;
-                self.downloads_ctl.export_feedback =
-                    Some(format!("Exported .torrent to {}", destination.display()));
+                self.downloads_ctl.export_feedback = Some(format!(
+                    "Exported .torrent to {}",
+                    context.destination.display()
+                ));
                 self.set_status(
-                    format!("Exported .torrent to {}", destination.display()),
+                    format!("Exported .torrent to {}", context.destination.display()),
                     cx,
                 );
                 cx.notify();
             }
-            Err(error) => self.set_export_error(&error.to_string(), cx),
+            Err(error) => self.set_export_error(&error, cx),
         }
     }
 
@@ -265,4 +347,25 @@ impl VistoraView {
         }
         cx.notify();
     }
+}
+
+fn execute_export(
+    runtime: &downloads_service::DownloadRuntime,
+    target: &ExportTarget,
+    entry: Option<DownloadEntry>,
+    profile_ctx: Option<ProfileContext>,
+    destination: &std::path::Path,
+) -> std::result::Result<(), String> {
+    let bytes = match target {
+        ExportTarget::Entry(id) => {
+            let entry = entry.ok_or_else(|| "Download no longer exists".to_string())?;
+            let profile_ctx = profile_ctx.ok_or_else(|| "Download no longer exists".to_string())?;
+            let active_bytes = runtime.active_torrent_bytes(id);
+            downloads_service::entry_torrent_bytes(&profile_ctx, &entry, active_bytes)?
+        }
+        ExportTarget::Share(id) => runtime
+            .share_torrent_bytes(id)
+            .ok_or_else(|| "Share no longer exists".to_string())?,
+    };
+    downloads_service::export_torrent_file(destination, &bytes).map_err(|error| error.to_string())
 }

@@ -6,6 +6,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window, WindowHandle, px, size};
 use vistora::test_api::{Page, VistoraView};
 
+use crate::harness::core::{WAIT, wait_until};
 use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
@@ -35,7 +36,7 @@ fn downloads_features_flow(cx: &mut TestAppContext) {
     );
     delete_prompt_removes_file_and_keeps_siblings(cx, handle, &seeded, &feature_state);
     share_dialog_validates_empty_and_missing_paths(cx, handle, &view, downloads_root);
-    share_flow_seeds_and_pauses_explicit_share(cx, handle, &view, &seeded);
+    share_flow_seeds_and_pauses_explicit_share(cx, handle, &view, &seeded, &feature_state);
     assert_no_stored_torrents_or_source_metadata_leaks(&feature_state, &seeded.share_source_folder);
     adjust_download_limits_and_seeding_policy(cx, handle, &view);
     inject_transfer_rows_and_toggle_pause_all(cx, handle, &view, downloads_root);
@@ -117,6 +118,10 @@ fn remove_keep_prompt_download(
         window.render_frame(cx);
         scroll_until_visible(window, cx, "download-remove-prompt01");
         click_id(window, cx, "download-remove-prompt01");
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         scroll_until_visible(window, cx, "downloads-remove-keep");
         assert_eq!(
@@ -129,6 +134,8 @@ fn remove_keep_prompt_download(
         assert_id_absent(window, "download-row-prompt01", "remove keep removes row");
     })
     .expect("update_window failed");
+    cx.run_until_parked();
+    wait_for_path_gone(cx, &feature_state.join("vistora-torrent-prompt01.torrent"));
     assert!(seeded.prompt_file.is_file(), "remove keep retains the file");
     assert!(
         !feature_state
@@ -149,6 +156,10 @@ fn export_torrent_refuses_overwrite(
         window.render_frame(cx);
         scroll_until_visible(window, cx, "download-export-remove01");
         click_id(window, cx, "download-export-remove01");
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         scroll_until_visible(window, cx, "downloads-export-confirm");
         assert_id_visible(window, "downloads-export-dialog", "export dialog");
@@ -160,25 +171,35 @@ fn export_torrent_refuses_overwrite(
             state.set_value(existing_text, window, cx);
         });
         click_id(window, cx, "downloads-export-confirm");
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_id_visible(window, "downloads-export-error", "overwrite refusal error");
+        let existing = downloads_root.join("existing.torrent");
         assert_eq!(
             std::fs::read(&existing).expect("read existing"),
             b"existing",
             "existing destination must not be overwritten"
         );
         let exported = downloads_root.join("exported.torrent");
-        let exported_text = exported.display().to_string();
+        let export_input = view.read(cx).downloads_export_input();
         export_input.update(cx, |state, cx| {
-            state.set_value(exported_text, window, cx);
+            state.set_value(exported.display().to_string(), window, cx);
         });
         click_id(window, cx, "downloads-export-confirm");
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_id_visible(
             window,
             "downloads-export-feedback",
             "export success feedback",
         );
+        let exported = downloads_root.join("exported.torrent");
         assert!(exported.is_file(), "exported torrent file was written");
         let stored = feature_state.join("vistora-torrent-remove01.torrent");
         assert_eq!(
@@ -201,6 +222,10 @@ fn remove_keep_remove01_keeps_file_and_siblings(
         window.render_frame(cx);
         scroll_until_visible(window, cx, "download-remove-remove01");
         click_id(window, cx, "download-remove-remove01");
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         scroll_until_visible(window, cx, "downloads-remove-keep");
         assert_eq!(
@@ -212,6 +237,8 @@ fn remove_keep_remove01_keeps_file_and_siblings(
         assert_id_absent(window, "download-row-remove01", "remove keep removes row");
     })
     .expect("update_window failed");
+    cx.run_until_parked();
+    wait_for_path_gone(cx, &feature_state.join("vistora-torrent-remove01.torrent"));
     assert!(seeded.remove_file.is_file());
     assert!(seeded.remove_unrelated.is_file());
     assert!(
@@ -236,6 +263,10 @@ fn delete_prompt_removes_file_and_keeps_siblings(
         window.render_frame(cx);
         scroll_until_visible(window, cx, "download-remove-remove02");
         click_id(window, cx, "download-remove-remove02");
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         scroll_until_visible(window, cx, "downloads-remove-delete");
         assert_eq!(
@@ -243,6 +274,11 @@ fn delete_prompt_removes_file_and_keeps_siblings(
             Some(seeded.delete_file.display().to_string())
         );
         click_id(window, cx, "downloads-remove-delete");
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_id_absent(window, "download-row-remove02", "delete removes row");
     })
@@ -319,6 +355,7 @@ fn share_flow_seeds_and_pauses_explicit_share(
     handle: WindowHandle<Root>,
     view: &Entity<VistoraView>,
     seeded: &seed::DownloadsFeaturesSeed,
+    feature_state: &Path,
 ) {
     cx.update_window(handle.into(), |_, window, cx| {
         let share_input = view.read(cx).downloads_share_input();
@@ -401,7 +438,31 @@ fn share_flow_seeds_and_pauses_explicit_share(
         );
     })
     .expect("update_window failed");
+    cx.run_until_parked();
+    assert!(
+        wait_until(cx, WAIT, |_| !has_stored_torrents(feature_state)),
+        "share stop removes stored torrent state"
+    );
     assert!(seeded.share_source_file.is_file());
+}
+
+fn has_stored_torrents(state_dir: &Path) -> bool {
+    std::fs::read_dir(state_dir)
+        .expect("read feature state")
+        .flatten()
+        .any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("vistora-torrent-") && name.ends_with(".torrent")
+        })
+}
+
+fn wait_for_path_gone(cx: &mut TestAppContext, path: &Path) {
+    assert!(
+        wait_until(cx, WAIT, |_| !path.exists()),
+        "stored torrent state should be removed: {}",
+        path.display()
+    );
 }
 
 fn assert_no_stored_torrents_or_source_metadata_leaks(

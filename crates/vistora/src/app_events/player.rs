@@ -5,10 +5,10 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
+use super::super::app_downloads::flush_downloads_snapshot;
 use super::super::app_helpers::player_chrome_desired;
 use super::super::navigation::{Page, Quit};
 use super::super::player_shell::{HoldInput, HoldRelease};
-use super::super::services::downloads_service;
 use super::super::services::playback::player_keymap::ShortcutAction;
 use super::super::state::player_shortcuts::{
     PlayerShortcutContext, PlayerShortcutPlan, chord_from_keystroke, player_shortcuts_allowed,
@@ -28,6 +28,7 @@ impl VistoraView {
         let entries = self.downloads_ctl.entries.clone();
         let profile_ctx = self.profile_ctx().cloned();
         let writes_blocked = self.profiles_ctl.writes_blocked();
+        let queue = self.persistence.clone();
         let shutdown = self.downloads_runtime.shutdown();
         let task = cx.spawn(async move |this, cx| {
             let finish = cx.background_spawn(async move {
@@ -41,8 +42,11 @@ impl VistoraView {
                 let Some(ctx) = profile_ctx else {
                     return;
                 };
-                if let Err(error) = downloads_service::save(&ctx, &entries) {
-                    tracing::warn!(%error, "downloads: could not persist entries on quit");
+                if let Some((report, message)) = flush_downloads_snapshot(&queue, &ctx, entries) {
+                    tracing::warn!(
+                        ?report,
+                        "downloads: could not persist entries on quit: {message}"
+                    );
                 }
             });
             finish.await;

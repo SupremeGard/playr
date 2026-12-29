@@ -3,6 +3,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(all(test, feature = "vistora-tests"))]
+use super::test_support::{BlockingOp, observe};
 use super::{DOWNLOAD_DIR_ENV, MAX_FOLDER_TITLE_CHARS};
 
 const MAX_FOLDER_NAME_ATTEMPTS: u32 = 100;
@@ -158,6 +160,8 @@ pub(crate) fn create_dedicated_folder(
     title: &str,
     id: &str,
 ) -> std::result::Result<PathBuf, String> {
+    #[cfg(all(test, feature = "vistora-tests"))]
+    observe(BlockingOp::CreateFolder, &root.to_string_lossy());
     std::fs::create_dir_all(root).map_err(|error| {
         format!(
             "Could not create downloads folder {}: {error}",
@@ -197,7 +201,14 @@ pub(crate) fn ensure_download_folder(folder: &Path) -> std::result::Result<(), S
     })
 }
 
+#[must_use]
+pub(crate) fn folder_is_dir(path: &Path) -> bool {
+    path.is_dir()
+}
+
 pub(crate) fn cleanup_empty_folder(folder: &Path) {
+    #[cfg(all(test, feature = "vistora-tests"))]
+    observe(BlockingOp::CleanupEmptyFolder, &folder.to_string_lossy());
     let Ok(mut entries) = std::fs::read_dir(folder) else {
         return;
     };
@@ -210,6 +221,8 @@ pub(crate) fn remove_download_folder(
     root: &Path,
     folder: &Path,
 ) -> std::result::Result<(), String> {
+    #[cfg(all(test, feature = "vistora-tests"))]
+    observe(BlockingOp::RemoveDownloadFolder, &folder.to_string_lossy());
     if folder == root
         || !folder.starts_with(root)
         || folder

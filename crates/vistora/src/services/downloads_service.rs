@@ -1,16 +1,10 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use super::{
-    MediaKind, MediaRef, ProfileContext, display_title, episode_label, guarded_profile_path,
-    metadata_resolution, playback_service,
+    MediaKind, MediaRef, ProfileContext, display_title, episode_label, metadata_resolution,
+    playback_service,
 };
 
-use playr::backend::download::{
-    DeleteError, DeletionPlan, ExportError, ShareOptions, ShareStartOptions,
-    TorrentDiscoveryConfig, TorrentSummary, VpnPolicy, build_share_plan, execute_deletion,
-    export_torrent_bytes, inspect_seedable_torrent, plan_deletion, share_trackers_for_mode,
-    start_share, start_torrent_seed, validate_torrent_bytes, verified_file_len,
-};
 pub(crate) use playr::backend::download::{
     DownloadProgress, DownloadState as EngineDownloadState, SeedingDecision, SeedingPolicy,
     SharePlan, ShareProgress, ShareState, TorrentShareHandle, adjust_rate_limit_bps,
@@ -19,10 +13,18 @@ pub(crate) use playr::backend::download::{
 pub(crate) use playr::backend::download::{
     LinkDownloadHandle, LinkDownloadOptions, TorrentDownloadHandle, TorrentDownloadOptions,
 };
+use playr::backend::download::{
+    ShareOptions, ShareStartOptions, TorrentDiscoveryConfig, TorrentSummary, VpnPolicy,
+    build_share_plan, inspect_seedable_torrent, share_trackers_for_mode, start_share,
+    start_torrent_seed, verified_file_len,
+};
+#[cfg(all(test, feature = "vistora-tests"))]
+use test_support::{BlockingOp, observe};
 
 pub(crate) const DOWNLOADS_FILE: &str = "vistora-downloads.json";
 pub(crate) const DOWNLOAD_DIR_ENV: &str = "PLAYR_VISTORA_DOWNLOAD_DIR";
 
+mod deletion;
 mod handles;
 mod paths;
 mod runtime;
@@ -31,15 +33,32 @@ mod storage;
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
+mod torrent_state;
+pub(crate) use playr::backend::download::DeletionPlan;
+#[cfg(test)]
+pub(crate) use playr::backend::download::{DeleteError, ExportError};
 
+pub(crate) use deletion::{
+    deletion_candidates, execute_entry_deletion, plan_entry_deletion, plan_listed_deletion,
+};
 pub(crate) use handles::{ActiveHandle, ShareHandle};
+#[cfg(test)]
+pub(crate) use paths::sanitize_folder_component;
 pub(crate) use paths::{
     cleanup_empty_folder, create_dedicated_folder, download_root_and_label, ensure_download_folder,
-    existing_download_root, expand_input_path, new_download_id, planned_download_folder,
-    remove_download_folder, sanitize_folder_component,
+    existing_download_root, expand_input_path, folder_is_dir, new_download_id,
+    planned_download_folder, remove_download_folder,
 };
-pub(crate) use runtime::{DownloadRuntime, EntryCleanup};
+pub(crate) use runtime::{
+    ActiveStartOutcome, ActiveStartSubmission, CompletionReceiver, DownloadRuntime, EntryCleanup,
+    SeedStartFailure, SeedStartOutcome, SeedStartSubmission,
+};
 pub(crate) use storage::{load, save};
+pub(crate) use torrent_state::{
+    cleanup_entry_torrent_state, cleanup_orphan_torrent_files, default_export_path,
+    entry_torrent_bytes, export_torrent_file, load_stored_torrent_bytes,
+    remove_stored_torrent_for_id, store_torrent_bytes,
+};
 
 const MAX_TITLE_CHARS: usize = 80;
 const MAX_FOLDER_TITLE_CHARS: usize = 48;
@@ -242,6 +261,11 @@ fn non_empty_error_message(message: Option<&str>, fallback: &str) -> String {
 
 #[must_use]
 pub(crate) fn verified_completion_status(path: &Path, expected_len: Option<u64>) -> DownloadStatus {
+    #[cfg(all(test, feature = "vistora-tests"))]
+    observe(
+        BlockingOp::VerifiedCompletionStatus,
+        &path.to_string_lossy(),
+    );
     if verified_file_len(path, expected_len).is_some() {
         return DownloadStatus::Completed {
             path: path.to_path_buf(),
@@ -342,6 +366,7 @@ impl DownloadEntry {
     }
 
     /// Whether this entry can be kept seeding from stored torrent bytes.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn can_seed_from_stored(&self, ctx: &ProfileContext) -> bool {
         can_seed_from_stored(ctx, self)
@@ -468,6 +493,8 @@ pub(crate) const fn should_prompt_after_completion(policy: SeedingPolicy, seedab
 
 #[must_use]
 pub(crate) fn can_seed_from_stored(ctx: &ProfileContext, entry: &DownloadEntry) -> bool {
+    #[cfg(all(test, feature = "vistora-tests"))]
+    observe(BlockingOp::CanSeedFromStored, &entry.id);
     seedable_torrent_summary(ctx, entry).is_some()
 }
 
@@ -530,6 +557,11 @@ pub(crate) struct LinkStartRequest<'a> {
 pub(crate) fn start_torrent(
     request: &TorrentStartRequest<'_>,
 ) -> std::result::Result<TorrentDownloadHandle, String> {
+    #[cfg(all(test, feature = "vistora-tests"))]
+    observe(
+        BlockingOp::StartTorrent,
+        &request.output_dir.to_string_lossy(),
+    );
     ensure_download_folder(request.output_dir)?;
     let options = TorrentDownloadOptions {
         output_dir: request.output_dir,
@@ -558,6 +590,8 @@ pub(crate) fn start_torrent(
 pub(crate) fn start_link(
     request: &LinkStartRequest<'_>,
 ) -> std::result::Result<LinkDownloadHandle, String> {
+    #[cfg(all(test, feature = "vistora-tests"))]
+    observe(BlockingOp::StartLink, &request.output_dir.to_string_lossy());
     ensure_download_folder(request.output_dir)?;
     let options = LinkDownloadOptions {
         output_dir: request.output_dir,
@@ -638,6 +672,11 @@ pub(crate) fn start_share_plan(
 pub(crate) fn start_stored_seed(
     request: &SeedStartRequest<'_>,
 ) -> std::result::Result<TorrentShareHandle, String> {
+    #[cfg(all(test, feature = "vistora-tests"))]
+    observe(
+        BlockingOp::StartStoredSeed,
+        &request.output_dir.to_string_lossy(),
+    );
     let options = ShareStartOptions {
         discovery: request.discovery.clone(),
         vpn_iface: request.vpn_iface,
@@ -648,245 +687,6 @@ pub(crate) fn start_stored_seed(
     };
     start_torrent_seed(request.torrent_bytes, request.output_dir, &options)
         .map_err(|error| error.to_string())
-}
-
-const TORRENT_STATE_PREFIX: &str = "vistora-torrent-";
-const TORRENT_STATE_SUFFIX: &str = ".torrent";
-
-fn torrent_state_file_name(entry_id: &str) -> String {
-    let safe = entry_id
-        .chars()
-        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
-        .take(48)
-        .collect::<String>();
-    let safe = if safe.is_empty() {
-        "entry".to_string()
-    } else {
-        safe
-    };
-    format!("{TORRENT_STATE_PREFIX}{safe}{TORRENT_STATE_SUFFIX}")
-}
-
-pub(crate) fn store_torrent_bytes(
-    ctx: &ProfileContext,
-    entry_id: &str,
-    bytes: &[u8],
-) -> std::result::Result<PathBuf, String> {
-    validate_torrent_bytes(bytes).map_err(|error| format!("Invalid torrent data: {error}"))?;
-    let path = guarded_profile_path(ctx, &torrent_state_file_name(entry_id))
-        .map_err(|error| error.to_string())?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("Could not create torrent state folder: {error}"))?;
-    }
-    playr::backend::util::atomic_write_unique(
-        &path,
-        bytes,
-        playr::backend::util::FileMode::OwnerOnly,
-    )
-    .map_err(|error| format!("Could not store .torrent: {error}"))?;
-    Ok(path)
-}
-
-fn validate_torrent_state_path(
-    ctx: &ProfileContext,
-    path: &Path,
-) -> std::result::Result<(), String> {
-    let state_dir = ctx.state_dir();
-    let Some(parent) = path.parent() else {
-        return Err("Refusing untrusted .torrent path".to_string());
-    };
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return Err("Refusing untrusted .torrent path".to_string());
-    };
-    if parent != state_dir
-        || !name.starts_with(TORRENT_STATE_PREFIX)
-        || !name.ends_with(TORRENT_STATE_SUFFIX)
-        || path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
-    {
-        return Err("Refusing untrusted .torrent path".to_string());
-    }
-    Ok(())
-}
-
-pub(crate) fn load_stored_torrent_bytes(
-    ctx: &ProfileContext,
-    path: &Path,
-) -> std::result::Result<Vec<u8>, String> {
-    validate_torrent_state_path(ctx, path)?;
-    let bytes = std::fs::read(path).map_err(|error| format!("Could not read .torrent: {error}"))?;
-    validate_torrent_bytes(&bytes)
-        .map_err(|error| format!("Stored .torrent is invalid: {error}"))?;
-    Ok(bytes)
-}
-
-pub(crate) fn remove_stored_torrent_bytes(
-    ctx: &ProfileContext,
-    path: &Path,
-) -> std::result::Result<(), String> {
-    validate_torrent_state_path(ctx, path)?;
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("Could not remove stored .torrent: {error}")),
-    }
-}
-
-pub(crate) fn remove_stored_torrent_for_id(
-    ctx: &ProfileContext,
-    entry_id: &str,
-) -> std::result::Result<(), String> {
-    let path = guarded_profile_path(ctx, &torrent_state_file_name(entry_id))
-        .map_err(|error| error.to_string())?;
-    remove_stored_torrent_bytes(ctx, &path)
-}
-
-pub(crate) fn cleanup_entry_torrent_state(ctx: &ProfileContext, entry: &DownloadEntry) {
-    let Some(path) = entry.session.torrent_path.as_deref() else {
-        return;
-    };
-    if let Err(error) = remove_stored_torrent_bytes(ctx, path) {
-        tracing::debug!(%error, download = %entry.id, "downloads: could not remove stored .torrent");
-    }
-}
-
-pub(crate) fn cleanup_orphan_torrent_files(ctx: &ProfileContext, entries: &[DownloadEntry]) {
-    let state_dir = ctx.state_dir();
-    let Ok(items) = std::fs::read_dir(&state_dir) else {
-        return;
-    };
-    for item in items.flatten() {
-        let file_name = item.file_name();
-        let Some(name) = file_name.to_str() else {
-            continue;
-        };
-        if !name.starts_with(TORRENT_STATE_PREFIX) || !name.ends_with(TORRENT_STATE_SUFFIX) {
-            continue;
-        }
-        let referenced = entries.iter().any(|entry| {
-            entry
-                .session
-                .torrent_path
-                .as_deref()
-                .and_then(Path::file_name)
-                .is_some_and(|referenced| referenced == file_name)
-        });
-        if referenced {
-            continue;
-        }
-        let path = item.path();
-        if let Err(error) = remove_stored_torrent_bytes(ctx, &path) {
-            tracing::debug!(%error, "downloads: could not remove orphan .torrent");
-        }
-    }
-}
-
-pub(crate) fn entry_torrent_bytes(
-    ctx: &ProfileContext,
-    entry: &DownloadEntry,
-    active_bytes: Option<Vec<u8>>,
-) -> std::result::Result<Vec<u8>, String> {
-    if let Some(path) = entry.session.torrent_path.as_deref() {
-        return load_stored_torrent_bytes(ctx, path);
-    }
-    if let Some(bytes) = active_bytes {
-        validate_torrent_bytes(&bytes)
-            .map_err(|error| format!("Torrent data is invalid: {error}"))?;
-        return Ok(bytes);
-    }
-    Err("No stored .torrent for this download yet".to_string())
-}
-
-pub(crate) fn export_torrent_file(
-    destination: &Path,
-    bytes: &[u8],
-) -> std::result::Result<(), ExportError> {
-    export_torrent_bytes(destination, bytes)
-}
-
-#[must_use]
-pub(crate) fn default_export_path(root: &Path, title: &str) -> PathBuf {
-    let stem = sanitize_folder_component(title);
-    for attempt in 1..=100_u32 {
-        let name = if attempt == 1 {
-            format!("{stem}.torrent")
-        } else {
-            format!("{stem}-{attempt}.torrent")
-        };
-        let candidate = root.join(name);
-        if std::fs::symlink_metadata(&candidate).is_err() {
-            return candidate;
-        }
-    }
-    root.join(format!("{stem}-{}.torrent", new_download_id()))
-}
-
-#[must_use]
-pub(crate) fn collect_regular_files(folder: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let mut stack = vec![folder.to_path_buf()];
-    while let Some(current) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&current) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if metadata.file_type().is_symlink() {
-                continue;
-            }
-            if metadata.is_dir() {
-                stack.push(path);
-            } else if metadata.is_file() {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
-    files
-}
-
-#[must_use]
-pub(crate) fn deletion_candidates(entry: &DownloadEntry) -> Vec<PathBuf> {
-    if let Some(path) = entry.completed_file() {
-        return vec![path.to_path_buf()];
-    }
-    matches!(
-        entry.status,
-        DownloadStatus::Paused { .. } | DownloadStatus::Failed { .. }
-    )
-    .then(|| collect_regular_files(&entry.folder))
-    .unwrap_or_default()
-}
-
-pub(crate) fn plan_entry_deletion(
-    root: &Path,
-    entry: &DownloadEntry,
-    protected: &[PathBuf],
-) -> std::result::Result<DeletionPlan, DeleteError> {
-    let candidates = deletion_candidates(entry);
-    plan_deletion(root, &entry.folder, &candidates, protected)
-}
-
-pub(crate) fn plan_listed_deletion(
-    root: &Path,
-    folder: &Path,
-    listed: &[PathBuf],
-    protected: &[PathBuf],
-) -> std::result::Result<DeletionPlan, DeleteError> {
-    plan_deletion(root, folder, listed, protected)
-}
-
-pub(crate) fn execute_entry_deletion(
-    plan: &DeletionPlan,
-) -> std::result::Result<usize, DeleteError> {
-    execute_deletion(plan)
 }
 
 #[must_use]
@@ -1042,7 +842,7 @@ fn url_title_parts(url: &str) -> (String, Option<u32>, Option<u32>, Option<Strin
     (title, season, episode, label)
 }
 
-fn looks_like_local_input(trimmed: &str) -> bool {
+fn looks_like_local_syntax(trimmed: &str) -> bool {
     let path = Path::new(trimmed);
     path.is_absolute()
         || trimmed.starts_with("~/")
@@ -1050,11 +850,22 @@ fn looks_like_local_input(trimmed: &str) -> bool {
         || trimmed.contains('/')
         || trimmed.contains('\\')
         || playr::backend::media::is_direct_media(trimmed)
-        || playr::backend::media::is_existing_path(trimmed)
+}
+
+fn looks_like_local_input(trimmed: &str) -> bool {
+    looks_like_local_syntax(trimmed) || existing_local_path(trimmed)
+}
+
+fn existing_local_path(trimmed: &str) -> bool {
+    #[cfg(all(test, feature = "vistora-tests"))]
+    observe(BlockingOp::ExistingPathProbe, trimmed);
+    playr::backend::media::is_existing_path(trimmed)
 }
 
 #[must_use]
 pub(crate) fn classify_download_input(raw: &str) -> Option<ClassifiedDownload> {
+    #[cfg(all(test, feature = "vistora-tests"))]
+    observe(BlockingOp::ClassifyInput, raw);
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -1119,8 +930,30 @@ fn title_download_query(title: &str, label: Option<&str>) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+enum LocalInputCheck {
+    SyntaxOnly,
+    ExistingPath,
+}
+
+impl LocalInputCheck {
+    fn looks_local(self, target: &str) -> bool {
+        match self {
+            Self::SyntaxOnly => looks_like_local_syntax(target),
+            Self::ExistingPath => looks_like_local_input(target),
+        }
+    }
+}
+
 #[must_use]
 pub(crate) fn media_download_plan(media: &MediaRef) -> Option<MediaDownloadPlan> {
+    media_download_plan_with(media, LocalInputCheck::ExistingPath)
+}
+
+fn media_download_plan_with(
+    media: &MediaRef,
+    local_check: LocalInputCheck,
+) -> Option<MediaDownloadPlan> {
     if matches!(media.kind, MediaKind::LocalVideo | MediaKind::LocalAudio)
         || media.source_label == "Local Library"
     {
@@ -1172,7 +1005,7 @@ pub(crate) fn media_download_plan(media: &MediaRef) -> Option<MediaDownloadPlan>
                 },
             ));
         }
-        if looks_like_local_input(target) {
+        if local_check.looks_local(target) {
             return None;
         }
         let base = if title_field.is_empty() {
@@ -1199,5 +1032,5 @@ pub(crate) fn media_download_plan(media: &MediaRef) -> Option<MediaDownloadPlan>
 
 #[must_use]
 pub(crate) fn media_can_download(media: &MediaRef) -> bool {
-    media_download_plan(media).is_some()
+    media_download_plan_with(media, LocalInputCheck::SyntaxOnly).is_some()
 }

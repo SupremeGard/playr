@@ -2,41 +2,49 @@ use std::path::Path;
 
 use gpui_kit::Context;
 
+use crate::services::ProfileContext;
 use crate::services::downloads_service::{
-    self, SeedStartRequest, SeedingDecision, SeedingPolicy, ShareHandle, ShareState,
+    self, SeedStartFailure, SeedStartOutcome, SeedStartRequest, SeedStartSubmission,
+    SeedingDecision, SeedingPolicy, ShareHandle, ShareState,
 };
 use crate::services::settings_service;
-use crate::state::downloads_state::{DownloadKind, DownloadStatus, can_pause_status};
+use crate::state::downloads_state::{
+    DownloadEntry, DownloadKind, DownloadStatus, can_pause_status,
+};
 
 use super::VistoraView;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SeedStartIntent {
+    Auto,
+    AcceptPrompt,
+    ResumePaused,
+}
+
+struct SeedStartContext {
+    id: String,
+    intent: SeedStartIntent,
+    expected_ctx: Option<ProfileContext>,
+}
+
+struct CompletedSeedContext {
+    id: String,
+    policy: SeedingPolicy,
+    expected_ctx: ProfileContext,
+}
+
 impl VistoraView {
     pub(super) fn accept_seeding_prompt(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
-            return;
-        };
-        let Some(profile_ctx) = self.profile_ctx().cloned() else {
-            return;
-        };
-        if !entry.can_seed_from_stored(&profile_ctx) {
-            self.set_status_error(
-                "Couldn't seed this download: its .torrent or files are missing",
-                cx,
-            );
-            if let Some(entry) = self.downloads_ctl.entry_mut(id) {
-                entry.seeding_prompt = false;
-            }
-            self.persist_downloads(cx);
-            cx.notify();
+        if self.downloads_ctl.entry(id).is_none() || self.profile_ctx().is_none() {
             return;
         }
         if let Some(entry) = self.downloads_ctl.entry_mut(id) {
             entry.seeding_prompt = false;
         }
-        if self.start_stored_seed(id, cx) {
+        self.persist_downloads(cx);
+        if self.start_stored_seed_with_intent(id, SeedStartIntent::AcceptPrompt, cx) {
             self.ensure_download_poll(cx);
         }
-        self.persist_downloads(cx);
         cx.notify();
     }
 
@@ -49,6 +57,15 @@ impl VistoraView {
     }
 
     pub(super) fn start_stored_seed(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        self.start_stored_seed_with_intent(id, SeedStartIntent::Auto, cx)
+    }
+
+    pub(super) fn start_stored_seed_with_intent(
+        &mut self,
+        id: &str,
+        intent: SeedStartIntent,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.downloads_runtime.has_seed(id) {
             return true;
         }
@@ -58,56 +75,115 @@ impl VistoraView {
         let Some(profile_ctx) = self.profile_ctx().cloned() else {
             return false;
         };
-        if !entry.can_seed_from_stored(&profile_ctx) {
-            return false;
-        }
-        let Some(torrent_path) = entry.session.torrent_path.clone() else {
-            return false;
-        };
-        let bytes = match downloads_service::load_stored_torrent_bytes(&profile_ctx, &torrent_path)
-        {
-            Ok(bytes) => bytes,
-            Err(message) => {
-                self.set_status_error(format!("Couldn't seed: {message}"), cx);
-                return false;
-            }
-        };
         let discovery = settings_service::effective_torrent_discovery_config(
             self.profile_ctx(),
             self.settings_ctl.settings.torrent_discovery,
         );
         let vpn_iface = self.settings_ctl.settings.vpn_iface.clone();
         let (download_limit_bps, upload_limit_bps) = self.limit_options();
-        match downloads_service::start_stored_seed(&SeedStartRequest {
-            torrent_bytes: &bytes,
-            output_dir: &entry.folder,
-            discovery,
-            vpn_iface: vpn_iface.as_deref(),
-            download_limit_bps,
-            upload_limit_bps,
-        }) {
-            Ok(handle) => {
-                if !self
-                    .downloads_runtime
-                    .insert_seed(id.to_string(), ShareHandle::Engine(handle))
-                {
-                    return false;
-                }
-                if let Some(entry) = self.downloads_ctl.entry_mut(id) {
-                    entry.seeding_prompt = false;
-                    entry.session.was_seeding = true;
-                    entry.status = DownloadStatus::Checking {
-                        progress_bytes: 0,
-                        total_bytes: entry.session.file_len.unwrap_or(0),
-                    };
-                }
+        let context = SeedStartContext {
+            id: id.to_string(),
+            intent,
+            expected_ctx: Some(profile_ctx.clone()),
+        };
+        let job_ctx = profile_ctx.clone();
+        let job = move || {
+            let Some(torrent_path) = entry.session.torrent_path.clone() else {
+                return Err(SeedStartFailure::NotEligible);
+            };
+            if !downloads_service::can_seed_from_stored(&job_ctx, &entry) {
+                return Err(SeedStartFailure::NotEligible);
+            }
+            let bytes = downloads_service::load_stored_torrent_bytes(&job_ctx, &torrent_path)
+                .map_err(SeedStartFailure::Failed)?;
+            let request = SeedStartRequest {
+                torrent_bytes: &bytes,
+                output_dir: &entry.folder,
+                discovery,
+                vpn_iface: vpn_iface.as_deref(),
+                download_limit_bps,
+                upload_limit_bps,
+            };
+            downloads_service::start_stored_seed(&request)
+                .map(ShareHandle::Engine)
+                .map_err(SeedStartFailure::Failed)
+        };
+        match self.downloads_runtime.spawn_seed_start(id.to_string(), job) {
+            SeedStartSubmission::AlreadyRunning | SeedStartSubmission::AlreadyStarting => true,
+            SeedStartSubmission::Unavailable => false,
+            SeedStartSubmission::Submitted(done) => {
+                super::ops::spawn_completion(cx, done, move |view, outcome, cx| {
+                    view.finish_stored_seed(context, outcome, cx);
+                });
                 true
             }
-            Err(message) => {
-                self.set_status_error(format!("Couldn't seed: {message}"), cx);
-                false
-            }
         }
+    }
+
+    fn finish_stored_seed(
+        &mut self,
+        context: SeedStartContext,
+        outcome: SeedStartOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profile_ctx() != context.expected_ctx.as_ref() {
+            if matches!(outcome, SeedStartOutcome::Started) {
+                let _ = self.downloads_runtime.stop_seed(&context.id);
+            }
+            return;
+        }
+        match outcome {
+            SeedStartOutcome::Started => self.finish_seed_started(&context.id, cx),
+            SeedStartOutcome::NotEligible => self.finish_seed_not_eligible(context, cx),
+            SeedStartOutcome::Failed(message) => {
+                self.set_status_error(format!("Couldn't seed: {message}"), cx);
+                if context.intent == SeedStartIntent::ResumePaused {
+                    self.fallback_resume_download(&context.id, cx);
+                }
+                cx.notify();
+            }
+            SeedStartOutcome::Discarded => {}
+        }
+    }
+
+    fn finish_seed_started(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.downloads_ctl.entry(id).is_none() || !self.downloads_runtime.has_seed(id) {
+            let _ = self.downloads_runtime.stop_seed(id);
+            return;
+        }
+        if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+            entry.seeding_prompt = false;
+            entry.session.was_seeding = true;
+            entry.status = DownloadStatus::Checking {
+                progress_bytes: 0,
+                total_bytes: entry.session.file_len.unwrap_or(0),
+            };
+        }
+        self.ensure_download_poll(cx);
+        self.persist_downloads(cx);
+        cx.notify();
+    }
+
+    fn finish_seed_not_eligible(&mut self, context: SeedStartContext, cx: &mut Context<Self>) {
+        match context.intent {
+            SeedStartIntent::AcceptPrompt => {
+                self.set_status_error(
+                    "Couldn't seed this download: its .torrent or files are missing",
+                    cx,
+                );
+                self.persist_downloads(cx);
+                cx.notify();
+            }
+            SeedStartIntent::ResumePaused => self.fallback_resume_download(&context.id, cx),
+            SeedStartIntent::Auto => {}
+        }
+    }
+
+    fn fallback_resume_download(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.restart_download(id, cx);
+        self.ensure_download_poll(cx);
+        self.persist_downloads(cx);
+        cx.notify();
     }
 
     pub(super) fn pause_all_downloads(&mut self, cx: &mut Context<Self>) {
@@ -320,16 +396,12 @@ impl VistoraView {
                     entry.seeding_prompt = false;
                 }
             }
-            let Some(profile_ctx) = self.profile_ctx().cloned() else {
-                return;
-            };
             let ids: Vec<String> = self
                 .downloads_ctl
                 .entries
                 .iter()
                 .filter(|entry| {
                     entry.kind == DownloadKind::Torrent
-                        && entry.can_seed_from_stored(&profile_ctx)
                         && matches!(
                             entry.status,
                             DownloadStatus::Completed { .. } | DownloadStatus::Paused { .. }
@@ -343,41 +415,117 @@ impl VistoraView {
                 let _ = self.start_stored_seed(&id, cx);
             }
         } else {
-            let seeding_ids: Vec<String> = self
-                .downloads_runtime
-                .active_ids()
-                .into_iter()
-                .filter(|id| {
-                    self.downloads_ctl
-                        .entry(id)
-                        .is_some_and(|entry| matches!(entry.status, DownloadStatus::Seeding { .. }))
-                })
-                .collect();
-            for id in seeding_ids {
-                self.downloads_runtime.stop_active_seeding(&id);
-            }
-            let seed_ids = self.downloads_runtime.seed_ids();
-            for id in seed_ids {
-                self.downloads_runtime.stop_seed(&id);
-                if let Some(entry) = self.downloads_ctl.entry_mut(&id)
-                    && let Some(path) = entry.session.completed_path.clone()
-                {
-                    entry.status = DownloadStatus::Completed { path };
-                }
-            }
-            let profile_ctx = self.profile_ctx().cloned();
-            for entry in &mut self.downloads_ctl.entries {
-                if entry.kind != DownloadKind::Torrent {
-                    continue;
-                }
-                let seedable = profile_ctx
-                    .as_ref()
-                    .is_some_and(|ctx| entry.can_seed_from_stored(ctx));
-                entry.seeding_prompt = decision == SeedingDecision::Prompt && seedable;
-            }
+            self.stop_seeding_for_policy(cx);
+            self.apply_policy_prompts(policy, cx);
         }
         self.ensure_download_poll(cx);
         self.persist_downloads(cx);
+    }
+
+    fn stop_seeding_for_policy(&mut self, cx: &mut Context<Self>) {
+        let seeding_ids: Vec<String> = self
+            .downloads_runtime
+            .active_ids()
+            .into_iter()
+            .filter(|id| {
+                self.downloads_ctl
+                    .entry(id)
+                    .is_some_and(|entry| matches!(entry.status, DownloadStatus::Seeding { .. }))
+            })
+            .collect();
+        for id in seeding_ids {
+            self.downloads_runtime.stop_active_seeding(&id);
+        }
+        self.downloads_runtime.cancel_pending_seed_starts();
+        let seed_ids = self.downloads_runtime.seed_ids();
+        for id in seed_ids {
+            self.downloads_runtime.stop_seed(&id);
+            if let Some(entry) = self.downloads_ctl.entry_mut(&id)
+                && let Some(path) = entry.session.completed_path.clone()
+            {
+                entry.status = DownloadStatus::Completed { path };
+            }
+        }
+        cx.notify();
+    }
+
+    fn apply_policy_prompts(&mut self, policy: SeedingPolicy, cx: &mut Context<Self>) {
+        if policy.decision() != SeedingDecision::Prompt {
+            for entry in &mut self.downloads_ctl.entries {
+                if entry.kind == DownloadKind::Torrent {
+                    entry.seeding_prompt = false;
+                }
+            }
+            return;
+        }
+        let Some(profile_ctx) = self.profile_ctx().cloned() else {
+            for entry in &mut self.downloads_ctl.entries {
+                if entry.kind == DownloadKind::Torrent {
+                    entry.seeding_prompt = false;
+                }
+            }
+            return;
+        };
+        let entries: Vec<DownloadEntry> = self
+            .downloads_ctl
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == DownloadKind::Torrent)
+            .cloned()
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        let expected_ctx = profile_ctx.clone();
+        let job = move || {
+            entries
+                .into_iter()
+                .map(|entry| {
+                    let seedable = downloads_service::can_seed_from_stored(&profile_ctx, &entry);
+                    (entry.id, seedable)
+                })
+                .collect::<Vec<_>>()
+        };
+        let _ = super::ops::spawn_download_job(
+            &self.downloads_runtime,
+            cx,
+            job,
+            move |view, results, cx| {
+                view.finish_policy_prompts(expected_ctx, policy, results, cx);
+            },
+        );
+    }
+
+    fn finish_policy_prompts(
+        &mut self,
+        expected_ctx: ProfileContext,
+        policy: SeedingPolicy,
+        results: Vec<(String, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profile_ctx() != Some(&expected_ctx)
+            || self.settings_ctl.settings.seeding_policy != policy
+        {
+            return;
+        }
+        let mut changed = false;
+        for (id, seedable) in results {
+            let Some(entry) = self.downloads_ctl.entry_mut(&id) else {
+                continue;
+            };
+            if entry.kind != DownloadKind::Torrent {
+                continue;
+            }
+            let prompt = policy.decision() == SeedingDecision::Prompt && seedable;
+            if entry.seeding_prompt != prompt {
+                entry.seeding_prompt = prompt;
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist_downloads(cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn handle_completed_torrent_seeding(
@@ -391,15 +539,69 @@ impl VistoraView {
         let Some(profile_ctx) = self.profile_ctx().cloned() else {
             return false;
         };
-        let policy = self.settings_ctl.settings.seeding_policy;
-        let seedable = downloads_service::can_seed_from_stored(&profile_ctx, &entry);
-        match policy.decision() {
+        if !self
+            .downloads_ctl
+            .pending_completed_seed_checks
+            .insert(id.to_string())
+        {
+            return false;
+        }
+        let context = CompletedSeedContext {
+            id: id.to_string(),
+            policy: self.settings_ctl.settings.seeding_policy,
+            expected_ctx: profile_ctx.clone(),
+        };
+        let job = move || downloads_service::can_seed_from_stored(&profile_ctx, &entry);
+        let scheduled = super::ops::spawn_download_job(
+            &self.downloads_runtime,
+            cx,
+            job,
+            move |view, seedable, cx| {
+                view.finish_completed_torrent_seeding(context, seedable, cx);
+            },
+        );
+        if !scheduled {
+            self.downloads_ctl.pending_completed_seed_checks.remove(id);
+        }
+        false
+    }
+
+    fn finish_completed_torrent_seeding(
+        &mut self,
+        context: CompletedSeedContext,
+        seedable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.downloads_ctl
+            .pending_completed_seed_checks
+            .remove(&context.id);
+        if self.profile_ctx() != Some(&context.expected_ctx)
+            || self.settings_ctl.settings.seeding_policy != context.policy
+            || self.downloads_ctl.entry(&context.id).is_none()
+        {
+            return;
+        }
+        match context.policy.decision() {
             SeedingDecision::Prompt => {
-                let prompt = downloads_service::should_prompt_after_completion(policy, seedable);
-                self.set_seeding_prompt(id, prompt)
+                let prompt =
+                    downloads_service::should_prompt_after_completion(context.policy, seedable);
+                if self.set_seeding_prompt(&context.id, prompt) {
+                    self.persist_downloads(cx);
+                    cx.notify();
+                }
             }
-            SeedingDecision::Seed => seedable && self.start_stored_seed(id, cx),
-            SeedingDecision::Stop => self.set_seeding_prompt(id, false),
+            SeedingDecision::Seed => {
+                if seedable && self.start_stored_seed(&context.id, cx) {
+                    self.persist_downloads(cx);
+                    cx.notify();
+                }
+            }
+            SeedingDecision::Stop => {
+                if self.set_seeding_prompt(&context.id, false) {
+                    self.persist_downloads(cx);
+                    cx.notify();
+                }
+            }
         }
     }
 

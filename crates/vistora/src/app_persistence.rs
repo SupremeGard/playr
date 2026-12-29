@@ -4,12 +4,12 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::{AppContext as _, Context, Entity, Subscription};
 
 use super::app::VistoraView;
+use super::app_downloads::flush_downloads_snapshot;
 use super::components::states::LoadState;
 use super::persistence::{
     FlushMode, PersistErrorReport, PersistKey, PersistPayload, PersistQueue, register_quit_flush,
 };
 use super::services::catalog_service::{CatalogFilters, remove_filter_preset};
-use super::services::downloads_service;
 use super::services::error::ServiceError;
 use super::services::profile_service;
 use super::services::ratings_service::{self, RatingChange, RatingValue};
@@ -27,7 +27,7 @@ impl VistoraView {
         (queue, quit_subscription)
     }
 
-    fn schedule_state_write(
+    pub(crate) fn schedule_state_write(
         &self,
         cx: &mut Context<Self>,
         ctx: &ProfileContext,
@@ -139,6 +139,9 @@ impl VistoraView {
             PersistErrorReport::SettingsForm => {
                 self.set_status_error(format!("Couldn’t save settings: {message}"), cx);
             }
+            PersistErrorReport::Downloads => {
+                self.set_status_error(format!("Couldn't save downloads: {message}"), cx);
+            }
             PersistErrorReport::Flush => {
                 self.set_status_error(format!("Couldn’t save pending changes: {message}"), cx);
             }
@@ -188,16 +191,17 @@ impl VistoraView {
                     runtime.shutdown().await;
                     #[cfg(not(all(test, feature = "vistora-tests")))]
                     runtime.shutdown().wait();
-                    if !writes_blocked
+                    if mode == FlushMode::Write
                         && let Some(ctx) = profile_ctx.as_ref()
-                        && let Err(error) = downloads_service::save(ctx, &entries)
+                        && let Some((report, message)) =
+                            flush_downloads_snapshot(&queue, ctx, entries)
                     {
                         tracing::warn!(
-                            %error,
-                            "profile switch aborted: downloads save failed"
+                            ?report,
+                            "profile switch aborted: downloads save failed: {message}"
                         );
                         return Err(ServiceError::External(format!(
-                            "Could not save downloads before switching profiles: {error}. The switch was cancelled; try again."
+                            "Could not save downloads before switching profiles: {message}. The switch was cancelled; try again."
                         )));
                     }
                     profile_service::set_default(root.as_deref(), &slug)

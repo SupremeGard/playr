@@ -63,6 +63,7 @@ impl PersistQueue {
                 let slot = state.slots.get_mut(&key).expect("pending slot exists");
                 let job = slot.pending.take().expect("pending job exists");
                 slot.in_flight = Some(job.generation);
+                slot.worker_active = false;
                 drop(state);
                 job
             };

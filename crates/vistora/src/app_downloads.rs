@@ -1,10 +1,13 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::{AppContext as _, Context, Window};
+use gpui_kit::component::input::InputState;
+use gpui_kit::{AppContext as _, Context, Entity, Window};
 
 use super::app::VistoraView;
+use super::persistence::{PersistErrorReport, PersistPayload, PersistQueue};
 use super::services::MediaRef;
+use super::services::ProfileContext;
 use super::services::downloads_service::{
     self, ClassifiedDownload, DownloadInputKind, DownloadRuntime, EntryCleanup,
     MediaDownloadSource, SeedingPolicy, TorrentSessionMeta,
@@ -15,9 +18,11 @@ use super::state::downloads_state::{
 };
 
 mod actions;
+mod ops;
 mod poll;
 mod seeding;
 mod share;
+pub(crate) use ops::flush_downloads_snapshot;
 #[cfg(all(test, feature = "vistora-tests"))]
 pub(crate) mod test_support;
 #[cfg(all(test, feature = "vistora-tests"))]
@@ -38,9 +43,29 @@ struct NewDownload {
     poster_path: Option<PathBuf>,
 }
 
-enum DownloadAddOutcome {
-    Started { title: String },
-    Failed { title: String, message: String },
+#[derive(Clone, Copy)]
+pub(super) enum AddNotice {
+    Input,
+    Toast,
+}
+
+struct LoadedEntry {
+    entry: DownloadEntry,
+    folder_exists: bool,
+    seedable: bool,
+}
+
+struct LoadedDownloads {
+    root: PathBuf,
+    label: String,
+    entries: Vec<LoadedEntry>,
+}
+
+struct AddContext {
+    id: String,
+    title: String,
+    notice: AddNotice,
+    expected_ctx: Option<ProfileContext>,
 }
 
 impl VistoraView {
@@ -52,104 +77,127 @@ impl VistoraView {
             return;
         };
         let expected_ctx = ctx.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let (root, label, entries) = cx
-                .background_spawn(async move {
-                    let (root, label) = downloads_service::download_root_and_label();
-                    let entries = downloads_service::load(&ctx);
-                    downloads_service::cleanup_orphan_torrent_files(&ctx, &entries);
-                    (root, label, entries)
+        let job = move || {
+            let (root, label) = downloads_service::download_root_and_label();
+            let entries = downloads_service::load(&ctx);
+            downloads_service::cleanup_orphan_torrent_files(&ctx, &entries);
+            let entries = entries
+                .into_iter()
+                .map(|entry| {
+                    let folder_exists = downloads_service::folder_is_dir(&entry.folder);
+                    let seedable = entry.kind == DownloadKind::Torrent
+                        && matches!(
+                            entry.status,
+                            DownloadStatus::Completed { .. } | DownloadStatus::Paused { .. }
+                        )
+                        && downloads_service::can_seed_from_stored(&ctx, &entry);
+                    LoadedEntry {
+                        entry,
+                        folder_exists,
+                        seedable,
+                    }
                 })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                if view.profile_ctx() != Some(&expected_ctx) {
-                    return;
-                }
-                view.downloads_ctl.download_root = root;
-                view.downloads_ctl.download_dir_label = label;
-                let policy = view.settings_ctl.settings.seeding_policy;
-                view.downloads_ctl.applied_seeding_policy = policy;
-                let mut auto_resume = Vec::new();
-                let mut loaded_ids = Vec::new();
-                let mut folder_missing = false;
-                for mut entry in entries {
-                    let inserted = view.downloads_ctl.entry(&entry.id).is_none();
-                    let should_resume = inserted
-                        && entry.session.resume_on_load
-                        && entry.kind == DownloadKind::Torrent;
-                    entry.session.resume_on_load = false;
-                    if should_resume {
-                        if entry.folder.is_dir() {
-                            auto_resume.push(entry.id.clone());
-                        } else {
-                            entry.status = DownloadStatus::Failed {
-                                message: "Download folder missing; Retry to recreate it"
-                                    .to_string(),
-                            };
-                            folder_missing = true;
-                        }
-                    }
-                    if inserted {
-                        loaded_ids.push(entry.id.clone());
-                        view.downloads_ctl.entries.push(entry);
-                    }
-                }
-                let (auto_seed, seeding_changed) =
-                    view.prepare_loaded_seeding(&expected_ctx, policy, loaded_ids);
-                let had_auto_resume = !auto_resume.is_empty();
-                let mut persist_after_load = folder_missing || seeding_changed;
-                for id in auto_resume {
-                    let started = view.restart_download(&id, cx);
-                    if !started
-                        && let Some(entry) = view.downloads_ctl.entry_mut(&id)
-                        && !matches!(entry.status, DownloadStatus::Failed { .. })
-                    {
-                        entry.status = DownloadStatus::Failed {
-                            message: "Download could not resume automatically; Retry to try again"
-                                .to_string(),
-                        };
-                    }
-                    persist_after_load = true;
-                }
-                for id in auto_seed {
-                    if view.start_stored_seed(&id, cx) {
-                        persist_after_load = true;
-                    }
-                }
-                if had_auto_resume || view.has_download_work() {
-                    view.ensure_download_poll(cx);
-                }
-                if persist_after_load {
-                    view.persist_downloads(cx);
-                }
-                cx.notify();
+                .collect();
+            LoadedDownloads {
+                root,
+                label,
+                entries,
+            }
+        };
+        let _ =
+            ops::spawn_download_job(&self.downloads_runtime, cx, job, move |view, loaded, cx| {
+                view.finish_load_downloads(&expected_ctx, loaded, cx);
             });
-        });
-        task.detach();
     }
 
-    fn prepare_loaded_seeding(
+    fn finish_load_downloads(
         &mut self,
-        ctx: &super::services::ProfileContext,
+        expected_ctx: &ProfileContext,
+        loaded: LoadedDownloads,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profile_ctx() != Some(expected_ctx) {
+            return;
+        }
+        self.downloads_ctl.download_root = loaded.root;
+        self.downloads_ctl.download_dir_label = loaded.label;
+        let policy = self.settings_ctl.settings.seeding_policy;
+        self.downloads_ctl.applied_seeding_policy = policy;
+        let mut auto_resume = Vec::new();
+        let mut loaded_ids = Vec::new();
+        let mut folder_missing = false;
+        for loaded_entry in loaded.entries {
+            let LoadedEntry {
+                mut entry,
+                folder_exists,
+                seedable,
+            } = loaded_entry;
+            let inserted = self.downloads_ctl.entry(&entry.id).is_none();
+            let should_resume =
+                inserted && entry.session.resume_on_load && entry.kind == DownloadKind::Torrent;
+            entry.session.resume_on_load = false;
+            if should_resume {
+                if folder_exists {
+                    auto_resume.push(entry.id.clone());
+                } else {
+                    entry.status = DownloadStatus::Failed {
+                        message: "Download folder missing; Retry to recreate it".to_string(),
+                    };
+                    folder_missing = true;
+                }
+            }
+            if inserted {
+                loaded_ids.push((entry.id.clone(), seedable));
+                self.downloads_ctl.entries.push(entry);
+            }
+        }
+        let (auto_seed, seeding_changed) = self.apply_loaded_seeding(policy, &loaded_ids);
+        let had_auto_resume = !auto_resume.is_empty();
+        let mut persist_after_load = folder_missing || seeding_changed;
+        for id in auto_resume {
+            let started = self.restart_download(&id, cx);
+            if !started
+                && let Some(entry) = self.downloads_ctl.entry_mut(&id)
+                && !matches!(entry.status, DownloadStatus::Failed { .. })
+            {
+                entry.status = DownloadStatus::Failed {
+                    message: "Download could not resume automatically; Retry to try again"
+                        .to_string(),
+                };
+            }
+            persist_after_load = true;
+        }
+        for id in auto_seed {
+            if self.start_stored_seed(&id, cx) {
+                persist_after_load = true;
+            }
+        }
+        if had_auto_resume || self.has_download_work() {
+            self.ensure_download_poll(cx);
+        }
+        if persist_after_load {
+            self.persist_downloads(cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_loaded_seeding(
+        &mut self,
         policy: SeedingPolicy,
-        loaded_ids: Vec<String>,
+        loaded_ids: &[(String, bool)],
     ) -> (Vec<String>, bool) {
         let mut auto_seed = Vec::new();
         let mut seeding_changed = false;
-        for id in loaded_ids {
-            let Some(mut entry) = self.downloads_ctl.entry(&id).cloned() else {
+        for (id, seedable) in loaded_ids {
+            let Some(mut entry) = self.downloads_ctl.entry(id).cloned() else {
                 continue;
             };
             if entry.kind != DownloadKind::Torrent {
                 continue;
             }
-            let seedable = matches!(
-                entry.status,
-                DownloadStatus::Completed { .. } | DownloadStatus::Paused { .. }
-            ) && downloads_service::can_seed_from_stored(ctx, &entry);
             let action = downloads_service::loaded_seeding_action(
                 policy,
-                seedable,
+                *seedable,
                 entry.session.was_seeding,
                 entry.seeding_prompt,
             );
@@ -160,21 +208,50 @@ impl VistoraView {
             if update.should_start {
                 auto_seed.push(id.clone());
             }
-            if let Some(current) = self.downloads_ctl.entry_mut(&id) {
+            if let Some(current) = self.downloads_ctl.entry_mut(id) {
                 *current = entry;
             }
         }
         (auto_seed, seeding_changed)
     }
 
-    pub(crate) fn submit_download_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn submit_download_input(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.profiles_ctl.writes_blocked() {
             return;
         }
         let input = self.downloads_ctl.add_input.clone();
         let raw = Self::raw_input_value(&input, cx);
         let trimmed = raw.trim();
-        let Some(classified) = downloads_service::classify_download_input(trimmed) else {
+        if trimmed.is_empty() {
+            self.downloads_ctl.add_error = Some(EMPTY_INPUT_ERROR.to_string());
+            cx.notify();
+            return;
+        }
+        let expected_ctx = self.profile_ctx().cloned();
+        let query = trimmed.to_string();
+        let job = move || downloads_service::classify_download_input(&query);
+        let input_for_callback = input.clone();
+        let _ = ops::spawn_download_window_job(
+            &self.downloads_runtime,
+            cx,
+            job,
+            move |view, classified, window, cx| {
+                if view.profile_ctx() != expected_ctx.as_ref() {
+                    return;
+                }
+                view.finish_submit_classification(classified, &input_for_callback, window, cx);
+            },
+        );
+    }
+
+    fn finish_submit_classification(
+        &mut self,
+        classified: Option<ClassifiedDownload>,
+        input: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(classified) = classified else {
             self.downloads_ctl.add_error = Some(EMPTY_INPUT_ERROR.to_string());
             cx.notify();
             return;
@@ -188,19 +265,9 @@ impl VistoraView {
         let Some(new_download) = new_download_from_classified(classified) else {
             return;
         };
-        let outcome = self.add_new_download(new_download, cx);
-        match outcome {
-            DownloadAddOutcome::Started { title } => {
-                self.downloads_ctl.add_error = None;
-                Self::clear_input(&input, window, cx);
-                self.set_status(format!("Download started · {title}"), cx);
-            }
-            DownloadAddOutcome::Failed { title, message } => {
-                self.downloads_ctl.add_error = Some(message.clone());
-                Self::clear_input(&input, window, cx);
-                self.set_status_error(format!("Couldn't start “{title}”: {message}"), cx);
-            }
-        }
+        self.downloads_ctl.add_error = None;
+        Self::clear_input(input, window, cx);
+        self.add_new_download(new_download, AddNotice::Input, cx);
         cx.notify();
     }
 
@@ -217,17 +284,30 @@ impl VistoraView {
         if trimmed.is_empty() || !downloads_service::is_download_direct(trimmed) {
             return;
         }
-        let Some(classified) = downloads_service::classify_download_input(trimmed) else {
-            return;
-        };
-        if matches!(classified.kind, DownloadInputKind::LocalFile) {
-            return;
-        }
-        let Some(new_download) = new_download_from_classified(classified) else {
-            return;
-        };
-        let outcome = self.add_new_download(new_download, cx);
-        self.toast_download_outcome(outcome, cx);
+        let expected_ctx = self.profile_ctx().cloned();
+        let query = trimmed.to_string();
+        let job = move || downloads_service::classify_download_input(&query);
+        let _ = ops::spawn_download_job(
+            &self.downloads_runtime,
+            cx,
+            job,
+            move |view, classified, cx| {
+                if view.profile_ctx() != expected_ctx.as_ref() {
+                    return;
+                }
+                let Some(classified) = classified else {
+                    return;
+                };
+                if matches!(classified.kind, DownloadInputKind::LocalFile) {
+                    return;
+                }
+                let Some(new_download) = new_download_from_classified(classified) else {
+                    return;
+                };
+                view.add_new_download(new_download, AddNotice::Toast, cx);
+                cx.notify();
+            },
+        );
         self.dismiss_header_search(window, cx);
         cx.notify();
     }
@@ -241,44 +321,43 @@ impl VistoraView {
         if self.profiles_ctl.pin_locked() || self.profiles_ctl.writes_blocked() {
             return;
         }
-        let Some(plan) = downloads_service::media_download_plan(media) else {
-            return;
-        };
-        let (origin, kind) = match plan.source {
-            MediaDownloadSource::Magnet { magnet } => {
-                (DownloadOrigin::Magnet { magnet }, DownloadKind::Torrent)
+        let media = media.clone();
+        let expected_ctx = self.profile_ctx().cloned();
+        let poster_path = media.poster_path.clone();
+        let job = move || downloads_service::media_download_plan(&media);
+        let _ = ops::spawn_download_job(&self.downloads_runtime, cx, job, move |view, plan, cx| {
+            if view.profile_ctx() != expected_ctx.as_ref() {
+                return;
             }
-            MediaDownloadSource::Link { url } => (DownloadOrigin::Link { url }, DownloadKind::Link),
-            MediaDownloadSource::Title { query } => {
-                (DownloadOrigin::Title { query }, DownloadKind::Torrent)
-            }
-        };
-        let new_download = NewDownload {
-            title: plan.title,
-            origin,
-            kind,
-            season: plan.season,
-            episode: plan.episode,
-            episode_label: plan.episode_label,
-            poster_path: media.poster_path.clone(),
-        };
-        let outcome = self.add_new_download(new_download, cx);
-        self.toast_download_outcome(outcome, cx);
-        cx.notify();
+            let Some(plan) = plan else {
+                return;
+            };
+            let (origin, kind) = match plan.source {
+                MediaDownloadSource::Magnet { magnet } => {
+                    (DownloadOrigin::Magnet { magnet }, DownloadKind::Torrent)
+                }
+                MediaDownloadSource::Link { url } => {
+                    (DownloadOrigin::Link { url }, DownloadKind::Link)
+                }
+                MediaDownloadSource::Title { query } => {
+                    (DownloadOrigin::Title { query }, DownloadKind::Torrent)
+                }
+            };
+            let new_download = NewDownload {
+                title: plan.title,
+                origin,
+                kind,
+                season: plan.season,
+                episode: plan.episode,
+                episode_label: plan.episode_label,
+                poster_path,
+            };
+            view.add_new_download(new_download, AddNotice::Toast, cx);
+            cx.notify();
+        });
     }
 
-    fn toast_download_outcome(&mut self, outcome: DownloadAddOutcome, cx: &mut Context<Self>) {
-        match outcome {
-            DownloadAddOutcome::Started { title } => {
-                self.set_status(format!("Download started · {title}"), cx);
-            }
-            DownloadAddOutcome::Failed { title, message } => {
-                self.set_status_error(format!("Couldn't start “{title}”: {message}"), cx);
-            }
-        }
-    }
-
-    fn add_new_download(&mut self, new: NewDownload, cx: &mut Context<Self>) -> DownloadAddOutcome {
+    fn add_new_download(&mut self, new: NewDownload, notice: AddNotice, cx: &mut Context<Self>) {
         let NewDownload {
             title,
             origin,
@@ -290,19 +369,7 @@ impl VistoraView {
         } = new;
         let id = downloads_service::new_download_id();
         let root = self.downloads_ctl.download_root.clone();
-        let (folder, folder_error) =
-            match downloads_service::create_dedicated_folder(&root, &title, &id) {
-                Ok(folder) => (folder, None),
-                Err(message) => (
-                    downloads_service::planned_download_folder(&root, &title, &id),
-                    Some(message),
-                ),
-            };
-        let status = folder_error
-            .clone()
-            .map_or(DownloadStatus::Resolving, |message| {
-                DownloadStatus::Failed { message }
-            });
+        let folder = downloads_service::planned_download_folder(&root, &title, &id);
         let session = match &origin {
             DownloadOrigin::Magnet { magnet } => TorrentSessionMeta {
                 infohash: TorrentSessionMeta::infohash_from_magnet(magnet),
@@ -320,43 +387,139 @@ impl VistoraView {
             episode_label,
             poster_path,
             folder,
-            status,
+            status: DownloadStatus::Resolving,
             session,
             seeding_prompt: false,
         };
         self.downloads_ctl.insert_entry(entry);
-        if let Some(message) = folder_error {
-            self.persist_downloads(cx);
-            cx.notify();
-            return DownloadAddOutcome::Failed { title, message };
-        }
-        let started = if matches!(
-            self.downloads_ctl.entry(&id).map(|entry| &entry.origin),
-            Some(DownloadOrigin::Title { .. })
-        ) {
-            self.start_title_resolution(&id, cx)
-        } else {
-            self.start_download_engine(&id, cx)
-        };
-        self.ensure_download_poll(cx);
         self.persist_downloads(cx);
         cx.notify();
-        if started {
-            DownloadAddOutcome::Started { title }
-        } else {
-            let message = self
-                .downloads_ctl
-                .entry(&id)
-                .and_then(|entry| match &entry.status {
-                    DownloadStatus::Failed { message } => Some(message.clone()),
-                    _ => None,
-                })
-                .unwrap_or_else(|| "Download could not start".to_string());
-            DownloadAddOutcome::Failed { title, message }
+        let fallback_id = id.clone();
+        let context = AddContext {
+            id: id.clone(),
+            title: title.clone(),
+            notice,
+            expected_ctx: self.profile_ctx().cloned(),
+        };
+        let job_root = root;
+        let job_title = title;
+        let job_id = id;
+        let job =
+            move || downloads_service::create_dedicated_folder(&job_root, &job_title, &job_id);
+        let scheduled =
+            ops::spawn_download_job(&self.downloads_runtime, cx, job, move |view, result, cx| {
+                view.finish_folder_creation(context, result, cx);
+            });
+        if !scheduled {
+            self.fail_add_without_folder(fallback_id, notice, cx);
         }
     }
 
+    fn fail_add_without_folder(&mut self, id: String, notice: AddNotice, cx: &mut Context<Self>) {
+        let Some(entry) = self.downloads_ctl.entry(&id) else {
+            return;
+        };
+        let title = entry.title.clone();
+        let message = "Download could not start".to_string();
+        if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
+            entry.status = DownloadStatus::Failed {
+                message: message.clone(),
+            };
+        }
+        self.persist_downloads(cx);
+        self.report_add_failed(notice, &title, &message, cx);
+    }
+
+    fn finish_folder_creation(
+        &mut self,
+        context: AddContext,
+        result: std::result::Result<PathBuf, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profile_ctx() != context.expected_ctx.as_ref() {
+            if let Ok(folder) = result {
+                let _ = self.downloads_runtime.cleanup_empty_folder(folder);
+            }
+            return;
+        }
+        let folder = match result {
+            Ok(folder) => folder,
+            Err(message) => {
+                let is_resolving = self
+                    .downloads_ctl
+                    .entry(&context.id)
+                    .is_some_and(|entry| matches!(entry.status, DownloadStatus::Resolving));
+                if !is_resolving {
+                    return;
+                }
+                if let Some(entry) = self.downloads_ctl.entry_mut(&context.id) {
+                    entry.status = DownloadStatus::Failed {
+                        message: message.clone(),
+                    };
+                }
+                self.persist_downloads(cx);
+                self.report_add_failed(context.notice, &context.title, &message, cx);
+                return;
+            }
+        };
+        let is_title = match self.downloads_ctl.entry_mut(&context.id) {
+            Some(entry) if matches!(entry.status, DownloadStatus::Resolving) => {
+                entry.folder.clone_from(&folder);
+                matches!(entry.origin, DownloadOrigin::Title { .. })
+            }
+            _ => {
+                let _ = self.downloads_runtime.cleanup_empty_folder(folder);
+                return;
+            }
+        };
+        self.persist_downloads(cx);
+        if is_title {
+            if self.start_title_resolution(&context.id, cx) {
+                self.ensure_download_poll(cx);
+                self.report_add_started(context.notice, &context.title, cx);
+            } else {
+                self.fail_add_without_folder(context.id, context.notice, cx);
+            }
+            return;
+        }
+        let started = self.start_download_engine_with_notice(&context.id, Some(context.notice), cx);
+        if started {
+            self.ensure_download_poll(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn report_add_started(
+        &mut self,
+        notice: AddNotice,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(notice, AddNotice::Input) {
+            self.downloads_ctl.add_error = None;
+        }
+        self.set_status(format!("Download started · {title}"), cx);
+        cx.notify();
+    }
+
+    pub(super) fn report_add_failed(
+        &mut self,
+        notice: AddNotice,
+        title: &str,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(notice, AddNotice::Input) {
+            self.downloads_ctl.add_error = Some(message.to_string());
+        }
+        self.set_status_error(format!("Couldn't start “{title}”: {message}"), cx);
+        cx.notify();
+    }
+
     fn start_title_resolution(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        if self.downloads_runtime.has_pending_title(id) {
+            return true;
+        }
         let Some(query) = self
             .downloads_ctl
             .entry(id)
@@ -374,22 +537,21 @@ impl VistoraView {
         let quality_cap = self.settings_ctl.settings.quality_cap;
         let allow_adult = self.profiles_ctl.visibility.allow_adult();
         let id_owned = id.to_string();
-        let task = cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    playback_service::resolve_download_source(
-                        &query,
-                        quality_cap,
-                        allow_adult,
-                        &cancel,
-                    )
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| {
+        let expected_ctx = self.profile_ctx().cloned();
+        let job = move || {
+            playback_service::resolve_download_source(&query, quality_cap, allow_adult, &cancel)
+        };
+        let scheduled =
+            ops::spawn_download_job(&self.downloads_runtime, cx, job, move |view, result, cx| {
+                if view.profile_ctx() != expected_ctx.as_ref() {
+                    return;
+                }
                 view.finish_title_resolution(&id_owned, result, cx);
             });
-        });
-        task.detach();
+        if !scheduled {
+            let _ = self.downloads_runtime.cancel_pending_title(id);
+            return false;
+        }
         self.ensure_download_poll(cx);
         true
     }
@@ -401,6 +563,9 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         if self.downloads_runtime.finish_title_resolution(id) {
+            if self.downloads_runtime.is_shutting_down() {
+                return;
+            }
             if self.discard_cancelled_entry(id) {
                 self.persist_downloads(cx);
                 cx.notify();
@@ -465,7 +630,7 @@ impl VistoraView {
             None
         };
         if let Some(folder) = folder {
-            downloads_service::cleanup_empty_folder(&folder);
+            let _ = self.downloads_runtime.cleanup_empty_folder(folder);
         }
         self.persist_downloads(cx);
         cx.notify();
@@ -496,9 +661,13 @@ impl VistoraView {
         let Some(ctx) = self.profile_ctx().cloned() else {
             return;
         };
-        if let Err(error) = downloads_service::save(&ctx, &self.downloads_ctl.entries) {
-            self.set_status_error(format!("Couldn't save downloads: {error}"), cx);
-        }
+        let entries = self.downloads_ctl.entries.clone();
+        self.schedule_state_write(
+            cx,
+            &ctx,
+            PersistPayload::Downloads(entries),
+            PersistErrorReport::Downloads,
+        );
     }
 
     pub(super) fn has_download_work(&self) -> bool {
@@ -513,6 +682,7 @@ impl VistoraView {
             let entries = view.downloads_ctl.entries.clone();
             let profile_ctx = view.profile_ctx().cloned();
             let writes_blocked = view.profiles_ctl.writes_blocked();
+            let queue: PersistQueue = view.persistence.clone();
             let shutdown = runtime.shutdown();
             let flush = cx.background_spawn(async move {
                 #[cfg(all(test, feature = "vistora-tests"))]
@@ -525,8 +695,11 @@ impl VistoraView {
                 let Some(ctx) = profile_ctx else {
                     return;
                 };
-                if let Err(error) = downloads_service::save(&ctx, &entries) {
-                    tracing::warn!(%error, "downloads: could not persist entries on quit");
+                if let Some((report, message)) = flush_downloads_snapshot(&queue, &ctx, entries) {
+                    tracing::warn!(
+                        ?report,
+                        "downloads: could not persist entries on quit: {message}"
+                    );
                 }
             });
             async move {

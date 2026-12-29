@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+#[cfg(all(test, feature = "vistora-tests"))]
+use super::test_support::{BlockingOp, observe};
+
 use super::super::error::Result;
 use super::super::{ProfileContext, guarded_profile_path, load_json_from, save_json_array_to};
 use super::{
@@ -295,6 +298,8 @@ pub(crate) fn load(ctx: &ProfileContext) -> Vec<DownloadEntry> {
     let Ok(path) = guarded_profile_path(ctx, DOWNLOADS_FILE) else {
         return Vec::new();
     };
+    #[cfg(all(test, feature = "vistora-tests"))]
+    observe(BlockingOp::LoadDownloads, &path.to_string_lossy());
     load_from(&path)
 }
 
@@ -304,6 +309,8 @@ pub(super) fn load_from(path: &Path) -> Vec<DownloadEntry> {
 
 pub(crate) fn save(ctx: &ProfileContext, entries: &[DownloadEntry]) -> Result<()> {
     let path = guarded_profile_path(ctx, DOWNLOADS_FILE)?;
+    #[cfg(all(test, feature = "vistora-tests"))]
+    observe(BlockingOp::SaveDownloads, &path.to_string_lossy());
     save_to(&path, entries)
 }
 

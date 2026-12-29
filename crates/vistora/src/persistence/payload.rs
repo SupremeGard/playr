@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use super::super::services::downloads_service::DownloadEntry;
 use super::super::services::history_service::{HistoryEntry, ViewingResumeUpdate};
 use super::super::services::profile::settings_service::UserSettings;
 use super::super::services::ratings_service::RatingChange;
@@ -14,6 +15,7 @@ pub(super) enum StateFile {
     Ratings,
     History,
     ViewingResume,
+    Downloads,
 }
 
 impl StateFile {
@@ -26,6 +28,7 @@ impl StateFile {
             Self::Ratings => "ratings",
             Self::History => "history",
             Self::ViewingResume => "viewing resume",
+            Self::Downloads => "downloads",
         }
     }
 }
@@ -37,6 +40,7 @@ pub(crate) enum PersistErrorReport {
     Watchlist,
     Rating,
     SettingsForm,
+    Downloads,
     Flush,
 }
 
@@ -51,6 +55,7 @@ pub(crate) enum PersistPayload {
     Ratings(Vec<RatingChange>),
     History(Vec<HistoryEntry>),
     ViewingResume(Vec<ViewingResumeUpdate>),
+    Downloads(Vec<DownloadEntry>),
 }
 
 impl PersistPayload {
@@ -63,6 +68,7 @@ impl PersistPayload {
             Self::Ratings(_) => StateFile::Ratings,
             Self::History(_) => StateFile::History,
             Self::ViewingResume(_) => StateFile::ViewingResume,
+            Self::Downloads(_) => StateFile::Downloads,
         }
     }
 
