@@ -139,8 +139,9 @@ Five consecutive runs on the committed test tree:
 | 5 | 97 passed; 0 failed | 437.28 s |
 
 Median 438.62 s, range 433.39-443.53 s. No flakes or failures. The old combined
-baseline median was about 604 s across two separate processes; the merged suite
-is faster on the same host while running isolated flows serially.
+baseline median was 605.78 s across two separate processes (593.76 / 605.78 /
+609.33 s); the merged suite is faster on the same host while running isolated
+flows serially.
 
 ## Failure-injection checks
 
