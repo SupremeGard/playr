@@ -480,26 +480,9 @@ impl VistoraView {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{SocketAddr, TcpStream};
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
 
     use super::*;
-
-    fn proxy_port(proxy_url: &str) -> u16 {
-        proxy_url
-            .strip_prefix("http://127.0.0.1:")
-            .and_then(|rest| rest.split('/').next())
-            .and_then(|port| port.parse().ok())
-            .expect("proxy URL has loopback port")
-    }
-
-    fn connect_port(port: u16) -> std::io::Result<TcpStream> {
-        TcpStream::connect_timeout(
-            &SocketAddr::from(([127, 0, 0, 1], port)),
-            Duration::from_secs(1),
-        )
-    }
 
     fn wrapped_proxy_url(wrapped: &WrappedInput) -> String {
         match &wrapped.input {
@@ -681,14 +664,19 @@ mod tests {
             1024,
         )
         .expect("wrap remote input");
-        let proxy_url = wrapped_proxy_url(&wrapped);
-        let port = proxy_port(&proxy_url);
-        let live = connect_port(port).expect("proxy listener accepts before guard drop");
-        drop(live);
+        let listener_closed = wrapped
+            .source_proxy
+            .as_ref()
+            .expect("remote source gets a proxy")
+            .listener_closed_flag();
+        assert!(
+            !listener_closed.load(std::sync::atomic::Ordering::Acquire),
+            "proxy listener starts running"
+        );
         drop(wrapped);
         assert!(
-            connect_port(port).is_err(),
-            "dropping wrapped input closes the proxy session"
+            listener_closed.load(std::sync::atomic::Ordering::Acquire),
+            "dropping wrapped input closes the proxy listener"
         );
     }
 

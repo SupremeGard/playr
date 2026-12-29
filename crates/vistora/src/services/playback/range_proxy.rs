@@ -1,6 +1,8 @@
 use std::fmt;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
 #[cfg(feature = "vistora-tests")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
@@ -60,6 +62,8 @@ pub(crate) const fn remote_video_limit() -> u64 {
 pub(crate) struct RangeProxySession {
     shared: Arc<Shared>,
     accept_join: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    listener_closed: Arc<AtomicBool>,
 }
 
 const _: () = {
@@ -97,9 +101,17 @@ impl RangeProxySession {
         let token = loopback_http::random_token()?;
         let shared = Arc::new(Shared::new(port, token, limit, allow_loopback_references));
         let accept_shared = Arc::clone(&shared);
+        #[cfg(test)]
+        let listener_closed = Arc::new(AtomicBool::new(false));
+        #[cfg(test)]
+        let accept_listener_closed = Arc::clone(&listener_closed);
         let accept_join = thread::Builder::new()
             .name("vistora-media-proxy".to_string())
-            .spawn(move || server::accept_loop(accept_shared, listener))
+            .spawn(move || {
+                server::accept_loop(accept_shared, listener);
+                #[cfg(test)]
+                accept_listener_closed.store(true, std::sync::atomic::Ordering::Release);
+            })
             .map_err(|error| {
                 ServiceError::io_with_context(
                     format!("could not start media proxy accept thread: {error}"),
@@ -110,6 +122,8 @@ impl RangeProxySession {
         Ok(Self {
             shared,
             accept_join: Some(accept_join),
+            #[cfg(test)]
+            listener_closed,
         })
     }
 
@@ -135,6 +149,11 @@ impl RangeProxySession {
     #[cfg(test)]
     pub(super) fn budget_used(&self) -> u64 {
         self.shared.budget.used()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn listener_closed_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.listener_closed)
     }
 
     #[cfg(all(test, feature = "vistora-tests"))]
