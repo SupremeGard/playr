@@ -225,7 +225,6 @@ impl VistoraView {
             storage_confirm: None,
             storage_message: None,
             shortcuts_editing: crate::state::player_shortcuts::ShortcutEditingState::default(),
-            shortcut_hints_cache: crate::state::player_shortcuts::ShortcutHintsCache::new(),
             page_scroll: gpui_kit::ScrollHandle::new(),
         }
     }

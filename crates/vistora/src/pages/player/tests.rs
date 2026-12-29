@@ -117,7 +117,6 @@ impl Render for PlayerClipView {
                 video_filter_input: None,
                 audio_effects_inputs: None,
                 goto_time_input: None,
-                shortcut_hints: Rc::new(ShortcutHints::default()),
             },
             cx,
         ))
@@ -228,7 +227,6 @@ impl Render for MenuHarness {
                     preset_name: self.audio_preset_name_input.clone(),
                 }),
                 goto_time_input: Some(self.goto_time_input.clone()),
-                shortcut_hints: Rc::new(ShortcutHints::default()),
             },
             cx,
         ))
@@ -3217,7 +3215,6 @@ impl Render for PreviewHarness {
                 video_filter_input: None,
                 audio_effects_inputs: None,
                 goto_time_input: None,
-                shortcut_hints: Rc::new(ShortcutHints::default()),
             },
             cx,
         ))

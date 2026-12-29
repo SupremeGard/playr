@@ -1,5 +1,13 @@
 # Stage 3d verification (2026-12-28)
 
+## Post-Stage 3d removal (2026-12-29)
+
+Removing player hover tooltips deleted the `ShortcutHints` and `ShortcutHintsCache`
+implementation, `SettingsFormState::shortcut_hints`, the hint tests, and both ignored hint
+benchmarks from the current tree. The Stage 3d hint cache no longer exists. The
+measurements and test counts below are historical evidence for the cache while it
+existed. The WebView `presentation_visible` sync cache and its tests remain.
+
 Environment: Linux x86_64 (`Linux dev 7.3.10-6-omarchy`), Intel i7-9750H (6 cores,
 12 threads), 62 GiB RAM; branch `chore/maintainability-pass` at `058a0b9`; rustc/cargo
 1.100.1 (20ddd0171 2026-11-25), Python 3.14.10. Commands ran from the repository root.

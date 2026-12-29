@@ -152,7 +152,6 @@ impl VistoraView {
                         preset_name,
                     }),
                 goto_time_input: self.player_ctl.goto_time_input.clone(),
-                shortcut_hints: self.settings_ctl.shortcut_hints(),
             },
             cx,
         )
@@ -185,7 +184,6 @@ impl VistoraView {
         } else {
             pages::player::VideoBackdrop::Paint
         };
-        let shortcut_hints = self.settings_ctl.shortcut_hints();
         pages::player_mini::render_mini(
             pages::player_mini::MiniRenderInputs {
                 state: &self.player_ctl.ui,
@@ -193,7 +191,6 @@ impl VistoraView {
                 video_slot,
                 on_command: handlers.player.clone(),
                 backdrop,
-                shortcut_hints: shortcut_hints.as_ref(),
             },
             cx,
         )

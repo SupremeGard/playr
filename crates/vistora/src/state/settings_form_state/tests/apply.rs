@@ -357,30 +357,3 @@ fn settings_apply_playback_defaults_sanitize_and_store(cx: &mut gpui_kit::TestAp
         "unsupported seek steps sanitize to the 10s default"
     );
 }
-
-#[cfg(feature = "vistora-tests")]
-#[gpui_kit::test]
-fn settings_shortcut_hints_reuse_cache_until_shortcuts_change(cx: &mut gpui_kit::TestAppContext) {
-    use crate::services::playback::player_keymap::{KeyChord, ShortcutAction};
-
-    let mut state = settings_form_state_fixture(cx);
-    let first = state.shortcut_hints();
-    let repeated = state.shortcut_hints();
-    assert!(
-        std::rc::Rc::ptr_eq(&first, &repeated),
-        "unchanged settings reuse the cached hints"
-    );
-    assert_eq!(
-        first.tooltip("Play", ShortcutAction::TogglePlay),
-        "Play (Space)"
-    );
-
-    state.begin_shortcut_capture(ShortcutAction::TogglePlay);
-    state.apply_shortcut_chord(KeyChord::parse("t").expect("valid chord"));
-    let updated = state.shortcut_hints();
-    assert!(!std::rc::Rc::ptr_eq(&first, &updated));
-    assert_eq!(
-        updated.tooltip("Play", ShortcutAction::TogglePlay),
-        "Play (T)"
-    );
-}

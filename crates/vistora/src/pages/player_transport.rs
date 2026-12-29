@@ -18,8 +18,6 @@ use crate::state::player_ui_state::{
 
 use crate::pages::player::{PlayerControlDensity, PlayerHandler};
 use crate::pages::player_seek::{volume_icon, volume_slider};
-use crate::services::playback::player_keymap::ShortcutAction;
-use crate::state::player_shortcuts::ShortcutHints;
 use crate::theme::HIT_TARGET_MIN_PX;
 
 fn hit_target(button: Button) -> Button {
@@ -54,7 +52,6 @@ pub(crate) fn transport_controls(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     control_density: PlayerControlDensity,
-    hints: &ShortcutHints,
     cx: &mut App,
 ) -> Vec<AnyElement> {
     let back_handler = on_command.clone();
@@ -66,31 +63,24 @@ pub(crate) fn transport_controls(
                 .small()
                 .icon(IconName::ArrowLeft)
                 .accessibility_label("Back")
-                .tooltip("Back (Esc)")
                 .on_click(move |_, window, cx| {
                     back_handler(PlayerCommand::Back, window, cx);
                 }),
         )
         .into_any_element(),
     ];
-    if let Some(button) = prev_episode_button(state, on_command, hints) {
+    if let Some(button) = prev_episode_button(state, on_command) {
         controls.push(button);
     }
-    controls.push(full_play_pause_button(state, on_command, hints));
-    if let Some(button) = next_episode_button(state, on_command, hints) {
+    controls.push(full_play_pause_button(state, on_command));
+    if let Some(button) = next_episode_button(state, on_command) {
         controls.push(button);
     }
-    controls.push(seek_back_button(
-        "player-seek-back",
-        state,
-        on_command,
-        hints,
-    ));
+    controls.push(seek_back_button("player-seek-back", state, on_command));
     controls.push(seek_forward_button(
         "player-seek-forward",
         state,
         on_command,
-        hints,
     ));
     controls.push(time_display_slot(state, cx));
     controls.push(middle_slot(state, control_density, cx));
@@ -101,7 +91,6 @@ fn play_pause_button_builder(
     id: &'static str,
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-    hints: &ShortcutHints,
 ) -> Button {
     let handler = on_command.clone();
     let label = play_pause_label(state.playing);
@@ -115,7 +104,6 @@ fn play_pause_button_builder(
                 IconName::Play
             })
             .accessibility_label(label)
-            .tooltip(hints.tooltip(label, ShortcutAction::TogglePlay))
             .disabled(!state.can_embed)
             .on_click(move |_, window, cx| {
                 handler(PlayerCommand::TogglePlay, window, cx);
@@ -127,19 +115,14 @@ pub(crate) fn play_pause_button(
     id: &'static str,
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-    hints: &ShortcutHints,
 ) -> AnyElement {
-    play_pause_button_builder(id, state, on_command, hints).into_any_element()
+    play_pause_button_builder(id, state, on_command).into_any_element()
 }
 
-fn full_play_pause_button(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    hints: &ShortcutHints,
-) -> AnyElement {
+fn full_play_pause_button(state: &PlayerUiState, on_command: &PlayerHandler) -> AnyElement {
     let press_handler = on_command.clone();
     let cancel_handler = on_command.clone();
-    play_pause_button_builder("player-toggle-play", state, on_command, hints)
+    play_pause_button_builder("player-toggle-play", state, on_command)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             press_handler(PlayerCommand::HoldSpeedPress, window, cx);
         })
@@ -156,7 +139,6 @@ pub(crate) fn seek_back_button(
     id: &'static str,
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-    hints: &ShortcutHints,
 ) -> AnyElement {
     let handler = on_command.clone();
     let step = state.effective_playback_extras().seek_step_secs;
@@ -166,8 +148,7 @@ pub(crate) fn seek_back_button(
             .ghost()
             .small()
             .icon(IconName::RotateCcw)
-            .accessibility_label(label.clone())
-            .tooltip(hints.tooltip(&label, ShortcutAction::SeekBack))
+            .accessibility_label(label)
             .disabled(!seek_controls_enabled(state))
             .on_click(move |_, window, cx| {
                 handler(PlayerCommand::SeekBy(-f64::from(step)), window, cx);
@@ -180,7 +161,6 @@ pub(crate) fn seek_forward_button(
     id: &'static str,
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-    hints: &ShortcutHints,
 ) -> AnyElement {
     let handler = on_command.clone();
     let step = state.effective_playback_extras().seek_step_secs;
@@ -190,8 +170,7 @@ pub(crate) fn seek_forward_button(
             .ghost()
             .small()
             .icon(IconName::RotateCw)
-            .accessibility_label(label.clone())
-            .tooltip(hints.tooltip(&label, ShortcutAction::SeekForward))
+            .accessibility_label(label)
             .disabled(!seek_controls_enabled(state))
             .on_click(move |_, window, cx| {
                 handler(PlayerCommand::SeekBy(f64::from(step)), window, cx);
@@ -258,20 +237,14 @@ struct EpisodeNavButton {
     icon: IconName,
     accessibility_label: &'static str,
     command: PlayerCommand,
-    action: ShortcutAction,
 }
 
-fn episode_nav_button(
-    spec: EpisodeNavButton,
-    on_command: &PlayerHandler,
-    hints: &ShortcutHints,
-) -> AnyElement {
+fn episode_nav_button(spec: EpisodeNavButton, on_command: &PlayerHandler) -> AnyElement {
     let EpisodeNavButton {
         id,
         icon,
         accessibility_label,
         command,
-        action,
     } = spec;
     let handler = on_command.clone();
     hit_target(
@@ -280,7 +253,6 @@ fn episode_nav_button(
             .small()
             .icon(icon)
             .accessibility_label(accessibility_label)
-            .tooltip(hints.tooltip(accessibility_label, action))
             .on_click(move |_, window, cx| {
                 handler(command.clone(), window, cx);
             }),
@@ -291,7 +263,6 @@ fn episode_nav_button(
 pub(crate) fn prev_episode_button(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-    hints: &ShortcutHints,
 ) -> Option<AnyElement> {
     state.has_prev_episode.then(|| {
         episode_nav_button(
@@ -300,10 +271,8 @@ pub(crate) fn prev_episode_button(
                 icon: IconName::SkipBack,
                 accessibility_label: "Previous episode",
                 command: PlayerCommand::PrevEpisode,
-                action: ShortcutAction::PrevEpisode,
             },
             on_command,
-            hints,
         )
     })
 }
@@ -311,7 +280,6 @@ pub(crate) fn prev_episode_button(
 pub(crate) fn next_episode_button(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-    hints: &ShortcutHints,
 ) -> Option<AnyElement> {
     state.has_next_episode.then(|| {
         episode_nav_button(
@@ -320,10 +288,8 @@ pub(crate) fn next_episode_button(
                 icon: IconName::SkipForward,
                 accessibility_label: "Next episode",
                 command: PlayerCommand::NextEpisode,
-                action: ShortcutAction::NextEpisode,
             },
             on_command,
-            hints,
         )
     })
 }
@@ -341,8 +307,7 @@ pub(crate) fn episodes_button(
                 .ghost()
                 .small()
                 .icon(IconName::ListVideo)
-                .accessibility_label(accessibility_label.clone())
-                .tooltip(accessibility_label)
+                .accessibility_label(accessibility_label)
                 .on_click(move |_, window, cx| {
                     handler(PlayerCommand::OpenEpisodes, window, cx);
                 }),
@@ -364,7 +329,6 @@ pub(crate) fn episodes_icon_button(
                 .small()
                 .icon(IconName::ListVideo)
                 .accessibility_label("Episodes")
-                .tooltip("Episodes")
                 .on_click(move |_, window, cx| {
                     handler(PlayerCommand::OpenEpisodes, window, cx);
                 }),
@@ -373,11 +337,7 @@ pub(crate) fn episodes_icon_button(
     )
 }
 
-fn tracks_toggle_button(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    hints: &ShortcutHints,
-) -> Button {
+fn tracks_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.is_menu_open(PlayerMenu::Tracks);
     let handler = on_command.clone();
     let label = "Audio & subtitles";
@@ -387,7 +347,6 @@ fn tracks_toggle_button(
             .small()
             .icon(IconName::Captions)
             .accessibility_label(label)
-            .tooltip(hints.tooltip(label, ShortcutAction::ToggleTracks))
             .selected(open)
             .toggled(open)
             .aria_expanded(open)
@@ -397,11 +356,7 @@ fn tracks_toggle_button(
     )
 }
 
-fn audio_effects_toggle_button(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    hints: &ShortcutHints,
-) -> Button {
+fn audio_effects_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.is_menu_open(PlayerMenu::AudioEffects);
     let handler = on_command.clone();
     let label = "Audio effects";
@@ -411,7 +366,6 @@ fn audio_effects_toggle_button(
             .small()
             .icon(IconName::AudioLines)
             .accessibility_label(label)
-            .tooltip(hints.tooltip(label, ShortcutAction::ToggleAudioEffects))
             .selected(open)
             .toggled(open)
             .aria_expanded(open)
@@ -426,11 +380,7 @@ fn audio_effects_toggle_button(
     )
 }
 
-fn video_toggle_button(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    hints: &ShortcutHints,
-) -> Button {
+fn video_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.is_menu_open(PlayerMenu::Video);
     let handler = on_command.clone();
     let label = "Video adjustments";
@@ -440,7 +390,6 @@ fn video_toggle_button(
             .small()
             .icon(IconName::Clapperboard)
             .accessibility_label(label)
-            .tooltip(hints.tooltip(label, ShortcutAction::ToggleVideoAdjustments))
             .selected(open)
             .toggled(open)
             .aria_expanded(open)
@@ -451,11 +400,7 @@ fn video_toggle_button(
     )
 }
 
-fn info_toggle_button(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    hints: &ShortcutHints,
-) -> Button {
+fn info_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.is_menu_open(PlayerMenu::Info);
     let handler = on_command.clone();
     let label = "Media information";
@@ -465,7 +410,6 @@ fn info_toggle_button(
             .small()
             .icon(IconName::Info)
             .accessibility_label(label)
-            .tooltip(hints.tooltip(label, ShortcutAction::ToggleInfo))
             .selected(open)
             .toggled(open)
             .aria_expanded(open)
@@ -476,11 +420,7 @@ fn info_toggle_button(
     )
 }
 
-fn bookmarks_toggle_button(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    hints: &ShortcutHints,
-) -> Button {
+fn bookmarks_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.is_menu_open(PlayerMenu::Bookmarks);
     let handler = on_command.clone();
     let label = "Bookmarks";
@@ -490,7 +430,6 @@ fn bookmarks_toggle_button(
             .small()
             .icon(IconName::Bookmark)
             .accessibility_label(label)
-            .tooltip(hints.tooltip(label, ShortcutAction::ToggleBookmarks))
             .selected(open)
             .toggled(open)
             .aria_expanded(open)
@@ -501,11 +440,7 @@ fn bookmarks_toggle_button(
     )
 }
 
-fn options_toggle_button(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    hints: &ShortcutHints,
-) -> Button {
+fn options_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.is_menu_open(PlayerMenu::Options);
     let handler = on_command.clone();
     let label = "Playback options";
@@ -515,7 +450,6 @@ fn options_toggle_button(
             .small()
             .icon(IconName::SlidersHorizontal)
             .accessibility_label(label)
-            .tooltip(hints.tooltip(label, ShortcutAction::ToggleOptions))
             .selected(open)
             .toggled(open)
             .aria_expanded(open)
@@ -525,11 +459,7 @@ fn options_toggle_button(
     )
 }
 
-fn screenshot_button(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    hints: &ShortcutHints,
-) -> Option<AnyElement> {
+fn screenshot_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Option<AnyElement> {
     if !state.screenshot_controls_available() {
         return None;
     }
@@ -542,7 +472,6 @@ fn screenshot_button(
                 .small()
                 .icon(IconName::Camera)
                 .accessibility_label(label)
-                .tooltip(hints.tooltip(label, ShortcutAction::TakeScreenshot))
                 .on_click(move |_, window, cx| {
                     handler(PlayerCommand::TakeScreenshot, window, cx);
                 }),
@@ -554,7 +483,6 @@ fn screenshot_button(
 fn recording_button(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-    hints: &ShortcutHints,
     cx: &App,
 ) -> Option<AnyElement> {
     if !state.recording_controls_available() {
@@ -563,7 +491,6 @@ fn recording_button(
     let active = state.recording.is_recording();
     let label = state.recording.toggle_label();
     let handler = on_command.clone();
-    let tooltip = hints.tooltip(label, ShortcutAction::ToggleRecording);
     let mut button = hit_target(
         Button::new("player-toggle-recording")
             .ghost()
@@ -574,7 +501,6 @@ fn recording_button(
                 IconName::Circle
             })
             .accessibility_label(label)
-            .tooltip(tooltip)
             .selected(active)
             .toggled(active)
             .disabled(!state.recording.can_toggle())
@@ -631,28 +557,16 @@ fn recording_indicator_slot(state: &PlayerUiState, cx: &App) -> Option<AnyElemen
     })
 }
 
-fn chapters_toggle_button(
-    state: &PlayerUiState,
-    on_command: &PlayerHandler,
-    hints: &ShortcutHints,
-) -> Button {
+fn chapters_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
     let open = state.is_menu_open(PlayerMenu::Chapters);
     let handler = on_command.clone();
     let label = format!("Chapters ({})", state.chapters.len());
-    let tooltip = match (
-        hints.hint(ShortcutAction::PrevChapter),
-        hints.hint(ShortcutAction::NextChapter),
-    ) {
-        (Some(previous), Some(next)) => format!("{label} ({previous} / {next})"),
-        _ => label.clone(),
-    };
     hit_target(
         Button::new("player-toggle-chapters")
             .ghost()
             .small()
             .icon(IconName::List)
             .accessibility_label(label)
-            .tooltip(tooltip)
             .selected(open)
             .toggled(open)
             .aria_expanded(open)
@@ -666,7 +580,6 @@ fn chapters_toggle_button(
 fn speed_control_button(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-    hints: &ShortcutHints,
     cx: &mut App,
 ) -> AnyElement {
     let transport_enabled = state.can_embed;
@@ -679,7 +592,6 @@ fn speed_control_button(
             .small()
             .label(speed_label.clone())
             .accessibility_label(format!("Playback speed {speed_label}"))
-            .tooltip(hints.tooltip("Playback speed", ShortcutAction::CycleSpeed))
             .selected(fast)
             .toggled(fast)
             .disabled(!transport_enabled)
@@ -696,30 +608,29 @@ fn speed_control_button(
 fn menu_toggle_controls(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
-    hints: &ShortcutHints,
     cx: &mut App,
 ) -> Vec<AnyElement> {
-    let mut controls = vec![tracks_toggle_button(state, on_command, hints).into_any_element()];
+    let mut controls = vec![tracks_toggle_button(state, on_command).into_any_element()];
     if state.audio_effects_available() {
-        controls.push(audio_effects_toggle_button(state, on_command, hints).into_any_element());
+        controls.push(audio_effects_toggle_button(state, on_command).into_any_element());
     }
     if state.video_adjust_available {
-        controls.push(video_toggle_button(state, on_command, hints).into_any_element());
+        controls.push(video_toggle_button(state, on_command).into_any_element());
     }
     if state.bookmarks_available && state.can_embed {
-        controls.push(bookmarks_toggle_button(state, on_command, hints).into_any_element());
+        controls.push(bookmarks_toggle_button(state, on_command).into_any_element());
     }
-    controls.push(options_toggle_button(state, on_command, hints).into_any_element());
+    controls.push(options_toggle_button(state, on_command).into_any_element());
     if state.media_info_available {
-        controls.push(info_toggle_button(state, on_command, hints).into_any_element());
+        controls.push(info_toggle_button(state, on_command).into_any_element());
     }
     if !state.chapters.is_empty() {
-        controls.push(chapters_toggle_button(state, on_command, hints).into_any_element());
+        controls.push(chapters_toggle_button(state, on_command).into_any_element());
     }
-    if let Some(button) = screenshot_button(state, on_command, hints) {
+    if let Some(button) = screenshot_button(state, on_command) {
         controls.push(button);
     }
-    if let Some(button) = recording_button(state, on_command, hints, cx) {
+    if let Some(button) = recording_button(state, on_command, cx) {
         controls.push(button);
     }
     if let Some(slot) = recording_indicator_slot(state, cx) {
@@ -735,7 +646,6 @@ pub(crate) fn right_controls(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     control_density: PlayerControlDensity,
-    hints: &ShortcutHints,
     cx: &mut App,
 ) -> impl IntoElement {
     let transport_enabled = state.can_embed;
@@ -743,8 +653,8 @@ pub(crate) fn right_controls(
     let mute_handler = on_command.clone();
     let external_handler = on_command.clone();
     let fullscreen_handler = on_command.clone();
-    let mut controls = vec![speed_control_button(state, on_command, hints, cx)];
-    controls.extend(menu_toggle_controls(state, on_command, hints, cx));
+    let mut controls = vec![speed_control_button(state, on_command, cx)];
+    controls.extend(menu_toggle_controls(state, on_command, cx));
     let mute_label = if state.muted { "Unmute" } else { "Mute" };
     controls.push(
         hit_target(
@@ -753,7 +663,6 @@ pub(crate) fn right_controls(
                 .small()
                 .icon(volume_icon(volume, state.muted))
                 .accessibility_label(mute_label)
-                .tooltip(hints.tooltip(mute_label, ShortcutAction::ToggleMute))
                 .disabled(!transport_enabled)
                 .on_click(move |_, window, cx| {
                     mute_handler(PlayerCommand::ToggleMute, window, cx);
@@ -770,7 +679,6 @@ pub(crate) fn right_controls(
                     .small()
                     .icon(IconName::ExternalLink)
                     .accessibility_label(OPEN_EXTERNAL_PLAYER_LABEL)
-                    .tooltip(OPEN_EXTERNAL_PLAYER_LABEL)
                     .on_click(move |_, window, cx| {
                         external_handler(PlayerCommand::OpenExternal, window, cx);
                     }),
@@ -785,7 +693,6 @@ pub(crate) fn right_controls(
                 .small()
                 .icon(IconName::Maximize)
                 .accessibility_label("Fullscreen")
-                .tooltip(hints.tooltip("Fullscreen", ShortcutAction::ToggleFullscreen))
                 .disabled(!transport_enabled)
                 .on_click(move |_, window, cx| {
                     fullscreen_handler(PlayerCommand::Fullscreen, window, cx);

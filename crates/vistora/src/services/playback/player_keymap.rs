@@ -869,7 +869,7 @@ impl ShortcutSettings {
         Self { preset, bindings }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "vistora-tests"))]
     pub(crate) fn insert_raw_binding_for_test(
         &mut self,
         action: ShortcutAction,

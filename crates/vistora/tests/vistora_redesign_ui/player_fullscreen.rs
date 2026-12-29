@@ -788,16 +788,22 @@ fn compact_playing_controls_flow(cx: &mut TestAppContext, state_root: &Path) {
         assert_player_video_usable(window, &full, "1024x640 full chrome");
         assert_external_icon_only(window, &full, "1024x640 full chrome");
         assert_eq!(
-            window.find("player-open-external").description(),
-            Some("OPEN IN EXTERNAL PLAYER"),
-            "1024x640 compact external keeps its accessible name and tooltip description"
+            element_label(window, "player-open-external").as_deref(),
+            Some("OPEN IN EXTERNAL PLAYER")
         );
-        assert!(
-            window
-                .find("player-seek-forward")
-                .description()
-                .is_some_and(|description| description.starts_with("Forward 10 seconds")),
-            "controller icon buttons expose shortcut tooltip descriptions"
+        assert_eq!(
+            window.find("player-open-external").description(),
+            None,
+            "controller controls must not request hover tooltip popups"
+        );
+        assert_eq!(
+            element_label(window, "player-seek-forward").as_deref(),
+            Some("Forward 10 seconds")
+        );
+        assert_eq!(
+            window.find("player-seek-forward").description(),
+            None,
+            "controller icon buttons keep accessible names without tooltip popups"
         );
 
         window.press("f", cx);

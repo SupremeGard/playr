@@ -686,15 +686,22 @@ fn assert_overlay_keyboard_close_and_player_hit_targets(
     ] {
         assert_accessible_hit_target(window, id);
     }
-    assert_eq!(window.find("player-back").description(), Some("Back (Esc)"));
-    assert_eq!(
-        window.find("player-toggle-play").description(),
-        Some("PAUSE (T)")
-    );
-    assert_eq!(
-        window.find("player-fullscreen").description(),
-        Some("Fullscreen (F)")
-    );
+    assert_eq!(window.find("player-back").label(), Some("Back"));
+    assert_eq!(window.find("player-fullscreen").label(), Some("Fullscreen"));
+    for id in [
+        "player-back",
+        "player-toggle-play",
+        "player-seek-forward",
+        "player-toggle-options",
+        "player-open-external",
+        "player-fullscreen",
+    ] {
+        assert_eq!(
+            window.find(id).description(),
+            None,
+            "{id}: controller must not open native tooltip popups on hover"
+        );
+    }
 }
 
 fn assert_player_tab_order(

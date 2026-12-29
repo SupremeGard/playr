@@ -94,7 +94,8 @@ API breaks explicitly.
 - VISTORA player controller controls no longer request hover tooltips, which
   GPUI Fast presents as separate native popup windows; hovering the
   controller no longer opens an extra blurred/invisible window. Accessible
-  names remain on icon-only controls.
+  names remain on icon-only controls. The now-unused `ShortcutHints` cache
+  added in Stage 3d was removed with its tests and benchmark helpers.
 - VISTORA torrent playback now routes browser-incompatible or non-faststart
   MP4 releases through progressive remux instead of opening a black embedded
   player that never receives media, checking MP4 layout before codec probing
