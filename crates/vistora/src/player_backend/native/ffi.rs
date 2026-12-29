@@ -33,12 +33,17 @@ const MPV_RENDER_PARAM_OPENGL_FBO: c_int = 3;
 const MPV_RENDER_PARAM_FLIP_Y: c_int = 4;
 #[cfg(target_os = "linux")]
 const MPV_RENDER_PARAM_WL_DISPLAY: c_int = 9;
+const MPV_RENDER_PARAM_NEXT_FRAME_INFO: c_int = 11;
+const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
 const MPV_RENDER_PARAM_SW_SIZE: c_int = 17;
 const MPV_RENDER_PARAM_SW_FORMAT: c_int = 18;
 const MPV_RENDER_PARAM_SW_STRIDE: c_int = 19;
 const MPV_RENDER_PARAM_SW_POINTER: c_int = 20;
-const MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
 const MPV_RENDER_PARAM_INVALID: c_int = 0;
+
+const MPV_RENDER_FRAME_INFO_PRESENT: u64 = 1 << 0;
+const MPV_RENDER_FRAME_INFO_REDRAW: u64 = 1 << 1;
+const MPV_RENDER_FRAME_INFO_REPEAT: u64 = 1 << 2;
 
 const SW_ALIGNMENT: usize = 64;
 const MAX_NODE_DEPTH: usize = 8;
@@ -59,6 +64,12 @@ pub(super) struct MpvRenderContext {
 pub(super) struct MpvRenderParam {
     type_: c_int,
     data: *mut c_void,
+}
+
+#[repr(C)]
+struct MpvRenderFrameInfo {
+    flags: u64,
+    target_time: i64,
 }
 
 #[repr(C)]
@@ -139,6 +150,37 @@ struct MpvGlFbo {
 
 pub(crate) const fn render_update_frame_flag() -> u64 {
     1
+}
+
+pub(crate) const fn render_frame_info_present() -> u64 {
+    1 << 0
+}
+
+pub(crate) const fn render_frame_info_redraw() -> u64 {
+    1 << 1
+}
+
+pub(crate) const fn render_frame_info_repeat() -> u64 {
+    1 << 2
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RenderFrameInfo {
+    pub(crate) flags: u64,
+}
+
+impl RenderFrameInfo {
+    pub(crate) const fn present(self) -> bool {
+        self.flags & MPV_RENDER_FRAME_INFO_PRESENT != 0
+    }
+
+    pub(crate) const fn is_redraw(self) -> bool {
+        self.flags & MPV_RENDER_FRAME_INFO_REDRAW != 0
+    }
+
+    pub(crate) const fn is_repeat(self) -> bool {
+        self.flags & MPV_RENDER_FRAME_INFO_REPEAT != 0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -833,6 +875,25 @@ impl SwRenderContext {
     pub(crate) fn update(&self) -> u64 {
         // SAFETY: self.raw is a live render context owned by self; calls are serialized.
         unsafe { (self.library.mpv_render_context_update)(self.raw.as_ptr()) }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "queries next-frame info from the owned live SW render context"
+    )]
+    pub(crate) fn next_frame_info(&self) -> Result<RenderFrameInfo, String> {
+        let mut info = MpvRenderFrameInfo {
+            flags: 0,
+            target_time: 0,
+        };
+        let param = MpvRenderParam {
+            type_: MPV_RENDER_PARAM_NEXT_FRAME_INFO,
+            data: ptr::from_mut(&mut info).cast::<c_void>(),
+        };
+        // SAFETY: self.raw is a live render context owned by self; param points to a live output struct.
+        let rc = unsafe { (self.library.mpv_render_context_get_info)(self.raw.as_ptr(), param) };
+        check(rc, "mpv_render_context_get_info(NEXT_FRAME_INFO)")?;
+        Ok(RenderFrameInfo { flags: info.flags })
     }
 
     #[expect(

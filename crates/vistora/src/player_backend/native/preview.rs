@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::async_util;
 
 use super::ffi::{
-    Event, Mpv, RenderBuffer, SwRenderContext, UpdateWake, error_string, render_update_frame_flag,
+    Event, Mpv, RenderBuffer, RenderFrameInfo, SwRenderContext, UpdateWake, error_string,
+    render_update_frame_flag,
 };
 use super::observed::{ObservedProperties, observed_video_rotation};
 use super::render::{SW_ALIGNMENT, create_sw_render_context, force_opaque_alpha};
@@ -161,6 +162,48 @@ struct PreviewEngine {
     render_context: SwRenderContext,
     mpv: Mpv,
     loaded_path: Option<String>,
+    pending_initial_frame: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameUpdateAction {
+    Pending,
+    DiscardStale,
+    Accept,
+}
+
+fn classify_frame_update(update_flags: u64, info: RenderFrameInfo) -> FrameUpdateAction {
+    if update_flags & render_update_frame_flag() == 0 || !info.present() {
+        return FrameUpdateAction::Pending;
+    }
+    if info.is_redraw() || info.is_repeat() {
+        return FrameUpdateAction::DiscardStale;
+    }
+    FrameUpdateAction::Accept
+}
+
+#[derive(Debug, Default)]
+struct SeekCaptureGate {
+    saw_restart: bool,
+    frame_ready: bool,
+}
+
+impl SeekCaptureGate {
+    fn note_restart(&mut self) {
+        self.saw_restart = true;
+    }
+
+    fn note_update(&mut self, update_flags: u64, info: RenderFrameInfo) -> FrameUpdateAction {
+        let action = classify_frame_update(update_flags, info);
+        if action == FrameUpdateAction::Accept {
+            self.frame_ready = true;
+        }
+        action
+    }
+
+    fn ready(&self) -> bool {
+        self.saw_restart && self.frame_ready
+    }
 }
 
 impl PreviewEngine {
@@ -177,6 +220,7 @@ impl PreviewEngine {
             render_context,
             mpv,
             loaded_path: None,
+            pending_initial_frame: false,
         })
     }
 
@@ -237,6 +281,7 @@ impl PreviewEngine {
                             return Step::Failed(error);
                         }
                         self.loaded_path = Some(path.to_string());
+                        self.pending_initial_frame = true;
                         return Step::Done(());
                     }
                     Event::EndFile { error, .. } => {
@@ -285,21 +330,24 @@ impl PreviewEngine {
             .map_err(|error| format!("preview rotation filter failed: {error}"))
     }
 
-    fn capture_at(
+    fn render_into(&self, layout: FrameLayout, buffer: &mut RenderBuffer) -> Result<(), String> {
+        self.render_context
+            .render(
+                layout.width_i32(),
+                layout.height_i32(),
+                buffer,
+                layout.stride_usize(),
+            )
+            .map_err(|error| format!("preview frame render failed: {error}"))
+    }
+
+    fn consume_initial_frame(
         &mut self,
-        target_secs: f64,
         layout: FrameLayout,
+        buffer: &mut RenderBuffer,
         channels: &WorkerChannels,
-    ) -> Step<PreviewFrame> {
-        while self.mpv.next_event(0.0).is_some() {}
-        let _ = self.render_context.update();
-        let target = format!("{target_secs:.3}");
-        if let Err(error) = self.mpv.command(&["seek", &target, "absolute+keyframes"]) {
-            return Step::Failed(format!("preview seek failed: {error}"));
-        }
+    ) -> Step<()> {
         let deadline = Instant::now() + FRAME_TIMEOUT;
-        let mut saw_restart = false;
-        let mut frame_ready = false;
         loop {
             match poll_control(channels) {
                 Control::Continue => {}
@@ -308,7 +356,50 @@ impl PreviewEngine {
             }
             while let Some(event) = self.mpv.next_event(0.0) {
                 match event {
-                    Event::PlaybackRestart => saw_restart = true,
+                    Event::EndFile { error, .. } if error != 0 => {
+                        return Step::Failed(format!(
+                            "preview load failed: {}",
+                            error_string(error)
+                        ));
+                    }
+                    Event::Log {
+                        level,
+                        prefix,
+                        text,
+                    } => log_mpv(&level, &prefix, &text),
+                    Event::Shutdown => {
+                        return Step::Failed("preview playback core shut down".to_string());
+                    }
+                    _ => {}
+                }
+            }
+            if self.render_context.update() & render_update_frame_flag() != 0 {
+                if let Err(error) = self.render_into(layout, buffer) {
+                    return Step::Failed(error);
+                }
+                return Step::Done(());
+            }
+            if Instant::now() >= deadline {
+                return Step::Failed("timed out decoding preview frame".to_string());
+            }
+            channels.wake.wait_timeout(STEP_WAIT);
+        }
+    }
+
+    fn drain_pre_seek_updates(
+        &mut self,
+        layout: FrameLayout,
+        buffer: &mut RenderBuffer,
+        channels: &WorkerChannels,
+    ) -> Step<()> {
+        loop {
+            match poll_control(channels) {
+                Control::Continue => {}
+                Control::Newer(newer) => return Step::Newer(newer),
+                Control::Stop => return Step::Stopped,
+            }
+            while let Some(event) = self.mpv.next_event(0.0) {
+                match event {
                     Event::EndFile { error, .. } if error != 0 => {
                         return Step::Failed(format!(
                             "preview seek failed: {}",
@@ -326,34 +417,103 @@ impl PreviewEngine {
                     _ => {}
                 }
             }
-            let flags = self.render_context.update();
-            if flags & render_update_frame_flag() != 0 {
-                frame_ready = true;
+            if self.render_context.update() & render_update_frame_flag() == 0 {
+                return Step::Done(());
             }
-            if frame_ready && saw_restart {
-                break;
+            if let Err(error) = self.render_into(layout, buffer) {
+                return Step::Failed(error);
             }
-            if Instant::now() >= deadline {
-                if frame_ready {
-                    break;
-                }
-                return Step::Failed("timed out decoding preview frame".to_string());
-            }
-            channels.wake.wait_timeout(STEP_WAIT);
         }
+    }
+
+    fn capture_at(
+        &mut self,
+        target_secs: f64,
+        layout: FrameLayout,
+        channels: &WorkerChannels,
+    ) -> Step<PreviewFrame> {
         let mut buffer = match RenderBuffer::new_zeroed(layout.frame_bytes(), SW_ALIGNMENT) {
             Ok(buffer) => buffer,
             Err(error) => {
                 return Step::Failed(format!("preview frame buffer allocation failed: {error}"));
             }
         };
-        if let Err(error) = self.render_context.render(
-            layout.width_i32(),
-            layout.height_i32(),
-            &mut buffer,
-            layout.stride_usize(),
-        ) {
-            return Step::Failed(format!("preview frame render failed: {error}"));
+        if self.pending_initial_frame {
+            match self.consume_initial_frame(layout, &mut buffer, channels) {
+                Step::Done(()) => {
+                    self.pending_initial_frame = false;
+                }
+                Step::Newer(newer) => return Step::Newer(newer),
+                Step::Stopped => return Step::Stopped,
+                Step::Failed(error) => return Step::Failed(error),
+            }
+        }
+        match self.drain_pre_seek_updates(layout, &mut buffer, channels) {
+            Step::Done(()) => {}
+            Step::Newer(newer) => return Step::Newer(newer),
+            Step::Stopped => return Step::Stopped,
+            Step::Failed(error) => return Step::Failed(error),
+        }
+        let target = format!("{target_secs:.3}");
+        if let Err(error) = self.mpv.command(&["seek", &target, "absolute+keyframes"]) {
+            return Step::Failed(format!("preview seek failed: {error}"));
+        }
+        let deadline = Instant::now() + FRAME_TIMEOUT;
+        let mut gate = SeekCaptureGate::default();
+        loop {
+            match poll_control(channels) {
+                Control::Continue => {}
+                Control::Newer(newer) => return Step::Newer(newer),
+                Control::Stop => return Step::Stopped,
+            }
+            while let Some(event) = self.mpv.next_event(0.0) {
+                match event {
+                    Event::PlaybackRestart => gate.note_restart(),
+                    Event::EndFile { error, .. } if error != 0 => {
+                        return Step::Failed(format!(
+                            "preview seek failed: {}",
+                            error_string(error)
+                        ));
+                    }
+                    Event::Log {
+                        level,
+                        prefix,
+                        text,
+                    } => log_mpv(&level, &prefix, &text),
+                    Event::Shutdown => {
+                        return Step::Failed("preview playback core shut down".to_string());
+                    }
+                    _ => {}
+                }
+            }
+            let update_flags = self.render_context.update();
+            if update_flags & render_update_frame_flag() != 0 {
+                let info = match self.render_context.next_frame_info() {
+                    Ok(info) => info,
+                    Err(error) => return Step::Failed(error),
+                };
+                match gate.note_update(update_flags, info) {
+                    FrameUpdateAction::DiscardStale => {
+                        if let Err(error) = self.render_into(layout, &mut buffer) {
+                            return Step::Failed(error);
+                        }
+                    }
+                    FrameUpdateAction::Pending | FrameUpdateAction::Accept => {}
+                }
+            }
+            if gate.ready() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                if gate.frame_ready {
+                    break;
+                }
+                return Step::Failed("timed out decoding preview frame".to_string());
+            }
+            channels.wake.wait_timeout(STEP_WAIT);
+        }
+        if let Err(error) = self.render_into(layout, &mut buffer) {
+            return Step::Failed(error);
         }
         force_opaque_alpha(buffer.as_mut_slice());
         match compact_preview_frame(layout, buffer.as_slice()) {
@@ -632,6 +792,49 @@ mod tests {
             frame.pixels_bgra[index + 2],
             frame.pixels_bgra[index + 3],
         )
+    }
+
+    #[test]
+    fn seek_capture_gate_rejects_stale_redraw_and_repeat_frames() {
+        use super::super::ffi::{
+            render_frame_info_present, render_frame_info_redraw, render_frame_info_repeat,
+        };
+        let redraw = RenderFrameInfo {
+            flags: render_frame_info_present() | render_frame_info_redraw(),
+        };
+        let repeat = RenderFrameInfo {
+            flags: render_frame_info_present() | render_frame_info_repeat(),
+        };
+        let target = RenderFrameInfo {
+            flags: render_frame_info_present(),
+        };
+        let mut gate = SeekCaptureGate::default();
+        gate.note_restart();
+        assert_eq!(
+            gate.note_update(render_update_frame_flag(), redraw),
+            FrameUpdateAction::DiscardStale
+        );
+        assert!(
+            !gate.ready(),
+            "a stale redraw must not complete seek capture"
+        );
+        assert_eq!(
+            gate.note_update(render_update_frame_flag(), repeat),
+            FrameUpdateAction::DiscardStale
+        );
+        assert!(
+            !gate.ready(),
+            "a repeated frame must not complete seek capture"
+        );
+        assert_eq!(classify_frame_update(0, target), FrameUpdateAction::Pending);
+        assert_eq!(
+            gate.note_update(render_update_frame_flag(), target),
+            FrameUpdateAction::Accept
+        );
+        assert!(
+            gate.ready(),
+            "a new frame after the restart completes capture"
+        );
     }
 
     #[test]

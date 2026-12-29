@@ -30,6 +30,7 @@ type MpvRenderContextCreate =
 type MpvRenderContextSetUpdateCallback =
     unsafe extern "C" fn(*mut MpvRenderContext, Option<RenderUpdateFn>, *mut c_void);
 type MpvRenderContextUpdate = unsafe extern "C" fn(*mut MpvRenderContext) -> u64;
+type MpvRenderContextGetInfo = unsafe extern "C" fn(*mut MpvRenderContext, MpvRenderParam) -> c_int;
 type MpvRenderContextRender =
     unsafe extern "C" fn(*mut MpvRenderContext, *mut MpvRenderParam) -> c_int;
 type MpvRenderContextFree = unsafe extern "C" fn(*mut MpvRenderContext);
@@ -54,6 +55,7 @@ pub(crate) struct MpvLibrary {
     pub(super) mpv_render_context_create: MpvRenderContextCreate,
     pub(super) mpv_render_context_set_update_callback: MpvRenderContextSetUpdateCallback,
     pub(super) mpv_render_context_update: MpvRenderContextUpdate,
+    pub(super) mpv_render_context_get_info: MpvRenderContextGetInfo,
     pub(super) mpv_render_context_render: MpvRenderContextRender,
     pub(super) mpv_render_context_free: MpvRenderContextFree,
 }
@@ -117,6 +119,7 @@ impl MpvLibrary {
                 b"mpv_render_context_set_update_callback\0",
             )?,
             mpv_render_context_update: load_symbol(&library, b"mpv_render_context_update\0")?,
+            mpv_render_context_get_info: load_symbol(&library, b"mpv_render_context_get_info\0")?,
             mpv_render_context_render: load_symbol(&library, b"mpv_render_context_render\0")?,
             mpv_render_context_free: load_symbol(&library, b"mpv_render_context_free\0")?,
             _library: library,
