@@ -28,13 +28,8 @@ native-player = [
 vistora-tests = ["gpui-kit/test-support"]
 
 [[test]]
-name = "vistora_ui"
-path = "tests/vistora_ui/main.rs"
-required-features = ["vistora-tests"]
-
-[[test]]
-name = "vistora_redesign_ui"
-path = "tests/vistora_redesign_ui/main.rs"
+name = "vistora_e2e"
+path = "tests/vistora_e2e/main.rs"
 required-features = ["vistora-tests"]
 
 [[test]]
