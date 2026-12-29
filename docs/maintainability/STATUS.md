@@ -361,8 +361,10 @@ changes. Evidence: `docs/maintainability/evidence/stage3b-2/verification.md`.
 Scope: read-only review of `crates/vistora/src` plus documentation updates only (this STATUS,
 `docs/vistora-architecture.md` Async task lifetime policy, and
 `docs/maintainability/evidence/stage3c/verification.md`). No Rust code, tests, Cargo files,
-dependencies, `vendor/`, unsafe/FFI, or `temp/` changed; all bug/cancellation fixes remain
-unimplemented and approval-gated per `temp/START.md`.
+dependencies, `vendor/`, unsafe/FFI, or `temp/` changed in the 2026-12-28 review, and all
+bug/cancellation fixes were unimplemented and approval-gated at that time. On 2026-12-29,
+approved fixes landed for 3c-1 (`5c904e9`), 3c-2 (`85659d4`), and the 3c-3 pending-title
+token cancellation part through H5/H6. The 3c-3 cleanup-failure part and 3c-4 remain open.
 
 - `.detach()` inventory (Stage 3c evidence): 45 matches in 26 files under `crates/vistora/src`;
   44 production sites and 1 test-only feature seam (`app_remux/test_seam.rs:45`, compiled only
@@ -414,27 +416,53 @@ unimplemented and approval-gated per `temp/START.md`.
     `storage.rs:369-371`, `pin_gate.rs:63-65`, profile-switch `app_persistence.rs:191-193`,
     remux/stream/embedded remote/open completions, and test seam log at debug. `app_persistence`
     worker ignores closed views per existing doc.
-- New Stage 3c findings (all unfixed, approval-gated; proposed details/tests in evidence):
-  - **3c-1 (Medium, doc mismatch + UI-thread join):** `ProgressiveSession::drop`
-    (`services/playback/remux_service/progressive.rs:205-231`) signals shutdown and joins the
-    stream thread, contradicting the architecture doc's previous "drops the join handle
-    without joining" claim; `cleanup_tracked_remux` (`player_shell/state.rs:131`) triggers
-    this on the UI thread. `RangeProxySession::drop`
-    (`services/playback/range_proxy.rs:146-155`) similarly joins its accept thread when
-    `source_proxy` is cleared on the UI path. Proposed fix: perform shutdown/join off the UI
-    thread or retain/detach join handles for background cleanup; test non-blocking teardown.
-  - **3c-2 (Low/Medium, closed-view share cleanup):** if `submit_share` completes after the
-    view closes (`app_downloads/share.rs:114-116`), the `TorrentShareHandle` in `result` is
-    dropped on the failed update path and backend `Drop` joins its worker
-    (`crates/playr/src/download/share/handle.rs:306-310`), extending H6 to closed-view
-    completion. Proposed fix: hand cleanup to background work or avoid joining in `Drop`;
-    test closed-view share completion.
-  - **3c-3 (Low/Medium, cancellation/error propagation):** remove keep/delete drops
-    `pending_titles` tokens without calling `cancel()` (`actions.rs:387,442`), leaving
-    background title resolution running; `cancel_download` removes the entry even when folder
-    cleanup fails (`actions.rs:325-344`, debug log only). Proposed fix: cancel tokens on all
-    removal/view-teardown paths and surface or retain state on cleanup failure; add tests.
-  - **3c-4 (Low, additional sync subtitle work):** `finish_stream_remux` synchronous subtitle
+- New Stage 3c findings (3c-1 and 3c-2 fixed 2026-12-29; 3c-3 partly fixed; 3c-4 open;
+  proposed details/tests in evidence):
+  - **3c-1 (Medium, doc mismatch + UI-thread join) — FIXED (2026-12-29):**
+    - Status: fixed by `5c904e9` (`fix(vistora): join progressive and proxy sessions off UI`).
+      New `services/playback/worker_join.rs` `WorkerJoin` retires joins to a background reaper.
+      `ProgressiveSession` and `RangeProxySession` Drop signal, cancel, wake, shut down, and
+      clear, then retire the join off UI. If reaper spawn fails, the code logs and detaches
+      with no UI fallback. `docs/vistora-architecture.md` was updated to match, and
+      deterministic listener/session waits were added. Regression tests:
+      `progressive_teardown_joins_worker_off_ui_thread` and
+      `proxy_teardown_joins_accept_thread_off_ui_thread` failed before with
+      `worker join ran on UI thread` and pass after. Full matrix evidence is under H5.
+    - Original finding: `ProgressiveSession::drop`
+      (`services/playback/remux_service/progressive.rs:205-231`) signals shutdown and joins the
+      stream thread, contradicting the architecture doc's previous "drops the join handle
+      without joining" claim; `cleanup_tracked_remux` (`player_shell/state.rs:131`) triggers
+      this on the UI thread. `RangeProxySession::drop`
+      (`services/playback/range_proxy.rs:146-155`) similarly joins its accept thread when
+      `source_proxy` is cleared on the UI path. Proposed fix: perform shutdown/join off the UI
+      thread or retain/detach join handles for background cleanup; test non-blocking teardown.
+  - **3c-2 (Low/Medium, closed-view share cleanup) — FIXED (2026-12-29):**
+    - Status: fixed by `85659d4` (`fix(vistora): stop closed-view shares off UI`). The
+      `submit_share` background adopts the created share into `DownloadRuntime` and returns
+      only a `StartedShare` DTO. Closed-view completion stops the share and removes the stored
+      `.torrent` off UI. Open-view behavior is unchanged. Regression tests:
+      `closed_view_share_start_cleans_up_off_ui` failed before with `Drop called on UI thread`
+      and leaked torrent state. `closed_view_share_start_cleans_up_off_ui` and
+      `closed_view_share_after_adoption_cleans_up_off_ui` pass after, along with
+      `open_view_share_start_populates_row_and_stored_torrent`. Full matrix evidence is under
+      H5.
+    - Original finding: if `submit_share` completes after the
+      view closes (`app_downloads/share.rs:114-116`), the `TorrentShareHandle` in `result` is
+      dropped on the failed update path and backend `Drop` joins its worker
+      (`crates/playr/src/download/share/handle.rs:306-310`), extending H6 to closed-view
+      completion. Proposed fix: hand cleanup to background work or avoid joining in `Drop`;
+      test closed-view share completion.
+  - **3c-3 (Low/Medium, cancellation/error propagation) — PARTLY FIXED (2026-12-29):**
+    - Status: pending-title token cancellation on remove keep/delete is fixed by the H6/H5
+      runtime ownership (`2c58937`, `d9efa19`). The cleanup-failure part remains open:
+      `cancel_download` still removes the entry when folder cleanup fails and only writes a
+      debug log.
+    - Original finding: remove keep/delete drops
+      `pending_titles` tokens without calling `cancel()` (`actions.rs:387,442`), leaving
+      background title resolution running; `cancel_download` removes the entry even when folder
+      cleanup fails (`actions.rs:325-344`, debug log only). Proposed fix: cancel tokens on all
+      removal/view-teardown paths and surface or retain state on cleanup failure; add tests.
+  - **3c-4 (Low, additional sync subtitle work) — OPEN:** `finish_stream_remux` synchronous subtitle
     copy (`stream.rs:443`) and `local_playback_subtitles` synchronous sidecar
     materialization (`app_remux.rs:159-214,229,322`, `embedded.rs:43`) are additional
     UI-thread file I/O beyond the M4/L12 list. Proposed fix: move copy/materialization to the
@@ -1167,7 +1195,30 @@ None found.
 - Recommendation: only `NotFound` maps to `None`; parse/shape/I/O errors map to `Corrupt` and
   fail closed (quarantine preserving lock); add malformed/wrong-type/permission/missing tests.
 
-**H5. VISTORA downloads execute blocking engine/filesystem work on the GPUI main thread.**
+**H5. VISTORA downloads execute blocking engine/filesystem work on the GPUI main thread. — FIXED (2026-12-29)**
+- Status: fixed by `d9efa19` (`fix(vistora): move blocking download work off UI`). Folder
+  creation, engine and seed starts, seed inspection, deletion planning and execution,
+  torrent-state cleanup, export and default-path I/O, metadata verification, and JSON
+  persistence (new `PersistPayload::Downloads` coalesced through `PersistQueue`) now run off
+  the UI thread. Background jobs are tracked by the runtime with cancellation and removal
+  guards. Render-time `media_can_download` is syntactic only and does not probe
+  `is_existing_path`. Regression tests: 11 H5 probes failed before with `blocking work on the
+  UI thread` (including the amended
+  `details_render_does_not_probe_existing_path_for_download_action`). 13 focused H5 tests pass
+  after, and existing relative-file classification is preserved.
+- Matrix evidence (code HEAD `5c904e9`, rustc 1.101.0): `cargo fmt --all -- --check` PASS; all
+  8 clippy variants (`playr` all/no-default/frontend-api/no-default+frontend-api; `vistora`
+  default/vistora-tests/native-player/native-player+vistora-tests) pass with `-D warnings`;
+  Playr tests 671 lib + 117 CLI/integration + 7 doc PASS, lib variants 625/671/625 PASS;
+  VISTORA libs default 1642 passed (1 ignored), `vistora-tests` 1897 (1 ignored),
+  `native-player` 1772 (1 ignored), `native-player,vistora-tests` 2028 (1 ignored); UI
+  suites `vistora_e2e` 97 passed in 472.16s, `vistora_player_fallback` 1,
+  `vistora_embedded_open` 1 default and 1 `native-player`; `cargo deny check` PASS
+  (advisories ok, bans ok, licenses ok, sources ok) with the existing non-failing unused
+  `RUSTSEC-2026-0724` exception warning; GPUI dependency isolation found no leaked crates;
+  architecture guard 755 files/0 violations and 40 self-tests PASS; size-budget 860
+  files/6203 functions with the 0 file/3 function baseline unchanged and 27 self-tests
+  PASS; `git diff --check` PASS. Working tree clean except untracked `temp/`.
 - File: `app_downloads/actions.rs:136-157,181-197`, `app_downloads.rs:95-115,311,489,509`,
   `app_downloads/seeding.rs:23,63,69,83,317`, `app_downloads/actions.rs:366-371,441,463,503`,
   `app_downloads/share.rs:48,182,230,246`, `app_downloads/poll.rs:276`.
@@ -1180,7 +1231,18 @@ None found.
   work on background workers; UI dispatches commands and receives immutable DTO snapshots;
   persist through off-thread queue.
 
-**H6. VISTORA drops/stops download and seed handles by joining workers on the UI thread.**
+**H6. VISTORA drops/stops download and seed handles by joining workers on the UI thread. — FIXED (2026-12-29)**
+- Status: fixed by `2c58937` (`fix(vistora): run download worker joins off UI`). Active
+  torrent/link handles, stored-seed and explicit-share handles, and pending-title tokens moved
+  into GPUI-free `DownloadRuntime` (`services/downloads_service/runtime.rs`). Stop, cancel,
+  drop, and join run on a tracked background worker. Shutdown is idempotent and awaited by
+  quit and profile switch. Drop never joins on UI, and pending tokens are cancelled.
+  Regression tests: 9 `app_downloads::tests` failed before (`handle work ran on the UI
+  thread...` and quit/profile-switch assertions) and passed after. Runtime tests cover all
+  handles, idempotent shutdown, and off-thread drop/release.
+- Matrix evidence: full matrix on code HEAD `5c904e9` with rustc 1.101.0 is recorded under H5.
+  Comment-sicko review of the four fix commits (`2c58937`, `d9efa19`, `85659d4`, `5c904e9`)
+  found no actionable comments and made no edits.
 - File: `app_downloads/actions.rs:456-463`, `app_downloads/share.rs:42-62`,
   `app_downloads/seeding.rs:348-352`, `state/downloads_state.rs:136-157`; backend joins at
   `src/download/torrent.rs:101-135`, `src/download/share/handle.rs:290-312`,
@@ -1608,8 +1670,11 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
   verification checklist/benchmark scripts/Linux evidence, and Stage 5 README/screenshots/
   verified Linux install instructions/first-run review are complete (macOS/Windows checks
   wait on the user; WebView live/audio/suspend/GUI torrent, download and profile click-through
-  remain manual). All remaining Stage 2b findings (N1-N3), Stage 3c findings 3c-1 to
-  3c-4, Stage 3f findings 3f-1 to 3f-4, Stage 5 FR-1 to FR-11, and remaining Stage 0 findings
-  (H5, H6, M4, M5, L12, L14 included) remain unfixed per START.md and await approval. H1, H2,
-  H3 and H4 were fixed separately on 2026-12-28. The stage plan ends after Stage 5; remaining
-  work is the open approvals and the macOS/Windows manual runs.
+  remain manual). All remaining Stage 2b findings (N1-N3), Stage 3c findings 3c-3
+  (cleanup-failure part) and 3c-4, Stage 3f findings 3f-1 to 3f-4, Stage 5 FR-1 to FR-11, and
+  remaining Stage 0 findings (M1-M14 and L1-L14; L9 help-text portion fixed) remain unfixed
+  per START.md and await approval. H1, H2, H3 and H4 were fixed separately on 2026-12-28. H5
+  (`d9efa19`), H6 (`2c58937`), and Stage 3c findings 3c-1 (`5c904e9`) and 3c-2 (`85659d4`)
+  were fixed on 2026-12-29. Full matrix and review evidence are recorded under H5 and H6 in
+  the Stage 0 findings. The stage plan ends after Stage 5; remaining work is the open approvals
+  and the macOS/Windows manual runs.
