@@ -254,7 +254,7 @@ pub enum Error {
     /// gate. This is a usage error: no torrent copy can work without a
     /// VPN, so `find` does not fall through to the next hit.
     #[error(
-        "VPN is not connected: no {wanted} interface found\n  \
+        "VPN not detected: no {wanted} interface found\n  \
          connect your VPN, pass --vpn-iface <name>, or pass --allow-no-vpn to proceed without one"
     )]
     TorrentVpnDown {
@@ -267,10 +267,10 @@ pub enum Error {
     /// matching interface, so torrent traffic was refused before it
     /// started (fail-closed). `detail` names the route verification or
     /// probe failure. This is a usage error: no torrent copy can work
-    /// without protected traffic, so `find` does not fall through to the
-    /// next hit.
+    /// without a verified VPN route, so `find` does not fall through to
+    /// the next hit.
     #[error(
-        "VPN is not protecting traffic: {detail}\n  \
+        "VPN not detected: {detail}\n  \
          connect your VPN and make it the default route, pass --vpn-iface <name>, or pass --allow-no-vpn to proceed without one"
     )]
     TorrentVpnNotRouted {

@@ -27,7 +27,7 @@ mod start;
 #[cfg(feature = "embedded-torrent")]
 use super::range::RangeServer;
 #[cfg(feature = "embedded-torrent")]
-use super::vpn::{SERVED_VPN_RECHECK_INTERVAL, VpnWatch};
+use super::vpn::{SERVED_VPN_RECHECK_INTERVAL, VpnProtection, VpnWatch};
 #[cfg(all(feature = "embedded-torrent", test))]
 pub(crate) use start::download::test_hook as download_test_hook;
 #[cfg(all(feature = "embedded-torrent", any(feature = "frontend-api", test)))]
@@ -246,6 +246,14 @@ pub struct EmbeddedSession {
     torrent: std::sync::Arc<librqbit::ManagedTorrent>,
     server: Option<RangeServer>,
     vpn: VpnWatch,
+    #[cfg_attr(
+        not(any(feature = "frontend-api", test)),
+        expect(
+            dead_code,
+            reason = "resolved VPN state is read by frontends through vpn_protection()"
+        )
+    )]
+    vpn_protection: VpnProtection,
     runtime: Option<tokio::runtime::Runtime>,
 }
 
@@ -303,6 +311,9 @@ impl EmbeddedSession {
 
     /// Recheck the VPN gate while the session is being served.
     ///
+    /// Sessions resolved as [`VpnProtection::Unprotected`] return `Ok` without
+    /// probing. Protected sessions fail closed when the VPN disappears.
+    ///
     /// # Errors
     ///
     /// Returns [`crate::error::Error::TorrentVpnDown`] when the VPN interface
@@ -310,6 +321,19 @@ impl EmbeddedSession {
     /// active routes stopped exiting through a matching up VPN interface.
     pub fn recheck_vpn(&self) -> Result<()> {
         self.vpn.recheck()
+    }
+
+    /// Resolved VPN protection for this session.
+    #[must_use]
+    #[cfg_attr(
+        not(any(feature = "frontend-api", test)),
+        expect(
+            dead_code,
+            reason = "getter exposes resolved VPN state to frontends and tests"
+        )
+    )]
+    pub fn vpn_protection(&self) -> VpnProtection {
+        self.vpn_protection.clone()
     }
 
     fn stop_server(&mut self) {

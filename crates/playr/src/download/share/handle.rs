@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 #[cfg(feature = "embedded-torrent")]
 use std::thread::JoinHandle;
 
-use crate::embedded::{TorrentDiscoveryConfig, VpnPolicy};
+#[cfg(feature = "embedded-torrent")]
+use crate::embedded::VpnWatch;
+use crate::embedded::{TorrentDiscoveryConfig, VpnPolicy, VpnProtection};
 
 #[cfg(feature = "embedded-torrent")]
 use super::plan::{format_magnet, verify_source_files};
@@ -78,7 +80,7 @@ pub struct ShareStartOptions<'a> {
     pub discovery: TorrentDiscoveryConfig,
     /// Required VPN interface name.
     pub vpn_iface: Option<&'a str>,
-    /// VPN enforcement policy.
+    /// VPN enforcement policy; unattended callers must use [`VpnPolicy::Required`].
     pub vpn_policy: VpnPolicy,
     /// Initial peers for explicit local transfers; ignored when the embedded
     /// engine is unavailable.
@@ -188,6 +190,7 @@ pub struct TorrentShareHandle {
     info_hash: String,
     magnet: String,
     torrent_bytes: Vec<u8>,
+    vpn_protection: VpnProtection,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -197,6 +200,12 @@ impl TorrentShareHandle {
     #[must_use]
     pub fn progress(&self) -> ShareProgress {
         self.shared.snapshot()
+    }
+
+    /// Resolved VPN protection for this share.
+    #[must_use]
+    pub fn vpn_protection(&self) -> VpnProtection {
+        self.vpn_protection.clone()
     }
 
     /// Torrent display name.
@@ -311,12 +320,28 @@ impl Drop for TorrentShareHandle {
 }
 
 #[cfg(feature = "embedded-torrent")]
+struct ShareVpn {
+    protection: VpnProtection,
+    watch: VpnWatch,
+}
+
+#[cfg(feature = "embedded-torrent")]
+fn resolve_share_vpn(iface: Option<&str>, policy: VpnPolicy) -> Result<ShareVpn, ShareError> {
+    let protection = crate::embedded::resolve_vpn_protection(iface, policy)
+        .map_err(|error| ShareError::Engine(format!("VPN gate failed: {error}")))?;
+    Ok(ShareVpn {
+        watch: VpnWatch::new(iface, protection.clone()),
+        protection,
+    })
+}
+
+#[cfg(feature = "embedded-torrent")]
 fn start_share_worker(
     params: ShareWorkerParams,
     shared: Arc<ShareShared>,
+    vpn: ShareVpn,
 ) -> Result<TorrentShareHandle, ShareError> {
-    crate::embedded::ensure_vpn(params.vpn_iface.as_deref(), params.vpn_policy)
-        .map_err(|error| ShareError::Engine(format!("VPN gate failed: {error}")))?;
+    let ShareVpn { protection, watch } = vpn;
     let worker_name = format!(
         "playr-torrent-share-{}",
         params
@@ -333,12 +358,13 @@ fn start_share_worker(
         info_hash: params.info_hash.clone(),
         magnet: params.magnet.clone(),
         torrent_bytes: params.torrent_bytes.clone(),
+        vpn_protection: protection,
         worker: Mutex::new(None),
     };
     let worker_shared = Arc::clone(&handle.shared);
     let worker = std::thread::Builder::new()
         .name(worker_name)
-        .spawn(move || run_share_worker(&worker_shared, &params))
+        .spawn(move || run_share_worker(&worker_shared, &params, watch))
         .map_err(|source| ShareError::Inspect {
             path: output_folder,
             source,
@@ -372,6 +398,7 @@ pub fn start_share(
         .iter()
         .map(|file| (file.source_path.clone(), file.length))
         .collect();
+    let vpn = resolve_share_vpn(options.vpn_iface, options.vpn_policy)?;
     let shared = Arc::new(ShareShared::new(plan.total_length, options));
     let params = ShareWorkerParams {
         name: plan.name.clone(),
@@ -386,10 +413,8 @@ pub fn start_share(
         initial_peers: options
             .initial_peers
             .map_or_else(Vec::new, <[SocketAddr]>::to_vec),
-        vpn_iface: options.vpn_iface.map(ToOwned::to_owned),
-        vpn_policy: options.vpn_policy,
     };
-    start_share_worker(params, shared)
+    start_share_worker(params, shared, vpn)
 }
 
 #[cfg(feature = "embedded-torrent")]
@@ -417,6 +442,7 @@ pub fn start_torrent_seed(
         })
         .collect::<Vec<_>>();
     let magnet = format_magnet(&summary.name, &summary.info_hash, &[]);
+    let vpn = resolve_share_vpn(options.vpn_iface, options.vpn_policy)?;
     let shared = Arc::new(ShareShared::new(summary.total_length, options));
     let params = ShareWorkerParams {
         name: summary.name.clone(),
@@ -431,10 +457,8 @@ pub fn start_torrent_seed(
         initial_peers: options
             .initial_peers
             .map_or_else(Vec::new, <[SocketAddr]>::to_vec),
-        vpn_iface: options.vpn_iface.map(ToOwned::to_owned),
-        vpn_policy: options.vpn_policy,
     };
-    start_share_worker(params, shared)
+    start_share_worker(params, shared, vpn)
 }
 
 #[cfg(not(feature = "embedded-torrent"))]
@@ -463,6 +487,13 @@ impl TorrentShareHandle {
             peers: None,
             error: Some("embedded torrent engine is unavailable".to_string()),
         }
+    }
+
+    /// Resolved VPN protection for this share; no share runs in this build.
+    #[must_use]
+    pub const fn vpn_protection(&self) -> VpnProtection {
+        let _ = self;
+        VpnProtection::Unprotected
     }
 
     /// Torrent display name.

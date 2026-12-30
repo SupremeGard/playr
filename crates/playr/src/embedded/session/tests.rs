@@ -37,7 +37,7 @@ fn magnet_play_options_preserve_serve_fields_and_vpn_policy() {
         file_hint: Some("S02E05"),
         keep: true,
         vpn_iface: Some("wg0"),
-        vpn_policy: VpnPolicy::AllowAbsent,
+        vpn_policy: VpnPolicy::AllowNoVpn,
         discovery: crate::embedded::TorrentDiscoveryConfig::public_in("/tmp/playr-test-state"),
     };
     let play = magnet_play_options(&opts);
@@ -55,5 +55,5 @@ fn magnet_play_options_preserve_serve_fields_and_vpn_policy() {
     assert_eq!(play.download_limit_bps, None);
     assert_eq!(play.upload_limit_bps, None);
     assert_eq!(play.vpn_iface, Some("wg0"));
-    assert_eq!(play.vpn_policy, VpnPolicy::AllowAbsent);
+    assert_eq!(play.vpn_policy, VpnPolicy::AllowNoVpn);
 }

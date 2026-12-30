@@ -6,7 +6,7 @@ use std::time::Instant;
 use crate::embedded::magnet::parse_magnet;
 use crate::embedded::pick::TorrentFile;
 use crate::embedded::range::{RangeAuth, RangeServer, RangeServerConfig, ServedFile};
-use crate::embedded::vpn::{VpnWatch, ensure_vpn};
+use crate::embedded::vpn::{VpnProtection, VpnWatch, resolve_vpn_protection};
 use crate::error::{Error, Result};
 use crate::history::SubtitlePref;
 use crate::media_limit::MediaByteBudget;
@@ -131,18 +131,19 @@ pub(super) struct StartResources {
     pub(super) dir: PathBuf,
     pub(super) keep: bool,
     pub(super) vpn: VpnWatch,
+    pub(super) vpn_protection: VpnProtection,
 }
 
 pub(super) fn ensure_preflight(
     opts: &MagnetPlayOptions<'_>,
     player: Option<&Player>,
-) -> Result<()> {
-    ensure_vpn(opts.vpn_iface, opts.vpn_policy)?;
+) -> Result<VpnProtection> {
+    let protection = resolve_vpn_protection(opts.vpn_iface, opts.vpn_policy)?;
 
     if let Some(player) = player {
         player.ensure_installed()?;
     }
-    Ok(())
+    Ok(protection)
 }
 
 pub(super) fn create_runtime_and_dir(
@@ -280,6 +281,7 @@ pub(super) fn start_server_and_session(
         dir,
         keep,
         vpn,
+        vpn_protection,
     } = resources;
     #[cfg(feature = "frontend-api")]
     let SetupArtifacts {
@@ -327,6 +329,7 @@ pub(super) fn start_server_and_session(
         torrent,
         server: Some(server),
         vpn,
+        vpn_protection,
     })
 }
 

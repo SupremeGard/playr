@@ -25,11 +25,11 @@ pub mod download {
         RATE_LIMIT_STEPS, SeedingDecision, SeedingPolicy, ShareError, ShareFile, ShareOptions,
         SharePlan, ShareProgress, ShareStartOptions, ShareState, TorrentDownloadHandle,
         TorrentDownloadOptions, TorrentError, TorrentFileEntry, TorrentShareHandle, TorrentSummary,
-        VpnPolicy, adjust_rate_limit_bps, build_share_plan, execute_deletion, export_torrent_bytes,
-        format_magnet, inspect_seedable_torrent, plan_deletion, rate_limit_from_step,
-        rate_limit_step, sanitize_rate_limit_bps, share_trackers_for_mode, start_link_download,
-        start_share, start_torrent_download, start_torrent_seed, validate_torrent_bytes,
-        verified_file_len,
+        VpnPolicy, VpnProtection, adjust_rate_limit_bps, build_share_plan, execute_deletion,
+        export_torrent_bytes, format_magnet, inspect_seedable_torrent, plan_deletion,
+        rate_limit_from_step, rate_limit_step, sanitize_rate_limit_bps, share_trackers_for_mode,
+        start_link_download, start_share, start_torrent_download, start_torrent_seed,
+        validate_torrent_bytes, verified_file_len,
     };
     pub use crate::embedded::{DiscoveryMode, TorrentDiscoveryConfig};
 }
@@ -44,8 +44,8 @@ pub mod embedded {
     }
     pub use crate::embedded::{
         DiscoveryMode, MagnetServeOptions, SERVED_VPN_RECHECK_INTERVAL, TorrentDiscoveryConfig,
-        VpnGateStatus, VpnPolicy, list_interfaces, parse_magnet, vpn_gate_status, vpn_present,
-        wait_served_vpn,
+        VpnGateStatus, VpnPolicy, VpnProtection, list_interfaces, parse_magnet,
+        resolve_vpn_protection, vpn_gate_status, vpn_present, wait_served_vpn,
     };
     #[cfg(feature = "frontend-api")]
     pub use crate::embedded::{

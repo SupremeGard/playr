@@ -177,7 +177,7 @@ mod torrent_tests {
             initial_peers: None,
             discovery: TorrentDiscoveryConfig::local(),
             vpn_iface: None,
-            vpn_policy: VpnPolicy::AllowAbsent,
+            vpn_policy: VpnPolicy::AllowNoVpn,
             download_limit_bps: None,
             upload_limit_bps: None,
         }
@@ -837,7 +837,7 @@ mod torrent_tests {
         ShareStartOptions {
             discovery: TorrentDiscoveryConfig::local(),
             vpn_iface: None,
-            vpn_policy: VpnPolicy::AllowAbsent,
+            vpn_policy: VpnPolicy::AllowNoVpn,
             initial_peers: None,
             download_limit_bps: None,
             upload_limit_bps: None,
@@ -1307,6 +1307,12 @@ mod torrent_tests {
             ..share_start_options()
         };
         let handle = start_share(&plan, &options).expect("start share");
+        assert_eq!(
+            handle.vpn_protection(),
+            VpnProtection::Protected {
+                interface: "tun0".to_string()
+            }
+        );
         let addr = wait_for_share_listen_addr(&handle);
         wait_for_share(&handle, Duration::from_secs(10), |progress| {
             progress.state == ShareState::Seeding
@@ -1323,6 +1329,10 @@ mod torrent_tests {
         assert!(
             error.contains("VPN gate failed"),
             "share failure must report the VPN gate: {failed:?}"
+        );
+        assert!(
+            error.contains("VPN not detected"),
+            "share failure must report a missing VPN: {failed:?}"
         );
         handle.stop();
         let stopped = handle.progress();
@@ -1343,15 +1353,58 @@ mod torrent_tests {
         clippy::significant_drop_tightening,
         reason = "the guard holds the serialized VPN gate override for the whole test"
     )]
-    fn allow_absent_policy_keeps_seeding_when_vpn_status_disconnects() {
+    fn allow_no_vpn_with_detected_vpn_stops_seeding_on_disconnect() {
         let root = tempfile::tempdir().expect("tempdir");
         let (source, plan, video) = vpn_share_plan(root.path(), "VpnRecheck.Allowed.mkv");
         let vpn_gate = crate::embedded::TestVpnGate::connected();
-        let handle = start_share(&plan, &share_start_options()).expect("start share");
+        let options = ShareStartOptions {
+            vpn_iface: Some("tun0"),
+            vpn_policy: VpnPolicy::AllowNoVpn,
+            ..share_start_options()
+        };
+        let handle = start_share(&plan, &options).expect("start share");
+        assert_eq!(
+            handle.vpn_protection(),
+            VpnProtection::Protected {
+                interface: "tun0".to_string()
+            }
+        );
         wait_for_share(&handle, Duration::from_secs(10), |progress| {
             progress.state == ShareState::Seeding
         });
         vpn_gate.set_disconnected();
+        let failed = wait_for_share(&handle, Duration::from_secs(6), |progress| {
+            progress.state == ShareState::Failed
+        });
+        let error = failed.error.as_deref().unwrap_or_default();
+        assert!(
+            error.contains("VPN gate failed") && error.contains("VPN not detected"),
+            "AllowNoVpn with a detected VPN must stop on loss: {failed:?}"
+        );
+        handle.stop();
+        assert_eq!(std::fs::read(&source).expect("source intact"), video);
+    }
+
+    #[test]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the guard holds the serialized VPN gate override for the whole test"
+    )]
+    fn allow_no_vpn_without_vpn_starts_unprotected_and_keeps_seeding() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (source, plan, video) = vpn_share_plan(root.path(), "VpnRecheck.Unprotected.mkv");
+        let vpn_gate = crate::embedded::TestVpnGate::disconnected();
+        let options = ShareStartOptions {
+            vpn_iface: Some("tun0"),
+            vpn_policy: VpnPolicy::AllowNoVpn,
+            ..share_start_options()
+        };
+        let handle = start_share(&plan, &options).expect("start share");
+        assert_eq!(handle.vpn_protection(), VpnProtection::Unprotected);
+        wait_for_share(&handle, Duration::from_secs(10), |progress| {
+            progress.state == ShareState::Seeding
+        });
+        vpn_gate.set_connected();
         std::thread::sleep(
             crate::embedded::SERVED_VPN_RECHECK_INTERVAL + Duration::from_millis(500),
         );
@@ -1362,9 +1415,263 @@ mod torrent_tests {
             "{still_seeding:?}"
         );
         assert!(still_seeding.error.is_none(), "{still_seeding:?}");
+        assert_eq!(handle.vpn_protection(), VpnProtection::Unprotected);
         handle.stop();
         assert_eq!(handle.progress().state, ShareState::Stopped);
         assert_eq!(std::fs::read(&source).expect("source intact"), video);
+    }
+
+    #[test]
+    fn required_policy_blocks_share_and_seed_start_without_vpn() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (_source, plan, _video) = vpn_share_plan(root.path(), "VpnRequired.Blocked.mkv");
+        let vpn_gate = crate::embedded::TestVpnGate::disconnected();
+        let options = ShareStartOptions {
+            vpn_iface: Some("tun0"),
+            vpn_policy: VpnPolicy::Required,
+            ..share_start_options()
+        };
+        let share_error = start_share(&plan, &options)
+            .err()
+            .expect("Required must block share start without a VPN");
+        assert!(
+            matches!(
+                share_error,
+                ShareError::Engine(ref detail)
+                    if detail.contains("VPN gate failed")
+                        && detail.contains("VPN not detected")
+            ),
+            "{share_error:?}"
+        );
+        let seed_error = start_torrent_seed(plan.torrent_bytes(), plan.output_folder(), &options)
+            .err()
+            .expect("Required must block seed start without a VPN");
+        assert!(
+            matches!(
+                seed_error,
+                ShareError::Engine(ref detail)
+                    if detail.contains("VPN gate failed")
+                        && detail.contains("VPN not detected")
+            ),
+            "{seed_error:?}"
+        );
+        drop(vpn_gate);
+    }
+
+    #[test]
+    fn required_policy_blocks_share_and_seed_start_on_probe_failure() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (_source, plan, _video) = vpn_share_plan(root.path(), "VpnProbeFailure.Blocked.mkv");
+        let vpn_gate = crate::embedded::TestVpnGate::probe_failure();
+        let options = ShareStartOptions {
+            vpn_iface: Some("tun0"),
+            vpn_policy: VpnPolicy::Required,
+            ..share_start_options()
+        };
+        let error = start_share(&plan, &options)
+            .err()
+            .expect("Required must fail closed on share probe failure");
+        assert!(
+            matches!(
+                error,
+                ShareError::Engine(ref detail)
+                    if detail.contains("VPN gate failed")
+                        && detail.contains("VPN not detected")
+            ),
+            "{error:?}"
+        );
+        let seed_error = start_torrent_seed(plan.torrent_bytes(), plan.output_folder(), &options)
+            .err()
+            .expect("Required must fail closed on seed probe failure");
+        assert!(
+            matches!(
+                seed_error,
+                ShareError::Engine(ref detail)
+                    if detail.contains("VPN gate failed")
+                        && detail.contains("VPN not detected")
+            ),
+            "{seed_error:?}"
+        );
+        drop(vpn_gate);
+    }
+
+    #[test]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the guard holds the serialized VPN gate override for the whole test"
+    )]
+    fn allow_no_vpn_with_detected_vpn_stops_stored_seed_on_disconnect() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (source, plan, video) = vpn_share_plan(root.path(), "VpnSeed.Allowed.mkv");
+        let vpn_gate = crate::embedded::TestVpnGate::connected();
+        let options = ShareStartOptions {
+            vpn_iface: Some("tun0"),
+            vpn_policy: VpnPolicy::AllowNoVpn,
+            ..share_start_options()
+        };
+        let handle = start_torrent_seed(plan.torrent_bytes(), plan.output_folder(), &options)
+            .expect("start stored seed");
+        assert_eq!(
+            handle.vpn_protection(),
+            VpnProtection::Protected {
+                interface: "tun0".to_string()
+            }
+        );
+        wait_for_share(&handle, Duration::from_secs(10), |progress| {
+            progress.state == ShareState::Seeding
+        });
+        vpn_gate.set_disconnected();
+        let failed = wait_for_share(&handle, Duration::from_secs(6), |progress| {
+            progress.state == ShareState::Failed
+        });
+        let error = failed.error.as_deref().unwrap_or_default();
+        assert!(
+            error.contains("VPN gate failed") && error.contains("VPN not detected"),
+            "AllowNoVpn detected seed must stop on VPN loss: {failed:?}"
+        );
+        handle.stop();
+        assert_eq!(std::fs::read(&source).expect("source intact"), video);
+    }
+
+    #[test]
+    fn required_policy_blocks_download_start_without_vpn_and_on_probe_failure() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("blocked-download");
+        let magnet = "magnet:?xt=urn:btih:0000000000000000000000000000000000000000";
+        let options = TorrentDownloadOptions {
+            output_dir: &output_dir,
+            vpn_iface: Some("tun0"),
+            vpn_policy: VpnPolicy::Required,
+            ..download_options(&output_dir)
+        };
+        let disconnected = crate::embedded::TestVpnGate::disconnected();
+        let error = start_torrent_download(magnet, &options)
+            .err()
+            .expect("Required must block download without a VPN");
+        assert!(
+            matches!(error, Error::TorrentVpnDown { ref wanted } if wanted == "tun0"),
+            "{error:?}"
+        );
+        assert!(
+            !output_dir.exists(),
+            "blocked start must not create output dir"
+        );
+        drop(disconnected);
+
+        let probe_failure = crate::embedded::TestVpnGate::probe_failure();
+        let error = start_torrent_download(magnet, &options)
+            .err()
+            .expect("Required must fail closed on probe failure");
+        assert!(
+            matches!(error, Error::TorrentVpnNotRouted { .. }),
+            "{error:?}"
+        );
+        assert!(
+            !output_dir.exists(),
+            "blocked start must not create output dir"
+        );
+        drop(probe_failure);
+    }
+
+    #[test]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the guard holds the serialized VPN gate override for the whole test"
+    )]
+    fn allow_no_vpn_without_vpn_download_starts_unprotected_and_completes() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let source_dir = root.path().join("seed");
+        std::fs::create_dir_all(&source_dir).expect("seed dir");
+        let source_file = source_dir.join("Unprotected.mkv");
+        let video = vec![0x51_u8; 24 * 1024];
+        std::fs::write(&source_file, &video).expect("write video");
+        let seeder = Seeder::start(root.path(), &source_file);
+        let output_dir = root.path().join("download");
+        let vpn_gate = crate::embedded::TestVpnGate::disconnected();
+        let options = TorrentDownloadOptions {
+            output_dir: &output_dir,
+            initial_peers: Some(std::slice::from_ref(&seeder.addr)),
+            vpn_iface: Some("tun0"),
+            vpn_policy: VpnPolicy::AllowNoVpn,
+            ..download_options(&output_dir)
+        };
+        let handle = start_torrent_download(&seeder.magnet, &options).expect("start download");
+        assert_eq!(handle.vpn_protection(), VpnProtection::Unprotected);
+        vpn_gate.set_connected();
+        let (progress, _) = wait_for_progress(
+            || handle.progress(),
+            Duration::from_secs(10),
+            |progress| {
+                matches!(
+                    progress.state,
+                    DownloadState::Completed | DownloadState::Failed
+                )
+            },
+        );
+        assert_eq!(progress.state, DownloadState::Completed, "{progress:?}");
+        assert_eq!(handle.vpn_protection(), VpnProtection::Unprotected);
+        assert_eq!(
+            std::fs::read(output_dir.join("Unprotected.mkv")).expect("read video"),
+            video
+        );
+        seeder.stop();
+    }
+
+    #[test]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the guard holds the serialized VPN gate override for the whole test"
+    )]
+    fn allow_no_vpn_with_detected_vpn_download_stops_on_vpn_loss() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let source_dir = root.path().join("seed");
+        std::fs::create_dir_all(&source_dir).expect("seed dir");
+        let source_file = source_dir.join("Detected.mkv");
+        let video = vec![0x62_u8; 96 * 1024];
+        std::fs::write(&source_file, &video).expect("write video");
+        let seeder = Seeder::start(root.path(), &source_file);
+        let output_dir = root.path().join("download");
+        let vpn_gate = crate::embedded::TestVpnGate::connected();
+        let options = TorrentDownloadOptions {
+            output_dir: &output_dir,
+            initial_peers: Some(std::slice::from_ref(&seeder.addr)),
+            vpn_iface: Some("tun0"),
+            vpn_policy: VpnPolicy::AllowNoVpn,
+            download_limit_bps: Some(16 * 1024),
+            ..download_options(&output_dir)
+        };
+        let handle = start_torrent_download(&seeder.magnet, &options).expect("start download");
+        assert_eq!(
+            handle.vpn_protection(),
+            VpnProtection::Protected {
+                interface: "tun0".to_string()
+            }
+        );
+        wait_for_progress(
+            || handle.progress(),
+            Duration::from_secs(5),
+            |progress| progress.state == DownloadState::Downloading && progress.progress_bytes > 0,
+        );
+        vpn_gate.set_disconnected();
+        let (failed, _) = wait_for_progress(
+            || handle.progress(),
+            Duration::from_secs(6),
+            |progress| {
+                matches!(
+                    progress.state,
+                    DownloadState::Failed | DownloadState::Completed
+                )
+            },
+        );
+        assert_eq!(failed.state, DownloadState::Failed, "{failed:?}");
+        assert!(
+            failed
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("VPN not detected")),
+            "VPN loss must stop the download: {failed:?}"
+        );
+        seeder.stop();
     }
 }
 
@@ -1381,7 +1688,7 @@ fn torrent_download_is_disabled_without_embedded_feature() {
         initial_peers: None,
         discovery: crate::embedded::TorrentDiscoveryConfig::local(),
         vpn_iface: None,
-        vpn_policy: VpnPolicy::AllowAbsent,
+        vpn_policy: VpnPolicy::AllowNoVpn,
         download_limit_bps: None,
         upload_limit_bps: None,
     };

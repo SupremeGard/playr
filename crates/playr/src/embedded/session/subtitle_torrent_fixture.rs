@@ -111,7 +111,7 @@ fn run_case(
         download_limit_bps: None,
         upload_limit_bps: None,
         vpn_iface: None,
-        vpn_policy: VpnPolicy::AllowAbsent,
+        vpn_policy: VpnPolicy::AllowNoVpn,
     };
     let outcome = play_magnet(player, magnet, infohash, &opts).expect("loopback playback");
 
@@ -365,7 +365,7 @@ fn loopback_range_server_requires_token_serves_ranges_and_close_stops_workers() 
         download_limit_bps: None,
         upload_limit_bps: None,
         vpn_iface: None,
-        vpn_policy: VpnPolicy::AllowAbsent,
+        vpn_policy: VpnPolicy::AllowNoVpn,
     };
     let session = start_embedded(&seeder.magnet, &seeder.infohash, &options, false, None)
         .expect("serve loopback session");

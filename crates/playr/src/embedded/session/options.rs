@@ -7,6 +7,8 @@ pub(crate) const GUI_STREAM_DOWNLOAD_LIMIT_BPS: u32 = 16 * 1024 * 1024;
 pub(crate) const GUI_STREAM_UPLOAD_LIMIT_BPS: u32 = 1024 * 1024;
 
 use super::super::vpn::VpnPolicy;
+#[cfg(not(feature = "embedded-torrent"))]
+use super::super::vpn::VpnProtection;
 use crate::embedded::TorrentDiscoveryConfig;
 use crate::history::SubtitlePref;
 #[cfg(feature = "embedded-torrent")]
@@ -34,7 +36,7 @@ pub struct MagnetServeOptions<'a> {
     pub keep: bool,
     /// Required VPN interface name.
     pub vpn_iface: Option<&'a str>,
-    /// VPN enforcement policy.
+    /// VPN enforcement policy; unattended callers must use [`VpnPolicy::Required`].
     pub vpn_policy: VpnPolicy,
     /// Discovery and persistent network-state configuration.
     pub discovery: TorrentDiscoveryConfig,
@@ -100,6 +102,20 @@ impl ServedMagnet {
     pub const fn recheck_vpn(&self) -> crate::error::Result<()> {
         let _ = self;
         Ok(())
+    }
+
+    /// Resolved VPN protection for this session; no session runs in this build.
+    #[must_use]
+    #[cfg_attr(
+        not(any(feature = "frontend-api", test)),
+        expect(
+            dead_code,
+            reason = "getter mirrors the engine-backed ServedMagnet API in builds without frontend consumers"
+        )
+    )]
+    pub const fn vpn_protection(&self) -> VpnProtection {
+        let _ = self;
+        VpnProtection::Unprotected
     }
 
     /// Local subtitle path, if any.
@@ -169,11 +185,17 @@ pub(crate) struct MagnetPlayOptions<'a> {
 
 #[cfg(all(test, not(feature = "embedded-torrent")))]
 mod tests {
-    use super::ServedMagnet;
+    use super::{ServedMagnet, VpnProtection};
 
     #[test]
     fn stub_subtitle_path_is_none() {
         let served = ServedMagnet { url: String::new() };
         assert_eq!(served.subtitle_path(), None);
+    }
+
+    #[test]
+    fn stub_vpn_protection_is_unprotected() {
+        let served = ServedMagnet { url: String::new() };
+        assert_eq!(served.vpn_protection(), VpnProtection::Unprotected);
     }
 }

@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::{TestServerSetupFailure, start_embedded};
-use crate::embedded::VpnPolicy;
 use crate::embedded::session::MagnetPlayOptions;
+use crate::embedded::{VpnPolicy, VpnProtection};
 use crate::error::Error;
 use crate::media_limit::TestRemoteVideoLimit;
 
@@ -168,7 +168,7 @@ fn loopback_options(
         download_limit_bps: None,
         upload_limit_bps: None,
         vpn_iface: None,
-        vpn_policy: VpnPolicy::AllowAbsent,
+        vpn_policy: VpnPolicy::AllowNoVpn,
     }
 }
 
@@ -907,11 +907,13 @@ fn run_vpn_playback(
     vpn_gate: &crate::embedded::TestVpnGate,
 ) -> PlaybackRun {
     let (tx, rx) = std::sync::mpsc::channel();
+    let vpn_thread = vpn_gate.thread();
     std::thread::scope(|scope| {
         let magnet = seeder.magnet.as_str();
         let infohash = seeder.infohash.as_str();
         let tx_thread = tx.clone();
         scope.spawn(move || {
+            vpn_thread.enter();
             let result = crate::embedded::play_magnet(player, magnet, infohash, options);
             let _ = tx_thread.send(result);
         });
@@ -1022,12 +1024,85 @@ fn play_magnet_rechecks_vpn_and_stops_playback_when_gate_drops() {
 
 #[cfg(unix)]
 #[test]
-fn play_magnet_allow_absent_ignores_vpn_loss_during_playback() {
+fn play_magnet_allow_no_vpn_with_detected_vpn_stops_playback_on_loss() {
     let _serial = LOOPBACK_TEST_LOCK.lock().expect("loopback test lock");
     let root = tempfile::tempdir().expect("tempdir");
     let content_dir = root.path().join("content");
     std::fs::create_dir_all(&content_dir).expect("content dir");
-    let video = marked_bytes(&unique_marker("VPN-ALLOW-ABSENT-VIDEO"), 8 * 1024);
+    let video = marked_bytes(&unique_marker("VPN-ALLOW-NO-VPN-DETECTED-VIDEO"), 8 * 1024);
+    std::fs::write(content_dir.join("Movie.mkv"), &video).expect("write video");
+    let seeder = Seeder::start(root.path(), &content_dir);
+    remove_session_dirs(&seeder.infohash);
+
+    let player_dir = root.path().join("player");
+    std::fs::create_dir_all(&player_dir).expect("player dir");
+    let log = root.path().join("player-argv.log");
+    let pid_file = root.path().join("player.pid");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nprintf '%s\\n' \"$$\" > '{}'\nexec sleep 5\n",
+        log.display(),
+        pid_file.display()
+    );
+    let player_path = write_player_script(&player_dir, &script);
+    let player = crate::player::Player::parse(&player_path.to_string_lossy()).expect("fake player");
+
+    let vpn_gate = crate::embedded::TestVpnGate::connected();
+    let initial_peers = [seeder.addr];
+    let mut options = loopback_options(Some(&initial_peers), None, None, false);
+    options.vpn_iface = Some("tun0");
+    options.vpn_policy = VpnPolicy::AllowNoVpn;
+
+    let run = run_vpn_playback(&player, &seeder, &options, &log, &pid_file, &vpn_gate);
+    drop(vpn_gate);
+    seeder.stop();
+
+    let error = match run.result {
+        Ok(outcome) => panic!(
+            "VPN loss must stop an AllowNoVpn session that started with a detected VPN, got Ok({outcome:?}) after {:?}",
+            run.elapsed
+        ),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, Error::TorrentVpnDown { ref wanted } if wanted == "tun0"),
+        "expected TorrentVpnDown for pinned tun0, got {error:?}"
+    );
+    assert!(
+        run.elapsed < Duration::from_secs(4),
+        "VPN loss must stop playback promptly, took {:?}",
+        run.elapsed
+    );
+    assert!(
+        !run.session_dir.exists(),
+        "VPN loss must clean the session dir {}",
+        run.session_dir.display()
+    );
+    assert!(
+        run.leftover_dirs.is_empty(),
+        "VPN loss left session dirs: {:?}",
+        run.leftover_dirs
+    );
+    assert!(
+        run.listener_closed,
+        "VPN loss must close the loopback range server listener"
+    );
+    assert!(
+        !run.player_alive,
+        "VPN loss must terminate the fake player process"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn play_magnet_allow_no_vpn_without_vpn_starts_and_keeps_playing() {
+    let _serial = LOOPBACK_TEST_LOCK.lock().expect("loopback test lock");
+    let root = tempfile::tempdir().expect("tempdir");
+    let content_dir = root.path().join("content");
+    std::fs::create_dir_all(&content_dir).expect("content dir");
+    let video = marked_bytes(
+        &unique_marker("VPN-ALLOW-NO-VPN-UNPROTECTED-VIDEO"),
+        8 * 1024,
+    );
     std::fs::write(content_dir.join("Movie.mkv"), &video).expect("write video");
     let seeder = Seeder::start(root.path(), &content_dir);
     remove_session_dirs(&seeder.infohash);
@@ -1044,11 +1119,11 @@ fn play_magnet_allow_absent_ignores_vpn_loss_during_playback() {
     let player_path = write_player_script(&player_dir, &script);
     let player = crate::player::Player::parse(&player_path.to_string_lossy()).expect("fake player");
 
-    let vpn_gate = crate::embedded::TestVpnGate::connected();
+    let vpn_gate = crate::embedded::TestVpnGate::disconnected();
     let initial_peers = [seeder.addr];
     let mut options = loopback_options(Some(&initial_peers), None, None, false);
     options.vpn_iface = Some("tun0");
-    options.vpn_policy = VpnPolicy::AllowAbsent;
+    options.vpn_policy = VpnPolicy::AllowNoVpn;
 
     let run = run_vpn_playback(&player, &seeder, &options, &log, &pid_file, &vpn_gate);
     drop(vpn_gate);
@@ -1061,7 +1136,7 @@ fn play_magnet_allow_absent_ignores_vpn_loss_during_playback() {
     );
     let outcome = run
         .result
-        .expect("AllowAbsent must not fail playback when the VPN status disconnects");
+        .expect("an unprotected session must keep playing after starting without a VPN");
     assert_eq!(outcome.position_secs, None);
     assert!(outcome.subtitle_pref.is_none());
     assert!(
@@ -1082,4 +1157,61 @@ fn play_magnet_allow_absent_ignores_vpn_loss_during_playback() {
         !run.player_alive,
         "fake player must have exited before play_magnet returned"
     );
+}
+
+#[test]
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "the guard holds the serialized VPN gate override for the whole test"
+)]
+fn embedded_session_reports_resolved_vpn_protection_and_rechecks_only_protected() {
+    let _serial = LOOPBACK_TEST_LOCK.lock().expect("loopback test lock");
+    let root = tempfile::tempdir().expect("tempdir");
+    let content_dir = root.path().join("content");
+    std::fs::create_dir_all(&content_dir).expect("content dir");
+    let video = marked_bytes(&unique_marker("VPN-PROTECTION-GETTER"), 8 * 1024);
+    std::fs::write(content_dir.join("Movie.mkv"), &video).expect("write video");
+    let seeder = Seeder::start(root.path(), &content_dir);
+    remove_session_dirs(&seeder.infohash);
+    let initial_peers = [seeder.addr];
+    let mut options = loopback_options(Some(&initial_peers), None, None, false);
+    options.vpn_iface = Some("tun0");
+    options.vpn_policy = VpnPolicy::AllowNoVpn;
+
+    let protected_gate = crate::embedded::TestVpnGate::connected();
+    let session = start_embedded(&seeder.magnet, &seeder.infohash, &options, false, None)
+        .expect("AllowNoVpn with detected VPN starts protected");
+    assert_eq!(
+        session.vpn_protection(),
+        VpnProtection::Protected {
+            interface: "tun0".to_string()
+        }
+    );
+    session.recheck_vpn().expect("detected VPN passes recheck");
+    protected_gate.set_disconnected();
+    assert!(
+        matches!(
+            session.recheck_vpn(),
+            Err(Error::TorrentVpnDown { ref wanted }) if wanted == "tun0"
+        ),
+        "detected VPN loss must fail the protected session recheck"
+    );
+    session.close();
+    drop(protected_gate);
+
+    let unprotected_gate = crate::embedded::TestVpnGate::disconnected();
+    let session = start_embedded(&seeder.magnet, &seeder.infohash, &options, false, None)
+        .expect("AllowNoVpn without a detected VPN starts unprotected");
+    assert_eq!(session.vpn_protection(), VpnProtection::Unprotected);
+    unprotected_gate.set_connected();
+    session
+        .recheck_vpn()
+        .expect("unprotected session never upgrades or fails on recheck");
+    assert_eq!(
+        session.vpn_protection(),
+        VpnProtection::Unprotected,
+        "unprotected sessions do not recheck or upgrade"
+    );
+    session.close();
+    seeder.stop();
 }

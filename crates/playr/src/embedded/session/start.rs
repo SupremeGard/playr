@@ -32,8 +32,8 @@ pub(super) fn start_embedded(
 ) -> Result<EmbeddedSession> {
     let keep = opts.keep;
 
-    ensure_preflight(opts, player)?;
-    let vpn = VpnWatch::new(opts.vpn_iface, opts.vpn_policy);
+    let vpn_protection = ensure_preflight(opts, player)?;
+    let vpn = VpnWatch::new(opts.vpn_iface, vpn_protection.clone());
     let (runtime, handle, dir) = create_runtime_and_dir(infohash)?;
     let input = SetupInput::new(
         magnet,
@@ -54,6 +54,7 @@ pub(super) fn start_embedded(
             dir,
             keep,
             vpn,
+            vpn_protection,
         },
         artifacts,
     )

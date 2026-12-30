@@ -12,7 +12,9 @@ use std::path::PathBuf;
 #[cfg(feature = "embedded-torrent")]
 use std::time::{Duration, Instant};
 
-use crate::embedded::{TorrentDiscoveryConfig, VpnPolicy};
+#[cfg(feature = "embedded-torrent")]
+use crate::embedded::VpnWatch;
+use crate::embedded::{TorrentDiscoveryConfig, VpnPolicy, VpnProtection};
 use crate::error::{Error, Result};
 
 use super::{DownloadProgress, DownloadShared};
@@ -37,7 +39,7 @@ pub struct TorrentDownloadOptions<'a> {
     pub discovery: TorrentDiscoveryConfig,
     /// Required VPN interface name.
     pub vpn_iface: Option<&'a str>,
-    /// VPN enforcement policy.
+    /// VPN enforcement policy; unattended callers must use [`VpnPolicy::Required`].
     pub vpn_policy: VpnPolicy,
     /// Download rate limit in bytes per second.
     pub download_limit_bps: Option<u32>,
@@ -48,6 +50,7 @@ pub struct TorrentDownloadOptions<'a> {
 /// Handle to a background embedded-torrent download.
 pub struct TorrentDownloadHandle {
     shared: Arc<DownloadShared>,
+    vpn_protection: VpnProtection,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -56,6 +59,12 @@ impl TorrentDownloadHandle {
     #[must_use]
     pub fn progress(&self) -> DownloadProgress {
         self.shared.snapshot()
+    }
+
+    /// Resolved VPN protection for this download.
+    #[must_use]
+    pub fn vpn_protection(&self) -> VpnProtection {
+        self.vpn_protection.clone()
     }
 
     /// Pause the torrent transfer.
@@ -165,7 +174,8 @@ pub fn start_torrent_download(
     #[cfg(feature = "embedded-torrent")]
     {
         let parsed = crate::embedded::parse_magnet(magnet)?;
-        crate::embedded::ensure_vpn(opts.vpn_iface, opts.vpn_policy)?;
+        let vpn_protection =
+            crate::embedded::resolve_vpn_protection(opts.vpn_iface, opts.vpn_policy)?;
         std::fs::create_dir_all(opts.output_dir).map_err(|source| Error::Directory {
             path: opts.output_dir.to_path_buf(),
             source,
@@ -181,8 +191,7 @@ pub fn start_torrent_download(
             season: opts.season,
             episode: opts.episode,
             file_hint: opts.file_hint.map(ToOwned::to_owned),
-            vpn_iface: opts.vpn_iface.map(ToOwned::to_owned),
-            vpn_policy: opts.vpn_policy,
+            vpn: VpnWatch::new(opts.vpn_iface, vpn_protection.clone()),
             download_limit_bps: opts.download_limit_bps,
             upload_limit_bps: opts.upload_limit_bps,
             initial_peers: opts.initial_peers.map(<[SocketAddr]>::to_vec),
@@ -197,6 +206,7 @@ pub fn start_torrent_download(
             .map_err(Error::Io)?;
         Ok(TorrentDownloadHandle {
             shared,
+            vpn_protection,
             worker: Mutex::new(Some(worker)),
         })
     }
@@ -210,8 +220,7 @@ struct TorrentWorkerParams {
     season: Option<u32>,
     episode: Option<u32>,
     file_hint: Option<String>,
-    vpn_iface: Option<String>,
-    vpn_policy: VpnPolicy,
+    vpn: VpnWatch,
     download_limit_bps: Option<u32>,
     upload_limit_bps: Option<u32>,
     initial_peers: Option<Vec<SocketAddr>>,
@@ -522,13 +531,7 @@ fn run_torrent_monitor(
 
 #[cfg(feature = "embedded-torrent")]
 fn recheck_torrent_vpn(params: &TorrentWorkerParams, last_vpn: &mut Instant) -> Option<Error> {
-    if matches!(params.vpn_policy, VpnPolicy::AllowAbsent)
-        || last_vpn.elapsed() < crate::embedded::SERVED_VPN_RECHECK_INTERVAL
-    {
-        return None;
-    }
-    *last_vpn = Instant::now();
-    crate::embedded::ensure_vpn(params.vpn_iface.as_deref(), params.vpn_policy).err()
+    params.vpn.recheck_due(last_vpn)
 }
 
 #[cfg(feature = "embedded-torrent")]

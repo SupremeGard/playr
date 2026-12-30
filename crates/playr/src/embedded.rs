@@ -43,9 +43,7 @@ pub(crate) use vpn::TestVpnGate;
 pub(crate) use vpn::VpnWatch;
 #[cfg(not(feature = "embedded-torrent"))]
 pub use vpn::ensure_vpn;
-#[cfg(all(feature = "embedded-torrent", any(feature = "frontend-api", test)))]
-pub(crate) use vpn::ensure_vpn;
 pub use vpn::{
-    SERVED_VPN_RECHECK_INTERVAL, VpnGateStatus, VpnPolicy, list_interfaces, vpn_gate_status,
-    vpn_present, wait_served_vpn,
+    SERVED_VPN_RECHECK_INTERVAL, VpnGateStatus, VpnPolicy, VpnProtection, list_interfaces,
+    resolve_vpn_protection, vpn_gate_status, vpn_present, wait_served_vpn,
 };

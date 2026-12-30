@@ -43,7 +43,7 @@ fn magnet_without_a_vpn_interface_is_refused() {
         .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("VPN is not connected"));
+        .stderr(predicate::str::contains("VPN not detected"));
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn serve_magnet_without_a_vpn_interface_is_refused() {
         .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("VPN is not connected"));
+        .stderr(predicate::str::contains("VPN not detected"));
 }
 
 #[test]
@@ -64,6 +64,8 @@ fn allow_no_vpn_warns_once_before_play_preflight_failure() {
     let absent_player = dir.path().join("no-such-player");
     let output = playr()
         .arg("--allow-no-vpn")
+        .arg("--vpn-iface")
+        .arg("definitely-absent0")
         .arg("--player")
         .arg(&absent_player)
         .arg("magnet:?xt=urn:btih:a779fa758f2229586eebc2e5960eb32fe5659596&dn=Sintel")
@@ -76,10 +78,16 @@ fn allow_no_vpn_warns_once_before_play_preflight_failure() {
     );
     assert_eq!(
         stderr
-            .matches("--allow-no-vpn given: starting torrent traffic without a VPN interface check")
+            .matches(
+                "playr: warning: --allow-no-vpn allows torrent traffic without a VPN detected. Other people in the torrent can see your IP address."
+            )
             .count(),
         1,
-        "expected one allow-no-vpn warning: {stderr}"
+        "expected one allow-no-vpn IP warning: {stderr}"
+    );
+    assert!(
+        !stderr.contains("protected"),
+        "allow-no-vpn warning must not say protected: {stderr}"
     );
     assert!(
         stderr.contains("player not found"),

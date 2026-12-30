@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::download::delta_bps;
-use crate::embedded::{TorrentDiscoveryConfig, VpnPolicy, VpnWatch};
+use crate::embedded::{TorrentDiscoveryConfig, VpnWatch};
 
 use super::handle::{ShareProgress, ShareShared, ShareState};
 
@@ -22,8 +22,6 @@ pub(super) struct ShareWorkerParams {
     pub(super) torrent_bytes: Vec<u8>,
     pub(super) discovery: TorrentDiscoveryConfig,
     pub(super) initial_peers: Vec<SocketAddr>,
-    pub(super) vpn_iface: Option<String>,
-    pub(super) vpn_policy: VpnPolicy,
 }
 
 struct ShareRuntime {
@@ -51,13 +49,8 @@ impl ShareVpnGate {
     }
 
     fn recheck_due(&mut self) -> Option<String> {
-        if self.last_recheck.elapsed() < crate::embedded::SERVED_VPN_RECHECK_INTERVAL {
-            return None;
-        }
-        self.last_recheck = Instant::now();
         self.vpn
-            .recheck()
-            .err()
+            .recheck_due(&mut self.last_recheck)
             .map(|error| format!("VPN gate failed: {error}"))
     }
 }
@@ -437,11 +430,8 @@ fn run_seeding_loop(
     Ok(())
 }
 
-pub(super) fn run_share_worker(shared: &ShareShared, params: &ShareWorkerParams) {
-    let mut vpn = ShareVpnGate::new(VpnWatch::new(
-        params.vpn_iface.as_deref(),
-        params.vpn_policy,
-    ));
+pub(super) fn run_share_worker(shared: &ShareShared, params: &ShareWorkerParams, vpn: VpnWatch) {
+    let mut vpn = ShareVpnGate::new(vpn);
     let Some(runtime) = create_share_runtime(shared, params) else {
         return;
     };

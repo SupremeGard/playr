@@ -1,7 +1,6 @@
 use std::path::Path;
 
 use crate::error::{Error, Result};
-use tracing::warn;
 
 #[cfg(any(target_os = "linux", test))]
 mod linux;
@@ -10,15 +9,34 @@ mod routes;
 #[cfg(any(target_os = "windows", test))]
 mod windows;
 
-/// Policy for requiring a VPN interface before torrent traffic.
+/// Policy for requiring a VPN detected before torrent traffic.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum VpnPolicy {
-    /// Require a VPN interface.
+    /// Require a VPN detected before any torrent traffic starts (fail closed).
     #[default]
     Required,
-    /// Allow torrent traffic without a VPN interface.
-    AllowAbsent,
+    /// Permit a direct manual start when no VPN is detected.
+    ///
+    /// Only direct user actions may choose this policy. Automatic resume,
+    /// seeding, next-episode, and other unattended callers must use
+    /// [`VpnPolicy::Required`].
+    AllowNoVpn,
 }
+
+/// Resolved VPN state for one torrent session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VpnProtection {
+    /// The gate verified active egress routes through the named VPN interface.
+    Protected {
+        /// Verified VPN interface carrying active egress routes.
+        interface: String,
+    },
+    /// A direct manual opt-in started this session without a detected VPN.
+    Unprotected,
+}
+
+/// Warning printed when a manual opt-in starts unprotected torrent traffic.
+pub(crate) const ALLOW_NO_VPN_WARNING: &str = "playr: warning: --allow-no-vpn allows torrent traffic without a VPN detected. Other people in the torrent can see your IP address.";
 
 const DEFAULT_VPN_IFACES: &[&str] = &["tun0", "tun1", "wg0", "wg1", "tailscale0"];
 
@@ -273,7 +291,7 @@ fn parse_adapter_names(output: &str) -> Vec<String> {
     names
 }
 
-/// Inspect active egress routes and report whether the VPN gate is protected.
+/// Inspect active egress routes and report whether the VPN gate detected a VPN.
 ///
 /// `connected` is true only when every evaluated active egress route uses one
 /// up interface whose name matches `wanted` (or the default VPN name rules).
@@ -301,7 +319,13 @@ pub fn vpn_gate_status(wanted: Option<&str>) -> VpnGateStatus {
     }
 }
 
-/// Enforce the VPN gate for torrent traffic.
+/// Resolve the VPN protection one torrent session starts with in one probe.
+///
+/// A connected gate resolves [`VpnProtection::Protected`] for both policies.
+/// Under [`VpnPolicy::Required`], a missing or failed VPN fails closed with the
+/// gate error. Under [`VpnPolicy::AllowNoVpn`], a missing or failed VPN
+/// resolves [`VpnProtection::Unprotected`] for a direct manual start and prints
+/// an IP-exposure warning.
 ///
 /// # Errors
 ///
@@ -309,26 +333,43 @@ pub fn vpn_gate_status(wanted: Option<&str>) -> VpnGateStatus {
 /// matching VPN interface is up, or [`Error::TorrentVpnNotRouted`] when a
 /// matching interface is up or the VPN probe itself failed, preserving the
 /// verification failure detail.
-pub fn ensure_vpn(wanted: Option<&str>, policy: VpnPolicy) -> Result<()> {
+pub fn resolve_vpn_protection(wanted: Option<&str>, policy: VpnPolicy) -> Result<VpnProtection> {
     #[cfg(all(test, feature = "embedded-torrent"))]
     if let Some(status) = test_override::status() {
-        return ensure_vpn_with(wanted, policy, || status);
+        return finish_vpn_resolution(wanted, policy, status);
     }
-    ensure_vpn_with(wanted, policy, || vpn_gate_status(wanted))
+    finish_vpn_resolution(wanted, policy, vpn_gate_status(wanted))
 }
 
-fn ensure_vpn_with(
+fn finish_vpn_resolution(
     wanted: Option<&str>,
     policy: VpnPolicy,
-    status: impl FnOnce() -> VpnGateStatus,
-) -> Result<()> {
-    if matches!(policy, VpnPolicy::AllowAbsent) {
-        warn!("--allow-no-vpn given: starting torrent traffic without a VPN interface check");
-        return Ok(());
+    status: VpnGateStatus,
+) -> Result<VpnProtection> {
+    let protection = resolve_vpn_protection_from_status(wanted, policy, status)?;
+    if matches!(protection, VpnProtection::Unprotected) {
+        eprintln!("{ALLOW_NO_VPN_WARNING}");
     }
-    let status = status();
+    Ok(protection)
+}
+
+fn resolve_vpn_protection_from_status(
+    wanted: Option<&str>,
+    policy: VpnPolicy,
+    status: VpnGateStatus,
+) -> Result<VpnProtection> {
     if status.connected {
-        return Ok(());
+        return status.matched_interface.map_or_else(
+            || {
+                Err(Error::TorrentVpnNotRouted {
+                    detail: "VPN gate reported connected without a matched interface".to_string(),
+                })
+            },
+            |interface| Ok(VpnProtection::Protected { interface }),
+        );
+    }
+    if matches!(policy, VpnPolicy::AllowNoVpn) {
+        return Ok(VpnProtection::Unprotected);
     }
     if status.interface_up || status.probe_failed {
         return Err(Error::TorrentVpnNotRouted {
@@ -343,6 +384,27 @@ fn ensure_vpn_with(
             ToOwned::to_owned,
         ),
     })
+}
+
+/// Enforce the VPN gate for torrent traffic.
+///
+/// # Errors
+///
+/// Returns [`Error::TorrentVpnDown`] when the VPN probe completed and no
+/// matching VPN interface is up, or [`Error::TorrentVpnNotRouted`] when a
+/// matching interface is up or the VPN probe itself failed, preserving the
+/// verification failure detail.
+pub fn ensure_vpn(wanted: Option<&str>, policy: VpnPolicy) -> Result<()> {
+    resolve_vpn_protection(wanted, policy).map(|_| ())
+}
+
+#[cfg(test)]
+fn ensure_vpn_with(
+    wanted: Option<&str>,
+    policy: VpnPolicy,
+    status: impl FnOnce() -> VpnGateStatus,
+) -> Result<()> {
+    resolve_vpn_protection_from_status(wanted, policy, status()).map(|_| ())
 }
 
 #[cfg(test)]
@@ -379,72 +441,155 @@ pub fn wait_served_vpn(
 #[cfg(any(feature = "embedded-torrent", test))]
 pub(crate) struct VpnWatch {
     iface: Option<String>,
-    policy: VpnPolicy,
+    protection: VpnProtection,
+    #[cfg(all(test, feature = "embedded-torrent"))]
+    test_status: Option<std::sync::Arc<std::sync::Mutex<VpnGateStatus>>>,
 }
 
 #[cfg(any(feature = "embedded-torrent", test))]
 impl VpnWatch {
-    pub(crate) fn new(iface: Option<&str>, policy: VpnPolicy) -> Self {
+    pub(crate) fn new(iface: Option<&str>, protection: VpnProtection) -> Self {
         Self {
             iface: iface.map(ToOwned::to_owned),
-            policy,
+            protection,
+            #[cfg(all(test, feature = "embedded-torrent"))]
+            test_status: test_override::handle(),
         }
     }
 
     pub(crate) fn recheck(&self) -> Result<()> {
-        if matches!(self.policy, VpnPolicy::AllowAbsent) {
+        if matches!(self.protection, VpnProtection::Unprotected) {
             return Ok(());
         }
-        ensure_vpn(self.iface.as_deref(), self.policy)
+        #[cfg(all(test, feature = "embedded-torrent"))]
+        if let Some(status) = &self.test_status {
+            return resolve_vpn_protection_from_status(
+                self.iface.as_deref(),
+                VpnPolicy::Required,
+                test_override::snapshot(status),
+            )
+            .map(|_| ());
+        }
+        ensure_vpn(self.iface.as_deref(), VpnPolicy::Required)
+    }
+
+    #[cfg(all(feature = "embedded-torrent", any(feature = "frontend-api", test)))]
+    pub(crate) fn recheck_due(&self, last_recheck: &mut std::time::Instant) -> Option<Error> {
+        if matches!(self.protection, VpnProtection::Unprotected)
+            || last_recheck.elapsed() < SERVED_VPN_RECHECK_INTERVAL
+        {
+            return None;
+        }
+        *last_recheck = std::time::Instant::now();
+        self.recheck().err()
     }
 
     #[cfg(test)]
     fn recheck_linux_at(&self, root: &Path, proc_root: &Path) -> Result<()> {
-        if matches!(self.policy, VpnPolicy::AllowAbsent) {
+        if matches!(self.protection, VpnProtection::Unprotected) {
             return Ok(());
         }
-        ensure_vpn_linux_at(root, proc_root, self.iface.as_deref(), self.policy)
+        ensure_vpn_linux_at(root, proc_root, self.iface.as_deref(), VpnPolicy::Required)
     }
 }
 
 #[cfg(all(test, feature = "embedded-torrent"))]
 mod test_override {
     use super::VpnGateStatus;
-    use std::sync::{Mutex, MutexGuard, PoisonError};
+    use std::cell::RefCell;
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     static SERIAL: Mutex<()> = Mutex::new(());
-    static STATUS: Mutex<Option<VpnGateStatus>> = Mutex::new(None);
+    thread_local! {
+        static ACTIVE: RefCell<Option<Arc<Mutex<VpnGateStatus>>>> = const { RefCell::new(None) };
+    }
 
     /// Serialized test-only VPN gate override, cleared when the guard drops.
     pub(crate) struct TestVpnGate {
         _serial: MutexGuard<'static, ()>,
-        status: &'static Mutex<Option<VpnGateStatus>>,
+        status: Arc<Mutex<VpnGateStatus>>,
+    }
+
+    /// Thread-scoped handle that installs a test gate override on another thread.
+    #[derive(Clone)]
+    pub(crate) struct TestVpnThread {
+        status: Arc<Mutex<VpnGateStatus>>,
+    }
+
+    impl TestVpnThread {
+        pub(crate) fn enter(&self) {
+            ACTIVE.with(|active| {
+                *active.borrow_mut() = Some(Arc::clone(&self.status));
+            });
+        }
     }
 
     impl TestVpnGate {
-        pub(crate) fn connected() -> Self {
+        fn install(status: VpnGateStatus) -> Self {
             let serial = lock(&SERIAL);
-            let status = &STATUS;
-            *lock(status) = Some(connected_status());
+            let status = Arc::new(Mutex::new(status));
+            ACTIVE.with(|active| {
+                *active.borrow_mut() = Some(Arc::clone(&status));
+            });
             Self {
                 _serial: serial,
                 status,
             }
         }
 
+        pub(crate) fn thread(&self) -> TestVpnThread {
+            TestVpnThread {
+                status: Arc::clone(&self.status),
+            }
+        }
+
+        pub(crate) fn connected() -> Self {
+            Self::install(connected_status())
+        }
+
+        pub(crate) fn disconnected() -> Self {
+            Self::install(disconnected_status())
+        }
+
+        pub(crate) fn probe_failure() -> Self {
+            Self::install(probe_failure_status())
+        }
+
+        pub(crate) fn set_connected(&self) {
+            self.set(connected_status());
+        }
+
         pub(crate) fn set_disconnected(&self) {
-            *lock(self.status) = Some(disconnected_status());
+            self.set(disconnected_status());
+        }
+
+        pub(crate) fn set_probe_failure(&self) {
+            self.set(probe_failure_status());
+        }
+
+        fn set(&self, status: VpnGateStatus) {
+            *lock(&self.status) = status;
         }
     }
 
     impl Drop for TestVpnGate {
         fn drop(&mut self) {
-            *lock(self.status) = None;
+            ACTIVE.with(|active| {
+                *active.borrow_mut() = None;
+            });
         }
     }
 
     pub(super) fn status() -> Option<VpnGateStatus> {
-        lock(&STATUS).clone()
+        handle().map(|status| snapshot(&status))
+    }
+
+    pub(super) fn handle() -> Option<Arc<Mutex<VpnGateStatus>>> {
+        ACTIVE.with(|active| active.borrow().clone())
+    }
+
+    pub(super) fn snapshot(status: &Mutex<VpnGateStatus>) -> VpnGateStatus {
+        lock(status).clone()
     }
 
     fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -470,6 +615,17 @@ mod test_override {
             interface_up: false,
             probe_failed: false,
             failure: Some("no matching VPN interface is up".to_string()),
+        }
+    }
+
+    fn probe_failure_status() -> VpnGateStatus {
+        VpnGateStatus {
+            connected: false,
+            matched_interface: None,
+            egress_interfaces: Vec::new(),
+            interface_up: false,
+            probe_failed: true,
+            failure: Some("test VPN probe failure".to_string()),
         }
     }
 }

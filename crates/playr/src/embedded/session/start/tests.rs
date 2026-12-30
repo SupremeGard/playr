@@ -1,13 +1,13 @@
 use std::time::{Duration, Instant};
 
 use super::helpers::file_choice_error;
-use super::setup::torrent_rate_limits;
+use super::setup::{ensure_preflight, torrent_rate_limits};
 use super::{TestMetadataTimeout, start_embedded};
-use crate::embedded::VpnPolicy;
 use crate::embedded::pick::FileChoiceError;
 use crate::embedded::session::{
     GUI_STREAM_DOWNLOAD_LIMIT_BPS, GUI_STREAM_UPLOAD_LIMIT_BPS, MagnetPlayOptions,
 };
+use crate::embedded::{VpnPolicy, VpnProtection};
 use crate::error::Error;
 use crate::media_limit::{MAX_REMOTE_VIDEO_BYTES, TestRemoteVideoLimit};
 
@@ -123,7 +123,7 @@ fn dead_magnet_metadata_wait_times_out_bounded_and_cleans_session_dir() {
         download_limit_bps: None,
         upload_limit_bps: None,
         vpn_iface: None,
-        vpn_policy: VpnPolicy::AllowAbsent,
+        vpn_policy: VpnPolicy::AllowNoVpn,
     };
     let started = Instant::now();
     let short_timeout = TestMetadataTimeout::set(150);
@@ -248,7 +248,7 @@ fn local_mode_dead_magnet_with_public_tracker_times_out_without_state_files() {
         download_limit_bps: None,
         upload_limit_bps: None,
         vpn_iface: None,
-        vpn_policy: VpnPolicy::AllowAbsent,
+        vpn_policy: VpnPolicy::AllowNoVpn,
     };
     let started = Instant::now();
     let timeout = TestMetadataTimeout::set(120);
@@ -281,6 +281,101 @@ fn local_mode_dead_magnet_with_public_tracker_times_out_without_state_files() {
     assert!(!state.path().join("torrent-network.json").exists());
 }
 
+fn preflight_options(policy: VpnPolicy) -> MagnetPlayOptions<'static> {
+    MagnetPlayOptions {
+        player_args: &[],
+        audio: crate::player::Audio::WithVideo,
+        season: None,
+        episode: None,
+        file_hint: None,
+        sub_lang: None,
+        sub_pick: None,
+        keep: false,
+        start_secs: None,
+        initial_peers: None,
+        discovery: crate::embedded::TorrentDiscoveryConfig::local(),
+        download_limit_bps: None,
+        upload_limit_bps: None,
+        vpn_iface: Some("tun0"),
+        vpn_policy: policy,
+    }
+}
+
+#[test]
+fn required_policy_blocks_playback_preflight_without_vpn_and_on_probe_failure() {
+    let disconnected = crate::embedded::TestVpnGate::disconnected();
+    let error = ensure_preflight(&preflight_options(VpnPolicy::Required), None)
+        .expect_err("Required must refuse playback without a VPN");
+    assert!(
+        matches!(error, Error::TorrentVpnDown { ref wanted } if wanted == "tun0"),
+        "{error:?}"
+    );
+    drop(disconnected);
+
+    let probe_failure = crate::embedded::TestVpnGate::connected();
+    probe_failure.set_probe_failure();
+    let error = ensure_preflight(&preflight_options(VpnPolicy::Required), None)
+        .expect_err("Required must fail closed on probe failure");
+    assert!(
+        matches!(error, Error::TorrentVpnNotRouted { ref detail } if detail.contains("probe failure")),
+        "{error:?}"
+    );
+    drop(probe_failure);
+}
+
+#[test]
+fn required_start_embedded_blocks_playback_without_vpn_before_engine_setup() {
+    let gate = crate::embedded::TestVpnGate::disconnected();
+    let magnet = "magnet:?xt=urn:btih:0000000000000000000000000000000000000000";
+    let error = match start_embedded(
+        magnet,
+        "0000000000000000000000000000000000000000",
+        &preflight_options(VpnPolicy::Required),
+        false,
+        None,
+    ) {
+        Err(error) => error,
+        Ok(session) => {
+            session.close();
+            panic!("Required must block playback before engine setup");
+        }
+    };
+    assert!(
+        matches!(error, Error::TorrentVpnDown { ref wanted } if wanted == "tun0"),
+        "{error:?}"
+    );
+    drop(gate);
+}
+
+#[test]
+fn allow_no_vpn_preflight_resolves_unprotected_or_protected_once() {
+    let disconnected = crate::embedded::TestVpnGate::disconnected();
+    assert_eq!(
+        ensure_preflight(&preflight_options(VpnPolicy::AllowNoVpn), None)
+            .expect("AllowNoVpn starts without a VPN"),
+        VpnProtection::Unprotected
+    );
+    drop(disconnected);
+
+    let probe_failure = crate::embedded::TestVpnGate::probe_failure();
+    assert_eq!(
+        ensure_preflight(&preflight_options(VpnPolicy::AllowNoVpn), None)
+            .expect("AllowNoVpn resolves probe failure as unprotected"),
+        VpnProtection::Unprotected
+    );
+    drop(probe_failure);
+
+    let connected = crate::embedded::TestVpnGate::connected();
+    assert_eq!(
+        ensure_preflight(&preflight_options(VpnPolicy::AllowNoVpn), None)
+            .expect("AllowNoVpn uses a detected VPN"),
+        VpnProtection::Protected {
+            interface: "tun0".to_string()
+        }
+    );
+    drop(connected);
+}
+
 #[test]
 fn probe_magnet_public_appends_fallback_and_local_strips_public_trackers() {
     use super::setup::SetupInput;
@@ -303,7 +398,7 @@ fn probe_magnet_public_appends_fallback_and_local_strips_public_trackers() {
         download_limit_bps: None,
         upload_limit_bps: None,
         vpn_iface: None,
-        vpn_policy: VpnPolicy::AllowAbsent,
+        vpn_policy: VpnPolicy::AllowNoVpn,
     };
     let public_input = SetupInput::new(
         magnet,

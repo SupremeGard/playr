@@ -200,7 +200,7 @@ mod structured_variants {
                 Error::TorrentVpnDown {
                     wanted: "tun0".to_string(),
                 },
-                "VPN is not connected: no tun0 interface found\n  \
+                "VPN not detected: no tun0 interface found\n  \
                  connect your VPN, pass --vpn-iface <name>, or pass --allow-no-vpn to proceed without one",
                 EXIT_USAGE,
             ),
@@ -210,7 +210,7 @@ mod structured_variants {
                         "IPv4 route for 1.1.1.1 uses eth0, which does not match a VPN interface"
                             .to_string(),
                 },
-                "VPN is not protecting traffic: IPv4 route for 1.1.1.1 uses eth0, which does not match a VPN interface\n  \
+                "VPN not detected: IPv4 route for 1.1.1.1 uses eth0, which does not match a VPN interface\n  \
                  connect your VPN and make it the default route, pass --vpn-iface <name>, or pass --allow-no-vpn to proceed without one",
                 EXIT_USAGE,
             ),

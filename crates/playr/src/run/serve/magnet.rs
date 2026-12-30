@@ -8,7 +8,7 @@ use super::{SignalWait, ensure_serve_supported, print_serve_lines};
 
 const fn vpn_policy(cli: &Cli) -> VpnPolicy {
     if cli.allow_no_vpn {
-        VpnPolicy::AllowAbsent
+        VpnPolicy::AllowNoVpn
     } else {
         VpnPolicy::Required
     }
@@ -247,7 +247,7 @@ mod tests {
         assert_eq!(vpn_policy(&cli_from(&[MAGNET])), VpnPolicy::Required);
         assert_eq!(
             vpn_policy(&cli_from(&["--allow-no-vpn", MAGNET])),
-            VpnPolicy::AllowAbsent
+            VpnPolicy::AllowNoVpn
         );
     }
 

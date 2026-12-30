@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use crate::error::Error;
 
-pub use crate::embedded::VpnPolicy;
+pub use crate::embedded::{VpnPolicy, VpnProtection};
 pub use delete::{DeleteError, DeletionFile, DeletionPlan, execute_deletion, plan_deletion};
 pub use link::{LinkDownloadHandle, LinkDownloadOptions, start_link_download};
 pub use share::{

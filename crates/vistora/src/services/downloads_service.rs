@@ -652,7 +652,7 @@ pub(crate) fn plan_share_source(
 
 const fn share_vpn_policy() -> VpnPolicy {
     if cfg!(any(test, feature = "vistora-tests")) {
-        VpnPolicy::AllowAbsent
+        VpnPolicy::AllowNoVpn
     } else {
         VpnPolicy::Required
     }

@@ -734,12 +734,108 @@ fn ensure_vpn_with_preserves_probe_detail_and_only_reports_down_when_interface_i
         "{missing:?}"
     );
 
-    ensure_vpn_with(None, VpnPolicy::AllowAbsent, || VpnGateStatus {
+    ensure_vpn_with(None, VpnPolicy::AllowNoVpn, || VpnGateStatus {
         probe_failed: true,
         failure: Some("probe failed".to_string()),
         ..VpnGateStatus::default()
     })
-    .expect("AllowAbsent still skips the gate");
+    .expect("AllowNoVpn resolves probe failure as a manual unprotected start");
+}
+
+fn connected_gate() -> VpnGateStatus {
+    VpnGateStatus {
+        connected: true,
+        matched_interface: Some("tun0".to_string()),
+        egress_interfaces: vec!["tun0".to_string()],
+        interface_up: true,
+        probe_failed: false,
+        failure: None,
+    }
+}
+
+fn disconnected_gate() -> VpnGateStatus {
+    VpnGateStatus {
+        connected: false,
+        matched_interface: None,
+        egress_interfaces: vec!["eth0".to_string()],
+        interface_up: false,
+        probe_failed: false,
+        failure: Some("no matching VPN interface is up".to_string()),
+    }
+}
+
+fn probe_failure_gate() -> VpnGateStatus {
+    VpnGateStatus {
+        connected: false,
+        matched_interface: None,
+        egress_interfaces: Vec::new(),
+        interface_up: false,
+        probe_failed: true,
+        failure: Some("could not read /proc/net/route".to_string()),
+    }
+}
+
+#[test]
+fn resolve_vpn_protection_reports_protected_for_a_connected_gate_under_both_policies() {
+    for policy in [VpnPolicy::Required, VpnPolicy::AllowNoVpn] {
+        let protection = resolve_vpn_protection_from_status(None, policy, connected_gate())
+            .expect("connected gate resolves protected");
+        assert_eq!(
+            protection,
+            VpnProtection::Protected {
+                interface: "tun0".to_string()
+            },
+            "policy={policy:?}"
+        );
+    }
+}
+
+#[test]
+fn resolve_vpn_protection_required_fails_closed_on_missing_vpn_and_probe_failure() {
+    let missing =
+        resolve_vpn_protection_from_status(Some("wg0"), VpnPolicy::Required, disconnected_gate())
+            .expect_err("Required must refuse a missing VPN");
+    assert!(
+        matches!(missing, Error::TorrentVpnDown { ref wanted } if wanted == "wg0"),
+        "{missing:?}"
+    );
+
+    let probe = resolve_vpn_protection_from_status(None, VpnPolicy::Required, probe_failure_gate())
+        .expect_err("Required must fail closed on probe failure");
+    assert!(
+        matches!(
+            probe,
+            Error::TorrentVpnNotRouted { ref detail }
+                if detail == "could not read /proc/net/route"
+        ),
+        "{probe:?}"
+    );
+}
+
+#[test]
+fn resolve_vpn_protection_allow_no_vpn_resolves_unprotected_on_missing_vpn_and_probe_failure() {
+    for status in [disconnected_gate(), probe_failure_gate()] {
+        let protection = resolve_vpn_protection_from_status(None, VpnPolicy::AllowNoVpn, status)
+            .expect("AllowNoVpn permits a manual unprotected start");
+        assert_eq!(protection, VpnProtection::Unprotected);
+    }
+}
+
+#[test]
+fn allow_no_vpn_warning_names_ip_exposure_without_protected_wording() {
+    assert!(
+        ALLOW_NO_VPN_WARNING
+            .contains("--allow-no-vpn allows torrent traffic without a VPN detected"),
+        "{ALLOW_NO_VPN_WARNING}"
+    );
+    assert!(
+        ALLOW_NO_VPN_WARNING.contains("see your IP address"),
+        "{ALLOW_NO_VPN_WARNING}"
+    );
+    assert!(
+        !ALLOW_NO_VPN_WARNING.contains("protected"),
+        "{ALLOW_NO_VPN_WARNING}"
+    );
 }
 
 #[test]
@@ -768,15 +864,15 @@ fn engine_vpn_gate_bypasses_only_with_explicit_allow_no_vpn() {
     let sys = tempfile::tempdir().expect("tempdir");
     let proc_empty = tempfile::tempdir().expect("tempdir");
     write_fake_iface(sys.path(), "tun0", Some("0x90\n"), Some("down\n"));
-    ensure_vpn_linux_at(sys.path(), proc_empty.path(), None, VpnPolicy::AllowAbsent)
-        .expect("AllowAbsent bypasses the gate before route checks");
+    ensure_vpn_linux_at(sys.path(), proc_empty.path(), None, VpnPolicy::AllowNoVpn)
+        .expect("AllowNoVpn bypasses the gate before route checks");
     ensure_vpn_linux_at(
         sys.path(),
         proc_empty.path(),
         Some("tun0"),
-        VpnPolicy::AllowAbsent,
+        VpnPolicy::AllowNoVpn,
     )
-    .expect("AllowAbsent bypasses even a pinned iface");
+    .expect("AllowNoVpn bypasses even a pinned iface");
 
     let proc = tempfile::tempdir().expect("tempdir");
     write_fake_iface(sys.path(), "wg0", Some("0x1003\n"), Some("up\n"));
@@ -791,7 +887,10 @@ fn served_vpn_watch_recheck_fails_closed_on_a_mid_session_drop() {
     let proc = tempfile::tempdir().expect("tempdir");
     write_fake_iface(sys.path(), "tun0", Some("0x1003\n"), Some("up\n"));
     write_proc_routes(proc.path(), &v4_split_default("tun0"), None);
-    let pinned = VpnWatch::new(Some("tun0"), VpnPolicy::Required);
+    let protected_tun0 = VpnProtection::Protected {
+        interface: "tun0".to_string(),
+    };
+    let pinned = VpnWatch::new(Some("tun0"), protected_tun0.clone());
     pinned
         .recheck_linux_at(sys.path(), proc.path())
         .expect("up pinned interface carrying egress routes passes the re-check");
@@ -807,11 +906,16 @@ fn served_vpn_watch_recheck_fails_closed_on_a_mid_session_drop() {
     );
 
     write_proc_routes(proc.path(), &v4_split_default("wg0"), None);
-    VpnWatch::new(None, VpnPolicy::Required)
+    VpnWatch::new(None, protected_tun0)
         .recheck_linux_at(sys.path(), proc.path())
         .expect("unpinned re-check accepts wg0 carrying the active egress routes");
 
-    let unpinned = VpnWatch::new(None, VpnPolicy::Required);
+    let unpinned = VpnWatch::new(
+        None,
+        VpnProtection::Protected {
+            interface: "tun0".to_string(),
+        },
+    );
     write_proc_routes(
         proc.path(),
         &format!(
@@ -830,9 +934,16 @@ fn served_vpn_watch_recheck_fails_closed_on_a_mid_session_drop() {
         "expected TorrentVpnNotRouted, got {err:?}"
     );
 
-    VpnWatch::new(Some("tun0"), VpnPolicy::AllowAbsent)
+    let unprotected = VpnWatch::new(Some("tun0"), VpnProtection::Unprotected);
+    unprotected
+        .recheck_linux_at(
+            &sys.path().join("missing-sys"),
+            &proc.path().join("missing-proc"),
+        )
+        .expect("Unprotected returns Ok without probing");
+    unprotected
         .recheck()
-        .expect("AllowAbsent bypasses the mid-session re-check");
+        .expect("Unprotected recheck returns Ok without probing");
 }
 
 #[test]
