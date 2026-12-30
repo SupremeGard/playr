@@ -145,7 +145,7 @@ dependency, vendor or unsafe/FFI changes; the only message change is the approve
   Next per plan: **Stage 2b** downloads/file-deletion/security review (no behavior changes
   without approval).
 
-## Stage 2b: Downloads/security review (DONE 2026-12-28; no fixes implemented)
+## Stage 2b: Downloads/security review (DONE 2026-12-28; no fixes at review time; N2 fixed 2026-12-29; N1/N3 open)
 
 Split into **2b-1** (paths, temp files, deletion, backup, network/loopback boundaries) and
 **2b-2** (downloads, torrent sessions, VPN gate, cleanup/error paths). Per `START.md`,
@@ -181,18 +181,43 @@ Evidence: `docs/maintainability/evidence/stage2b/verification.md`, `verification
   `ytdlp/commands.rs:218-242`), L9 (`embedded/pick.rs:16-74`, callers
   `embedded/session/start/selection.rs:39-62`). Existing tests and gaps recorded in the
   Stage 2b review (no source edits).
-- New findings from 2b-2, all unfixed and awaiting approval:
-  - **N1 (Medium)**: torrent download setup window (metadata/list/add/init) has no VPN
-    recheck before monitor starts; bounded by metadata timeout (300 s). Proposed fix: start
-    session paused or pass `VpnWatch` into setup and recheck before monitor; test mid-setup
-    VPN loss.
-  - **N2 (Medium/High)**: link-download API (`download/link.rs:76-141,152-214,419-451`) has
-    no resolved moderation and its synthesized `Cli` always has `allow_adult=false`.
-    Proposed fix: define allow-adult semantics and moderate resolved metadata/output; add
-    probe-failure/adult-resolution tests.
-  - **N3 (Low)**: link cancel/completion race (`download/link.rs:167-191`,
+- New findings from 2b-2 (recorded 2026-12-28; N1 and N3 remain open, N2 fixed 2026-12-29):
+  - **N1 (Medium, OPEN):** torrent download setup window (metadata/list/add/init) has no
+    VPN recheck before monitor starts; bounded by metadata timeout (300 s). Proposed fix:
+    start session paused or pass `VpnWatch` into setup and recheck before monitor; test
+    mid-setup VPN loss.
+  - **N2 (Medium/High, FIXED 2026-12-29):** link-download API
+    (`download/link.rs:76-141,152-214,419-451`) had no resolved moderation and its
+    synthesized `Cli` always had `allow_adult=false`. Proposed fix: define allow-adult
+    semantics and moderate resolved metadata/output; add probe-failure/adult-resolution
+    tests.
+    - Status: fixed by `7016563` (`fix(playr): moderate resolved link downloads`).
+      `LinkDownloadOptions` and VISTORA `LinkStartRequest` gained `allow_adult`, and
+      VISTORA forwards `visibility.allow_adult()` for direct and title-resolved links. The
+      synthesized CLI gets `--allow-adult`, and two-key `PLAYR_MODERATION_ADMIN=1` semantics
+      are preserved. The link worker runs a cancellable yt-dlp metadata probe with the
+      download selector before spawning the download. It resolves the URL and title and
+      gates both. Probe failure, timeout, cancellation, empty probe output, outdated
+      yt-dlp, unsupported output, or an `Uncertain` title fail closed with `Failed` and no
+      download command. Both allow keys (`--allow-adult` and
+      `PLAYR_MODERATION_ADMIN=1`) still run the probe, and probe failure still blocks.
+      Output must be a regular non-symlink file
+      contained in the canonical `output_dir`. Relative output resolves against
+      `output_dir`. Outside paths, absolute paths, cwd paths, traversal, symlinks, and
+      directories are rejected. Output title and filename are moderated relative to
+      `output_dir`. When moderation rejects a contained output file, the worker removes it
+      after containment checks and before failing.
+    - Tests: N2 tests are in `crates/playr/src/download/tests.rs`. The VISTORA visibility
+      forwarding test is in `crates/vistora/src/app_downloads/tests/h5.rs`.
+      `cargo test -p playr --lib download::tests::link_tests` failed before the fix with 7
+      passed and 13 failed on pre-N2 HEAD. The same command passed after with 22 passed,
+      together with the VISTORA visibility forwarding test and the full `playr` matrix.
+  - **N3 (Low, OPEN):** link cancel/completion race (`download/link.rs:167-191`,
     `download.rs:310-321`) can mark completed after cancel; recheck cancellation atomically
     before final transition and add race test.
+    - Status: open. N2 did not resolve this. `finish_success` still calls `shared.complete`
+      without an atomic cancellation recheck, so a cancel between the pre-attempt check and
+      completion can still mark the download `Completed`.
 - Checks during Stage 2b: full `playr` lib 661 passed, CLI 110 passed, loopback 10, range 13,
   backup 21, state_lock 6. Filtered parallel `download::` run hit one failure
   (`torrent_download_pauses_and_resumes`, 41/42); 3 isolated reruns passed and full lib suite
@@ -207,12 +232,17 @@ Evidence: `docs/maintainability/evidence/stage2b/verification.md`, `verification
   `AllowAbsent` behavior preserved). The approved H1 fix was implemented separately in
   `crates/playr` (CLI magnet playback now rechecks the VPN gate on the served interval,
   stops the player and session on loss, and returns the VPN error; `AllowAbsent` and
-  `Player::play_from` behavior preserved). N1-N3 and all other Stage 2b findings remain
-  unfixed. Evidence: `docs/maintainability/evidence/h1/verification.md`,
+  `Player::play_from` behavior preserved). N1-N3 and all other Stage 2b findings remained
+  unfixed at that time. Evidence: `docs/maintainability/evidence/h1/verification.md`,
   `docs/maintainability/evidence/h3/verification.md`,
   `docs/maintainability/evidence/h2/verification.md`.
-- Remaining: Stage 2c (duplication/structure/test gaps/docs) and approval decisions for all
-  Stage 2b findings.
+- Update 2026-12-29: N2 was fixed by `7016563` (`fix(playr): moderate resolved link
+  downloads`). See the N2 entry above for behavior and tests. N1 and N3 remain open. N2 did
+  not resolve N3: `finish_success` still calls `shared.complete` without an atomic
+  cancellation recheck, so a cancel between the pre-attempt check and completion can still
+  mark the download `Completed`.
+- Remaining: Stage 2c (duplication/structure/test gaps/docs) and approval decisions for the
+  open Stage 2b findings (N1 and N3).
 
 ## Stage 2c: CLI duplication, tests, and docs (DONE 2026-12-28)
 
@@ -1649,6 +1679,54 @@ Substages follow the plan's fixed order; each is a separate verified commit:
 
 Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from real runs only.
 
+## Verification and open failures (code HEAD `f604344`)
+
+### Lifecycle test failures (open)
+
+Commit `f604344` (`test(vistora): cover quit and profile switch during downloads`) added
+four lifecycle tests and test-only reopen harness support. All four tests fail on HEAD and
+were left unfixed per instruction:
+
+- `quit_during_completion_persists_completed_download_across_reload`
+- `profile_switch_during_completion_persists_completed_download_for_old_profile_across_reload`
+- `quit_during_cancellation_persists_no_entry_across_reload`
+- `profile_switch_during_cancellation_persists_no_entry_for_old_profile_across_reload`
+
+On completion, reload restores stale state. The quit case reloads and auto-resumes the bad
+magnet to `Failed`. The profile-switch case persists `Paused {0,19}` for the old profile
+instead of `Completed`. On cancellation, reload restores stale `Paused {0,0}` entries for
+`qcan0001` and `pcan0001` after cleanup removed the folders and torrent state.
+
+Quit and profile switch capture `downloads_ctl.entries` before runtime shutdown. They later
+flush that stale snapshot over completion or cancellation updates that were persisted while
+shutdown was parked.
+
+### Matrix results
+
+Matrix on code HEAD `f604344` with rustc 1.101.0:
+
+- PASS: `cargo fmt --all -- --check`. All 8 Clippy variants pass with `-D warnings`. The
+  `playr` variants are all, no-default, frontend-api, and no-default+frontend-api. The
+  `vistora` variants are default, vistora-tests, native-player, and
+  native-player+vistora-tests. Playr full tests pass with 689 lib, 117 CLI, and 7 doc.
+  Playr lib variants pass at 643, 689, and 643. VISTORA default lib has 1642 passed and 1
+  ignored. `native-player` lib has 1772 passed and 1 ignored. UI suites pass with
+  `vistora_e2e` 97 passed in 415.27 s, `vistora_player_fallback` 1 passed, and
+  `vistora_embedded_open` 1 passed in the default build and 1 in `native-player`. GPUI
+  dependency isolation has no leaked crates. Architecture guard passes with 755 files, 0
+  violations, and 40 self-tests. Size-budget passes at 860 files and 6215 functions with
+  the baseline unchanged and 27 self-tests. `git diff --check` passes.
+- FAIL: `vistora-tests` lib (1898 passed, 4 failed, 1 ignored) and
+  `native-player,vistora-tests` lib (2029 passed, 4 failed, 1 ignored) each fail the same
+  four lifecycle tests listed above.
+- FAIL: `cargo deny check` fails advisories. Bans, licenses, and sources pass.
+  Advisory-database updates added `RUSTSEC-2026-0740` on `zbus` 5.19.1 and 6.9.0 and
+  `RUSTSEC-2026-0741` on `zvariant` 5.15.1. The existing `RUSTSEC-2026-0724` ignore is now
+  an unused warning.
+- The lifecycle test failures and advisory failures were left unfixed per instruction. No
+  push. The branch is ahead of origin, and the working tree is clean except untracked
+  `temp/`.
+
 ## Open questions / waiting for user decision
 
 - Approve or reject each remaining High/Medium/Low finding fix above (Stage 0.5 / security
@@ -1670,11 +1748,14 @@ Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from rea
   verification checklist/benchmark scripts/Linux evidence, and Stage 5 README/screenshots/
   verified Linux install instructions/first-run review are complete (macOS/Windows checks
   wait on the user; WebView live/audio/suspend/GUI torrent, download and profile click-through
-  remain manual). All remaining Stage 2b findings (N1-N3), Stage 3c findings 3c-3
-  (cleanup-failure part) and 3c-4, Stage 3f findings 3f-1 to 3f-4, Stage 5 FR-1 to FR-11, and
-  remaining Stage 0 findings (M1-M14 and L1-L14; L9 help-text portion fixed) remain unfixed
-  per START.md and await approval. H1, H2, H3 and H4 were fixed separately on 2026-12-28. H5
-  (`d9efa19`), H6 (`2c58937`), and Stage 3c findings 3c-1 (`5c904e9`) and 3c-2 (`85659d4`)
-  were fixed on 2026-12-29. Full matrix and review evidence are recorded under H5 and H6 in
-  the Stage 0 findings. The stage plan ends after Stage 5; remaining work is the open approvals
-  and the macOS/Windows manual runs.
+  remain manual). Stage 2b findings N1 and N3 remain open (N2 was fixed by `7016563`).
+  Stage 3c findings 3c-3 (cleanup-failure part) and 3c-4, Stage 3f findings 3f-1 to 3f-4,
+  Stage 5 FR-1 to FR-11, and remaining Stage 0 findings (M1-M14 and L1-L14; L9 help-text
+  portion fixed) remain unfixed per START.md and await approval. H1, H2, H3, and H4 were
+  fixed separately on 2026-12-28. H5 (`d9efa19`), H6 (`2c58937`), N2 (`7016563`), and
+  Stage 3c findings 3c-1 (`5c904e9`) and 3c-2 (`85659d4`) were fixed on 2026-12-29. Full
+  matrix and review evidence are recorded under H5 and H6 in the Stage 0 findings and under
+  Verification and open failures above. The four lifecycle tests from `f604344` fail on
+  HEAD, and `cargo deny check` fails advisories (`RUSTSEC-2026-0740` and
+  `RUSTSEC-2026-0741`). Both remain unfixed per instruction. The stage plan ends after
+  Stage 5; remaining work is the open approvals and the macOS/Windows manual runs.
