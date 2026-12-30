@@ -37,50 +37,94 @@ executor.
 | `library.rs` | `directories()` (`--library`/`PLAYR_LIBRARY`/`~/Videos|Movies|Downloads`), filename scoring walk | filesystem |
 | `history.rs` | JSON dedup history, `latest()`, resume positions, subtitle prefs | filesystem (tiny) |
 | `tvmaze.rs` | show/episode metadata, season rollover for `--next`, 7-day disk cache | network (cached) |
-| `embedded.rs` + `embedded/` submodules | librqbit magnet playback over a localhost range server; **VPN fail-closed active-route gate `vpn_gate_status`/`ensure_vpn`** (split into magnet/VPN/pick/range/session/subtitle/subtitle-pick modules) | network+process, owns a tokio runtime |
+| `embedded.rs` + `embedded/` submodules | librqbit magnet playback over a localhost range server; **VPN active-route gate `vpn_gate_status` and per-session resolver `resolve_vpn_protection`** (`VpnPolicy`/`VpnProtection`; split into magnet/VPN/pick/range/session/subtitle/subtitle-pick modules) | network+process, owns a tokio runtime |
 | `player.rs` | `Player::parse/build*/play*` (VLC/mpv), mpv-IPC position capture | process (blocks until exit) |
 | `ytdlp.rs` / `tools.rs` | yt-dlp probe/fetch/download; managed checksum-verified tool copies | process+network |
 | `run.rs` + `run/` submodules | CLI orchestration (`run(cli)` dispatch in `run.rs`; setup/doctor/history/find/serve/record/moderation/playback/pipe/temp in `run/` submodules), the only sanctioned playback path today | everything |
 
-The VPN gate lives in `crates/playr/src/embedded/vpn.rs` (`vpn_gate_status`, `ensure_vpn`).
-It verifies active egress routes rather than interface presence alone:
-`vpn_present` is diagnostic name matching only, while
-`VpnGateStatus::connected` requires every evaluated active IPv4/IPv6 egress
-route to use the same up interface whose name matches the pinned interface or
-default VPN rules. Linux parses `/proc/net/route` and `/proc/net/ipv6_route`
-and applies longest-prefix-match for public IPv4 and IPv6 probes with metric
-tie-breaks and fail-closed ambiguity; missing, unreadable, or malformed route
-data or sysfs fails closed, IPv6 routes via non-VPN interfaces fail closed,
-and no IPv6 route allows IPv4-only operation. That verifies the main route
-table only: policy-routing rules outside it and per-socket binding remain a
-documented residual. Windows combines adapter (Name/Status/ifIndex/
-InterfaceMetric) and active IPv4/IPv6 route (DestinationPrefix/ifIndex/
-RouteMetric) queries in one bounded PowerShell invocation with
-`CREATE_NO_WINDOW` and a 10 s deadline, sums effective metrics, and evaluates
-the same longest-prefix model, failing closed on query or parse failures,
-truncation, unmapped ifIndex, or metric overflow. macOS and other platforms
-fail closed with a `route verification not implemented` failure. `tailscale0`
-on Linux and the `Tailscale` adapter on Windows count only when the active
-egress route actually exits via that interface: a Tailscale exit-path setup
-passes, while a tunnel that is up with traffic still defaulting to `eth0`
-fails `TorrentVpnNotRouted`.
+The VPN gate lives in `crates/playr/src/embedded/vpn.rs`. `vpn_gate_status`
+inspects active egress routes, `vpn_present` is diagnostic name matching only,
+and `resolve_vpn_protection(wanted, policy)` resolves one session's
+`VpnProtection` in one probe: `VpnProtection::Protected { interface }` when the
+gate detects a VPN, or `VpnProtection::Unprotected` for a direct manual start
+under `VpnPolicy::AllowNoVpn` when no VPN is detected. `VpnPolicy::Required` is
+the default and fails closed. A failed route probe resolves as
+`VpnProtection::Unprotected` only under `AllowNoVpn`; under `Required` it fails
+closed with the probe failure. `VpnGateStatus::connected` requires every
+evaluated active IPv4/IPv6 egress route to use the same up interface whose name
+matches the pinned interface or default VPN rules. Linux parses
+`/proc/net/route` and `/proc/net/ipv6_route` and applies longest-prefix-match
+for fixed public probes (IPv4 `1.1.1.1` and `151.101.1.69`, IPv6
+`2606:4700:4700::1111` and `2001:4860:4860::8888`) with metric tie-breaks and
+fail-closed ambiguity. Missing, unreadable, or malformed route data or sysfs
+fails closed, an IPv6 route via a non-VPN interface fails closed, and no IPv6
+route allows IPv4-only operation. The probe checks the main route table only:
+policy-routing rules outside it are unverified, a split-tunnel WireGuard tunnel
+with the physical interface as default fails detection, and `tailscale0` on
+Linux or the `Tailscale` adapter on Windows counts only when the active default
+egress route exits through that interface. A Tailscale exit node passes; an
+idle tunnel with default `eth0` fails `TorrentVpnNotRouted`. Windows combines
+adapter (Name/Status/ifIndex/InterfaceMetric) and active IPv4/IPv6 route
+(DestinationPrefix/ifIndex/RouteMetric) queries in one bounded PowerShell
+invocation with `CREATE_NO_WINDOW` and a 10 s deadline, sums effective metrics,
+and evaluates the same longest-prefix model, failing closed on query or parse
+failures, truncation, unmapped ifIndex, or metric overflow. macOS and other
+platforms fail closed with a `route verification not implemented` failure. DNS
+lookup and resolver traffic is not checked and can leak to a physical DNS or
+ISP resolver even when route probes pass.
 
 Embedded preflight enforces the gate. Engine-backed `play_magnet`,
 `serve_magnet`, and `serve_magnet_subtitled` all enter `start_embedded`
-(`crates/playr/src/embedded/session/start.rs`), where `ensure_preflight` (`start/setup.rs`)
-calls `ensure_vpn` before creating the runtime or adding any torrent; that
-preflight is the single VPN gate owner for those paths, including root
-`run::serve::magnet` engine builds and VISTORA's `start_served_magnet` via the
-backend facade. The no-engine CLI keeps its explicit `ensure_vpn` before
-returning `EmbeddedTorrentDisabled` in `run::serve::magnet` so `TorrentVpnDown`
-and `TorrentVpnNotRouted` retain precedence over the disabled error. VISTORA
-relies on the embedded preflight and classifies `TorrentVpnDown` and
-`TorrentVpnNotRouted` as fatal VPN-down failures that stop fallback; malformed
-magnet parsing still returns a recoverable retry before preflight. Served
-sessions re-check every 2 s (`wait_served_vpn` / `recheck_vpn`) while live,
-while player sessions check only at startup. `--allow-no-vpn`
-(`VpnPolicy::AllowAbsent`) is the only bypass, warning once before skipping the
-route check.
+(`crates/playr/src/embedded/session/start.rs`), where `ensure_preflight`
+(`start/setup.rs`) calls `resolve_vpn_protection` before creating the runtime or
+adding any torrent; that preflight is the single VPN gate owner for those paths,
+including root `run::serve::magnet` engine builds and VISTORA's
+`start_served_magnet` via the backend facade. The no-engine CLI keeps its
+explicit `ensure_vpn` before returning `EmbeddedTorrentDisabled` in
+`run::serve::magnet` so `TorrentVpnDown` and `TorrentVpnNotRouted` retain
+precedence over the disabled error. VISTORA relies on the embedded preflight
+and classifies `TorrentVpnDown` and `TorrentVpnNotRouted` as fatal VPN-down
+failures that stop fallback; malformed magnet parsing still returns a
+recoverable retry before preflight. `EmbeddedSession`, torrent download handles,
+and share handles expose the resolved `VpnProtection` through
+`vpn_protection()`. Sessions resolved as `VpnProtection::Protected` recheck the
+VPN every 2 s (`VpnWatch`, `wait_served_vpn`, and `recheck_vpn`) and stop when
+the VPN is lost; they never switch to no-VPN mode automatically. Sessions
+resolved as `VpnProtection::Unprotected` do not recheck or upgrade. Resolving a
+session as `VpnProtection::Unprotected` emits `ALLOW_NO_VPN_WARNING` once.
+
+Manual opt-in is the only way to start a torrent without a detected VPN.
+`VpnPolicy::AllowNoVpn` maps from CLI `--allow-no-vpn` and VISTORA's
+per-profile `allow_torrents_without_vpn` setting, and only for direct manual
+actions (`TorrentStartIntent::Manual`). Automatic starts always use
+`VpnPolicy::Required`: auto-resume on load, auto-seeding on load, after
+completion, and seed-after-complete, next episode, up-next, autoplay, and CLI
+`--next` and `--continue`. CLI `--next` and `--continue` ignore `--allow-no-vpn`
+and print a warning that the flag does not apply. VISTORA's setting is off by
+default; turning it on opens a confirmation dialog that warns other people in
+the torrent can see your IP address and associate it with torrents you play,
+download, seed, or share, and that if a VPN was detected and drops, Vistora
+stops the torrent instead of continuing without a VPN. Turning the setting off
+takes effect immediately with no confirmation, stops active torrent downloads, seeds,
+shares, and served playback running without a VPN while keeping downloaded
+files, and leaves sessions with a detected VPN running. VISTORA reads the
+exposed `VpnProtection` to show `No VPN` in the header when the setting is on
+with diagnostics reporting no VPN or while no-VPN torrent work is active, and on
+download and share cards and player and mini-player chrome for active no-VPN
+work. An already-running external player process cannot be cancelled by
+VISTORA; later manual and automatic starts require a VPN.
+
+Socket and DNS binding was assessed but is not implemented. The locked
+`librqbit` 9.0.1 exposes `SessionOptions::bind_device_name` with no new
+dependency or vendor edit to bind torrent TCP and uTP, HTTP and HTTPS tracker,
+DHT, LSD, and UPnP discovery sockets. Linux uses `SO_BINDTODEVICE`; hyper-util
+documents root or `CAP_NET_RAW` as a requirement, though an unprivileged run
+worked on the tested host. Windows is unsupported and the UPnP SOAP HTTP client
+remains unbound. DNS cannot be bound in-process with the current `librqbit` API
+and existing direct dependencies because tracker and DHT hostnames use unbound
+`getaddrinfo` or `tokio::net::lookup_host`. Only OS-level namespaces, firewall
+rules, or a system resolver can constrain DNS, or patching `librqbit` and adding
+and implementing a DNS client.
 
 ## Decision: in-process service layer (not Shape-B subprocess)
 
@@ -1097,10 +1141,11 @@ independent CI timing and failure signals for the focused traces.
    thread.
 3. **Non-Linux VPN enumeration.** Linux reads `/sys/class/net`; Windows
    now enumerates adapter names via PowerShell `Get-NetAdapter`
-   (fail-closed empty on any failure — note Windows adapter names often
+   (fail-closed empty on any failure, and Windows adapter names often
    don't match the `tun*`/`wg*` patterns unless the tunnel is named so).
-   macOS still returns an empty list, so the gate fails there unless
-   `--allow-no-vpn`.
+   macOS route verification is not implemented, so the gate fails closed
+   there; only a manual no-VPN opt-in (`--allow-no-vpn` or VISTORA's
+   per-profile setting) can start a torrent without a detected VPN.
 4. **Windows paths.** `history::resolve_state_home` and
    `library::directories` key off `$HOME`/`$XDG_STATE_HOME`; on Windows
    with no `HOME` they degrade to relative/empty results. Services reuse

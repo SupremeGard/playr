@@ -349,7 +349,7 @@ API breaks explicitly.
   moderation now threads `Visibility::{Enforce, Allow}` (fail-closed
   default `Enforce`), the player takes `Audio::{WithVideo, Only}` and
   `Plan::{Print, Execute}` plus `BuildOptions`/`PlayOptions`, the VPN
-  gate takes `VpnPolicy::{Required, AllowAbsent}` (fail-closed
+  gate takes `VpnPolicy::{Required, AllowNoVpn}` (fail-closed
   default), atomic writes take `FileMode::{User, OwnerOnly}`, title
   scoring takes `PreviewPolicy::{Allow, Reject}`, and backup import
   takes `ImportMode::{RefuseExisting, Overwrite}`. Player argv, VPN
@@ -420,6 +420,24 @@ API breaks explicitly.
 
 ### Added
 
+- Optional manual no-VPN torrent mode. Torrents still require a VPN detected by
+  the active-route gate by default; non-torrent features work without a VPN. CLI
+  `--allow-no-vpn` permits direct manual torrent starts, prints an IP-exposure
+  warning to stderr, and is ignored by `--next` and `--continue` with a warning;
+  when a VPN is detected at start the session uses it and stops if the VPN
+  drops. VISTORA adds the per-profile Settings → Network → **Allow torrents
+  without VPN** toggle (off by default, persisted as
+  `allow_torrents_without_vpn`), a confirmation dialog titled **Allow torrents
+  without VPN?** with an IP-exposure warning and Cancel and Allow without VPN
+  actions, immediate opt-out that stops active torrent downloads, seeds, shares,
+  and served playback running without a VPN while keeping files, and `No VPN`
+  indicators in the header, download and share cards, and player and
+  mini-player chrome. Automatic starts (auto-resume, auto-seeding, next
+  episode, up-next, autoplay, and CLI `--next` and `--continue`) always require
+  a VPN. User-facing copy uses "VPN detected", "VPN not detected", and "without
+  a VPN". Docs cover the fixed-probe and main-table gate limits, split-tunnel
+  and Tailscale behavior, unverified DNS traffic, and the socket and DNS binding
+  feasibility assessment. No dependency or vendor changes.
 - VISTORA player now uses an icon-first floating control card instead of a
   text-heavy bar: a circular play/pause button, icon-only back, seek, captions,
   options, mute, external-player, and fullscreen controls, short speed and

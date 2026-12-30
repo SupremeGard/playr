@@ -66,8 +66,8 @@ extension is treated as a title. Prefix a path with `./` or pass
 | `--ytdlp-arg <ARG>` | Repeatable extra argument for every `yt-dlp` call. |
 | `--cookies <BROWSER>` | Shortcut for passing browser cookies to `yt-dlp`. |
 | `--ytdlp-bin <PATH>` | `yt-dlp` executable path; env `PLAYR_YTDLP`. |
-| `--vpn-iface <NAME>` | Require this VPN interface for magnet traffic; env `PLAYR_VPN_IFACE`. |
-| `--allow-no-vpn` | Explicit warned bypass for magnet traffic; not exposed in VISTORA. |
+| `--vpn-iface <NAME>` | Require this VPN interface for torrent traffic; env `PLAYR_VPN_IFACE`. |
+| `--allow-no-vpn` | Allow direct manual torrent starts without a VPN detected; prints an IP-exposure warning to stderr. `--next` and `--continue` require a VPN and ignore this flag. |
 | `--torrent-file <TEXT>` | Prefer the torrent video whose relative path contains `TEXT`. |
 | `--sub-lang <CODE>` | Preferred torrent subtitle language. |
 | `--sub-pick <N>` | Pick the Nth ranked torrent subtitle; `0` disables subtitles. |
@@ -105,6 +105,70 @@ for probed remote URLs before listing formats; probe failures and blocked
 resolved URLs stop the command. The skipped-probe targets keep working when
 their name and URL pass moderation, but their contents are not inspected.
 
+## Torrent VPN and no-VPN mode
+
+Torrents require a VPN detected by the active-route gate by default. Other
+features work without a VPN.
+
+The gate checks fixed public probe destinations in the main route table: IPv4
+`1.1.1.1` and `151.101.1.69`, and IPv6 `2606:4700:4700::1111` and
+`2001:4860:4860::8888`. Linux reads `/proc/net/route` and
+`/proc/net/ipv6_route`; Windows queries adapters and active routes; other
+platforms fail closed. Route selection uses longest-prefix match and metric
+tie-breaks and requires every evaluated active route to use the same up
+interface that matches the pinned or default VPN name. Unreadable or malformed
+probes fail closed, absent IPv6 is allowed, and an IPv6 route through a non-VPN
+interface fails. Tailscale counts only when the active default route exits
+through `tailscale0` or the Windows `Tailscale` adapter (exit node). A
+split-tunnel WireGuard tunnel with the physical interface as default fails
+detection. The fixed probes and main table do not verify every destination or
+policy-routing rules. DNS lookup and resolver traffic is not checked and can leak
+to a physical DNS or ISP resolver even when route probes pass.
+
+A VPN detected at session start is rechecked every 2 seconds and the session
+stops when the VPN is lost. The session never switches to no-VPN mode
+automatically. A session started without a VPN under the manual opt-in does not
+recheck or upgrade later. A failed route probe resolves as manual no-VPN only
+under the opt-in; otherwise it fails closed.
+
+### CLI opt-in
+
+- `--allow-no-vpn` allows direct manual torrent starts without a VPN detected and
+  prints this warning to stderr:
+
+  ```text
+  playr: warning: --allow-no-vpn allows torrent traffic without a VPN detected. Other people in the torrent can see your IP address.
+  ```
+
+- If a VPN is detected at start, the session uses it and stops if the VPN drops,
+  even with `--allow-no-vpn`.
+- `--next` and `--continue` require a VPN and ignore `--allow-no-vpn`; playr
+  prints a warning that the flag does not apply.
+
+### Manual and automatic starts
+
+Torrent starts without a VPN are allowed only from direct manual user action and
+only when the opt-in is enabled. Automatic paths always require a VPN even when
+the opt-in is on: auto-resume on load, auto-seeding on load, after completion,
+and seed-after-complete, next episode, up-next and autoplay, and CLI `--next` and
+`--continue`.
+
+### Socket and DNS binding feasibility
+
+Binding torrent sockets and DNS lookups to the VPN interface was assessed and is
+not implemented. The locked `librqbit` 9.0.1 already exposes
+`SessionOptions::bind_device_name` with no new dependency or vendor edit to bind
+torrent TCP and uTP, HTTP and HTTPS tracker, DHT, LSD, and UPnP discovery
+sockets. Linux uses `SO_BINDTODEVICE`. hyper-util documents root or
+`CAP_NET_RAW` as a requirement,
+though an unprivileged run worked on the tested host. Windows is unsupported.
+The UPnP SOAP HTTP client remains unbound. DNS cannot be bound in-process with
+the current `librqbit` API and existing direct dependencies: tracker and DHT
+hostnames use unbound `getaddrinfo` or `tokio::net::lookup_host`. Only OS-level
+namespaces, firewall rules, or a system resolver can constrain DNS, or patching
+`librqbit` and adding and implementing a DNS client. No new dependencies or
+vendor edits were made.
+
 ## VISTORA reference
 
 VISTORA is the GPUI desktop application over the same `playr` backend. Its
@@ -114,10 +178,42 @@ architecture and design notes live in `docs/vistora-architecture.md`.
 - **Pages:** Home, Movies, TV shows, Search, My list, Continue Watching, History, Statistics, Local Library, Downloads, Settings, Details, Collection, and Player.
 - **Metadata:** local NFO and sibling artwork, TMDB metadata and artwork cache, TVMaze episode metadata, and optional API keys.
 - **Library:** incremental profile-scoped index, missing-folder reporting, series grouping, sidecar subtitle indexing, collections, and opt-in in-memory duplicate hashing. Duplicate grouping never moves or deletes files.
-- **Downloads:** magnet, video-link, and title-search downloads render as a responsive poster-card grid with artwork/placeholders, status badges, progress bars, peer/upload telemetry, and compact actions. They run through `playr::backend::download` with live progress, torrent pause/resume, link cancellation, retry, and per-profile persistence. Torrent discovery defaults to Public (fallback public trackers, DHT, LSD, UPnP, and TCP+uTP); Local only binds loopback, drops public trackers/DHT/UPnP, and uses explicit loopback peers or trackers. Completed torrents follow the Ask, Always, or Off seeding policy; the Downloads page shares files or folders in place with a magnet, exports stored `.torrent` files, deletes through confirmed safe plans, and applies 256 KB/s-step transfer limits live. Each download gets a dedicated folder under `~/Downloads/Vistora`; completed videos are added to Local library.
-- **Settings:** profile-scoped playback, audio, subtitle, video, capture, network, storage, profile, and accessibility preferences. Accessibility offers text scale from 85% to 150%, high contrast, and reduce motion; shortcuts support Vistora, mpv-inspired, and VLC-inspired presets with per-action rebind, conflict reassignment, unbind, and reset.
-- **Profiles:** multiple profiles with optional PINs hashed with Argon2id, profile-scoped state, and profile switching. A profile with damaged PIN metadata stays locked at startup; the boot gate can switch to another profile, and the damaged PIN can be reset from Settings → Profiles after confirmation or by fixing profile.json.
-- **Player:** floating rounded icon-first control card with back, circular play/pause (hold-to-2x updates the speed button), seek, captions, options, mute/volume slider (also in compact layouts), external handoff, fullscreen, short time/speed labels, and no transient OSD banner. Floating 300px menu panels anchor above the control bar at the bottom-right with their own dark surface, shadow, icon badge, title, dividers, and selected rows: Audio & subtitles (audio tracks, subtitle On/Off, offset, size, and a Load subtitle file picker that converts and attaches a subtitle live), Playback options (A-B loop markers), and Chapters (scrolling rows with host-derived current chapter). Native `native-player` sessions render this menu directly in GPUI from the typed `PlayerMenuModel` through normal player commands; rows use native focusable buttons with Enter/Space activation and a short reduced-motion-aware entrance fade, while WebView fallback sessions use the cached `setMenu` bridge and bounded polled `state().me` action queue. No extra windows, blur, or video resize. Sidecar subtitles are auto-discovered beside local videos and in `Subs`/`Subtitles` folders, embedded/native cues lift above visible controls, and the mini-player, up-next/autoplay, and explicit fallback remain.
+- **Downloads:** magnet, video-link, and title-search downloads render as a responsive poster-card grid with artwork/placeholders, status badges, progress bars, peer/upload telemetry, and compact actions. They run through `playr::backend::download` with live progress, torrent pause/resume, link cancellation, retry, and per-profile persistence. Torrent discovery defaults to Public (fallback public trackers, DHT, LSD, UPnP, and TCP+uTP); Local only binds loopback, drops public trackers/DHT/UPnP, and uses explicit loopback peers or trackers. Completed torrents follow the Ask, Always, or Off seeding policy; the Downloads page shares files or folders in place with a magnet, exports stored `.torrent` files, deletes through confirmed safe plans, and applies 256 KB/s-step transfer limits live. Each download gets a dedicated folder under `~/Downloads/Vistora`; completed videos are added to Local library. Torrent downloads and shares active without a VPN show a `No VPN` badge on their card.
+- **Settings:** profile-scoped playback, audio, subtitle, video, capture, network, storage, profile, and accessibility preferences. Network preferences include the VPN interface, torrent discovery mode, transfer limits, and **Allow torrents without VPN** (off by default; see [Optional no-VPN torrents](#optional-no-vpn-torrents)). Accessibility offers text scale from 85% to 150%, high contrast, and reduce motion; shortcuts support Vistora, mpv-inspired, and VLC-inspired presets with per-action rebind, conflict reassignment, unbind, and reset.
+- **Profiles:** multiple profiles with optional PINs hashed with Argon2id, profile-scoped state, and profile switching. **Allow torrents without VPN** persists per profile as `allow_torrents_without_vpn`. A profile with damaged PIN metadata stays locked at startup; the boot gate can switch to another profile, and the damaged PIN can be reset from Settings → Profiles after confirmation or by fixing profile.json.
+- **Player:** floating rounded icon-first control card with back, circular play/pause (hold-to-2x updates the speed button), seek, captions, options, mute/volume slider (also in compact layouts), external handoff, fullscreen, short time/speed labels, and no transient OSD banner. Floating 300px menu panels anchor above the control bar at the bottom-right with their own dark surface, shadow, icon badge, title, dividers, and selected rows: Audio & subtitles (audio tracks, subtitle On/Off, offset, size, and a Load subtitle file picker that converts and attaches a subtitle live), Playback options (A-B loop markers), and Chapters (scrolling rows with host-derived current chapter). Native `native-player` sessions render this menu directly in GPUI from the typed `PlayerMenuModel` through normal player commands; rows use native focusable buttons with Enter/Space activation and a short reduced-motion-aware entrance fade, while WebView fallback sessions use the cached `setMenu` bridge and bounded polled `state().me` action queue. No extra windows, blur, or video resize. Sidecar subtitles are auto-discovered beside local videos and in `Subs`/`Subtitles` folders, embedded/native cues lift above visible controls, and the mini-player, up-next/autoplay, and explicit fallback remain. Player and mini-player chrome show `No VPN` while active torrent playback runs without a VPN.
+
+### Optional no-VPN torrents
+
+- **Setting:** Settings → Network → **Allow torrents without VPN** is off by
+  default and persists per profile (`allow_torrents_without_vpn`). Turning it on
+  opens a confirmation dialog titled `Allow torrents without VPN?` with the body:
+  `Other people in the torrent can see your IP address and associate it with
+  torrents you play, download, seed, or share. If the VPN drops during a torrent
+  where a VPN was detected, Vistora stops it instead of continuing without a
+  VPN.` The actions are **Cancel** and **Allow without VPN**.
+- **Turning it off:** turning the setting off takes effect immediately with no
+  confirmation, persists the setting, stops active torrent downloads, seeds,
+  shares, and served playback that run without a VPN while keeping downloaded
+  files, and leaves sessions with a detected VPN running.
+- **Indicators:** the header shows a `No VPN` badge when the setting is on and
+  diagnostics report VPN not detected, or while torrent work without a VPN is
+  active. Download and share cards and player and mini-player chrome show
+  `No VPN` for active work without a VPN. The badge accessible copy says torrent
+  traffic is not using a VPN and warns that other people can see your IP
+  address.
+- **Manual starts only:** starting torrents without a VPN requires a direct
+  manual user action and the opt-in. Auto-resume on load, auto-seeding on load,
+  after completion, and seed-after-complete, next episode, up-next, autoplay, and
+  CLI `--next` and `--continue` always require a VPN.
+- **External player:** VISTORA cannot cancel an already-running external player
+  process when the setting is turned off. Later manual and automatic starts
+  require a VPN.
+- **Detection limits:** the active-route gate uses fixed probes in the main route
+  table. Split-tunnel VPNs with a physical default route fail detection, and DNS
+  resolver traffic is not checked and can leak. See
+  [Torrent VPN and no-VPN mode](#torrent-vpn-and-no-vpn-mode) and
+  [Socket and DNS binding feasibility](#socket-and-dns-binding-feasibility).
 
 ### Playback backends
 
@@ -133,7 +229,7 @@ that is cleaned on close.
 ### VISTORA security and persistence
 
 - Moderation is always on; blocked and uncertain verdicts refuse.
-- Magnet traffic requires a matching VPN interface by default. The gate is fail-closed, and served torrent sessions recheck periodically.
+- Torrent traffic requires a VPN detected by the active-route gate by default; the gate fails closed. Sessions where a VPN is detected recheck every 2 seconds and stop when the VPN is lost. Optional manual no-VPN torrents follow [Torrent VPN and no-VPN mode](#torrent-vpn-and-no-vpn-mode).
 - The fixed remote video limit is 30 GiB per selected file with no override. Local files and loopback torrent streams are exempt.
 - Artwork downloads use an SSRF guard. Loopback proxy servers use 256-bit capability tokens.
 - State writes are atomic and durable where supported. Corrupt JSON is quarantined as `.corrupt-<unix>.bak`. Settings are owner-only `0600` on Unix.
@@ -348,7 +444,22 @@ Known packaging limits: VISTORA artifacts are unsigned bare `.tar.gz` or `.zip` 
 ## Known limitations
 
 - **No DRM support.** Only sources `yt-dlp` supports, direct media URLs, local files, and catalog matches.
-- **VPN gate scope:** the gate checks interface names and active routes, but player sessions are checked at startup, and `--allow-no-vpn` leaves magnet traffic unprotected. BEP-52 v2-only magnets are unsupported.
+- **VPN gate scope:** the gate probes fixed destinations in the main IPv4/IPv6
+  route table and does not verify every destination or policy-routing rules;
+  split-tunnel WireGuard with the physical default route fails detection,
+  Tailscale counts only with an active default route through `tailscale0`, and
+  DNS lookup and resolver traffic is not checked and can leak to a physical DNS
+  or ISP resolver even when route probes pass. Torrent starts without a VPN are
+  manual opt-in only; automatic starts always require a VPN, and VISTORA cannot
+  cancel an already-running external player process when the setting is turned
+  off. Socket and DNS binding was assessed but not implemented: locked `librqbit`
+  9.0.1 exposes `SessionOptions::bind_device_name` with no new dependency or
+  vendor edit for torrent sockets, Linux uses `SO_BINDTODEVICE`, Windows is
+  unsupported, the UPnP SOAP HTTP client remains unbound, and DNS cannot be bound
+  in-process with the current `librqbit` API and existing direct dependencies.
+  See [Torrent VPN and no-VPN mode](#torrent-vpn-and-no-vpn-mode) and
+  [Socket and DNS binding feasibility](#socket-and-dns-binding-feasibility).
+  BEP-52 v2-only magnets are unsupported.
 - **Remote size policy:** the 30 GiB cap is enforced from advertised sizes and metadata probes; unknown-size direct `.mp4` playback and remote length changes after preflight remain edge cases.
 - **Moderation coverage:** moderation checks names and URLs, not media contents. Local files, direct media URLs, local-host URLs, and targets passed with `--no-ytdlp` are checked by name and URL only and are not probed or content-inspected. `--list-formats` goes through the same probe and resolved-URL moderation gate as play for probed remote URLs; the skipped-probe targets remain name/URL-only checked.
 - **VISTORA WebView:** Linux requires X11/XWayland for the WebView player; unsupported containers and codecs rely on explicit external-player fallback. Progressive HDR and 4K software decode can be CPU-heavy and may start with a brief black frame while first fragments arrive. Some pages outside the redesigned shell keep legacy styling.

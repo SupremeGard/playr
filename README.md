@@ -22,6 +22,8 @@ Real Linux captures from an isolated profile using synthetic test-pattern media
 native-player run ([features.md](docs/maintainability/evidence/stage4/features.md));
 the Downloads capture comes from Stage 3b-1
 ([verification.md](docs/maintainability/evidence/stage3b-1/verification.md)).
+The no-VPN captures are 1400x900 real-window captures of the setting, its
+confirmation dialog, and the header indicator.
 
 | Downloads | Playback and subtitles |
 | --- | --- |
@@ -30,6 +32,10 @@ the Downloads capture comes from Stage 3b-1
 | <img src="docs/screenshots/vistora-seeking.png" width="330" alt="VISTORA after a 10 second forward seek with a subtitle cue"> | <img src="docs/screenshots/vistora-4k.png" width="330" alt="VISTORA playing a 4K test-pattern video"> |
 
 <img src="docs/screenshots/vistora-fullscreen.png" width="680" alt="VISTORA fullscreen playback with controls auto-hidden">
+
+| Allow torrents without VPN | Confirmation dialog | No VPN indicator |
+| --- | --- | --- |
+| <img src="docs/screenshots/vistora-no-vpn-setting.png" width="220" alt="VISTORA Settings Network row for Allow torrents without VPN turned Off"> | <img src="docs/screenshots/vistora-no-vpn-dialog.png" width="220" alt="VISTORA confirmation dialog titled Allow torrents without VPN? with Cancel and Allow without VPN actions"> | <img src="docs/screenshots/vistora-no-vpn-indicator.png" width="220" alt="VISTORA with a No VPN badge in the header during torrent playback without a VPN"> |
 
 ## Overview
 
@@ -50,22 +56,29 @@ the Downloads capture comes from Stage 3b-1
   `--print-url`, `--serve`, `--pipe`, `--download`, `--dry-run`, and
   `--list-formats`.
 - **Torrents:** embedded `librqbit` playback and serving behind a fail-closed
-  active-route VPN gate, subtitle selection, seeding controls, and share plans.
-  BEP-52 v2-only magnets are unsupported.
+  active-route VPN gate, subtitle selection, seeding controls, and share plans,
+  with an optional manual no-VPN mode when you opt in on the CLI or per profile
+  in VISTORA. Automatic torrent starts still require a VPN. BEP-52 v2-only
+  magnets are unsupported.
 - **Safety:** strict adult-content moderation by default (operator override only
   with `PLAYR_MODERATION_ADMIN=1` plus `--allow-adult`), a fixed 30 GiB per-file
   remote video limit, loopback capability tokens, profile containment, and
-  backups with secrets stripped. Moderation checks names and URLs only: local
-  files, direct media URLs, local-host URLs, and `--no-ytdlp` targets are not
+  backups with secrets stripped. Torrents require a VPN detected by the default
+  active-route gate; manual torrent starts without a VPN need an explicit opt-in
+  with an IP-exposure warning or confirmation, and automatic starts always
+  require a VPN. Moderation checks names and URLs only: local files, direct
+  media URLs, local-host URLs, and `--no-ytdlp` targets are not
   content-inspected, and `--list-formats` uses the same probe and moderation
   gate as play for probed remote URLs. No telemetry or accounts.
 - **VISTORA:** Home, Movies, TV shows, Search, My list, Continue Watching,
   History, Statistics, Local Library, Downloads, Settings, Details, Collection,
   and Player pages; NFO/artwork and optional TMDB/TVMaze metadata; profile-scoped
-  state with optional Argon2id PINs; magnet, link, and title downloads with
-  pause/resume, seeding policies, sharing, `.torrent` export, and transfer
-  limits; accessible controls, shortcut presets, capture, bookmarks, sleep
-  timer, display wake inhibition, and Linux MPRIS controls.
+  state with optional Argon2id PINs; per-profile **Allow torrents without VPN**
+  setting with an IP-exposure confirmation, immediate opt-out, and `No VPN`
+  indicators; magnet, link,
+  and title downloads with pause/resume, seeding policies, sharing, `.torrent`
+  export, and transfer limits; accessible controls, shortcut presets, capture,
+  bookmarks, sleep timer, display wake inhibition, and Linux MPRIS controls.
 - **Playback backends in VISTORA:** WebView fallback (direct media, `hls.js`,
   faststart remux, progressive streaming, external-player fallback) and native
   GPUI + libmpv playback (Linux, macOS, Windows; dynamically loaded libmpv,
@@ -137,9 +150,12 @@ builds prefer Wayland when available.
 - A TMDB API key in Settings enables trending, popular, and metadata search; an
   OpenSubtitles API key enables online subtitle search. Local library use does
   not require either key.
-- Magnet and torrent traffic requires a matching VPN interface with verified
-  active routes by default. Configure the interface in Settings → VPN interface
-  or `--vpn-iface`; `--allow-no-vpn` is CLI-only and leaves traffic unprotected.
+- Magnet and torrent traffic requires a VPN detected by the active-route gate
+  by default; non-torrent features work without a VPN. Configure the interface
+  in Settings → VPN interface or `--vpn-iface`. For manual torrent starts without
+  a VPN, use CLI `--allow-no-vpn` or turn on Settings → Network → **Allow
+  torrents without VPN** per profile; the CLI prints an IP-exposure warning and
+  VISTORA asks for confirmation. Automatic torrent starts still require a VPN.
 - State lives under `$XDG_STATE_HOME/playr/` or `~/.local/state/playr/`
   (profiles, settings, history, download state). Managed tools live under
   `$XDG_DATA_HOME/playr/tools/`; artwork cache under
@@ -171,6 +187,49 @@ builds prefer Wayland when available.
   [verification-checklist.md](docs/maintainability/verification-checklist.md).
 - Linux `lua5.4` tests remain BLOCKED on the test host (`lua` 5.5 was used for
   the Stage 4 validation entry); see [docs/VALIDATION.md](docs/VALIDATION.md).
+
+## Known limitations
+
+- **VPN gate scope:** torrents require a VPN detected by the active-route gate
+  by default; non-torrent features work without a VPN. The gate probes fixed
+  destinations (IPv4 `1.1.1.1` and `151.101.1.69`, IPv6 `2606:4700:4700::1111`
+  and `2001:4860:4860::8888`) in the Linux `/proc/net/route` and
+  `/proc/net/ipv6_route` tables or the Windows adapter and active-route query,
+  applies longest-prefix and metric selection, and requires the same up matching
+  interface. Other platforms fail closed, unreadable or malformed probes fail
+  closed, absent IPv6 is allowed, and an IPv6 route through a non-VPN interface
+  fails. Tailscale counts only with an active default route through `tailscale0`
+  (exit node); a split-tunnel WireGuard tunnel with the physical interface as
+  default fails. The fixed probes and main table do not verify every destination
+  or policy-routing rules, and DNS lookup and resolver traffic is not checked and
+  can leak to a physical DNS or ISP resolver even when route probes pass.
+  - **Optional no-VPN torrents:** a direct manual torrent start without a VPN
+    detected requires either CLI `--allow-no-vpn` or the per-profile VISTORA
+    setting. Automatic starts always require a VPN: auto-resume on load,
+    auto-seeding on load, after completion, or seed-after-complete, next
+    episode, up-next, autoplay, and CLI `--next` and `--continue`. A session
+    with a VPN detected at start rechecks every 2 seconds and stops when the
+    VPN is lost rather than switching to no-VPN; a session started without a
+    VPN under the opt-in does
+    not recheck or upgrade. A failed route probe resolves as manual no-VPN only
+    under the opt-in and fails closed otherwise. VISTORA cannot cancel an
+    already-running external player process when the setting is turned off;
+    later and automatic starts require a VPN.
+  - **Socket and DNS binding feasibility:** binding torrent sockets and DNS
+    lookups to the VPN interface was assessed but is not implemented. Locked
+    `librqbit` 9.0.1 exposes `SessionOptions::bind_device_name` with no new
+    dependency or vendor edit to bind torrent TCP and uTP, HTTP and HTTPS
+    tracker, DHT, LSD, and UPnP discovery sockets. Linux uses `SO_BINDTODEVICE`
+    (root or `CAP_NET_RAW` per hyper-util, though an unprivileged run worked on
+    the tested host), Windows is unsupported, and the UPnP SOAP HTTP client
+    remains unbound. DNS cannot be bound in-process with the current `librqbit`
+    API and existing direct dependencies because tracker and DHT hostnames use
+    unbound `getaddrinfo` or `tokio::net::lookup_host`; only OS-level namespaces,
+    firewall rules, or a system resolver can constrain DNS, or patching
+    `librqbit` and adding and implementing a DNS client.
+  - BEP-52 v2-only magnets are unsupported.
+- See [docs/REFERENCE.md](docs/REFERENCE.md#known-limitations) for the full
+  limitation list.
 
 ## Installation
 
@@ -302,8 +361,8 @@ playr backup export ~/playr-backup.json
 A bare argument that is not a URL, existing file, or recognized media extension
 is treated as a title. Prefix a path with `./` or pass `--no-search` when a word
 is a filename. Network-dependent commands (catalog search, live web resolution,
-magnet playback) require network access and, for torrents, a matching VPN
-route.
+magnet playback) require network access and, for torrents, a VPN detected by the
+active-route gate unless you opt in to manual no-VPN torrents.
 
 ## Architecture and workspace layout
 
