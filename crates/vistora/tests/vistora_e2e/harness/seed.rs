@@ -224,7 +224,11 @@ pub fn seed_downloads_restore_profile(
     let dir = profile_dir(root, profile);
     write_json(
         &dir.join("vistora-settings.json"),
-        &json!({ "profile": profile, "seeding_policy": policy }),
+        &json!({
+            "profile": profile,
+            "seeding_policy": policy,
+            "allow_torrents_without_vpn": true,
+        }),
     );
     let torrent = write_feature_torrent(&dir, entry_id, &video);
     write_json(
@@ -259,7 +263,10 @@ pub fn seed_downloads_features_profile(
     let dir = profile_dir(root, DOWNLOADS_FEATURES_PROFILE);
     write_json(
         &dir.join("vistora-settings.json"),
-        &json!({ "profile": DOWNLOADS_FEATURES_PROFILE }),
+        &json!({
+            "profile": DOWNLOADS_FEATURES_PROFILE,
+            "allow_torrents_without_vpn": true,
+        }),
     );
     let prompt_torrent = write_feature_torrent(&dir, DOWNLOADS_PROMPT_ID, &media.prompt_file);
     let remove_torrent = write_feature_torrent(&dir, DOWNLOADS_REMOVE_ID, &media.remove_file);

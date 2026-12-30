@@ -11,7 +11,7 @@ use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, click_expect_page, click_id, element_bounds,
-    element_label, open_shell_window, scroll_until_visible,
+    element_label, open_shell_window, open_shell_window_sized, scroll_until_visible,
 };
 
 #[gpui_kit::test]
@@ -21,7 +21,7 @@ fn downloads_features_flow(cx: &mut TestAppContext) {
     let state_root = fixture.state();
     let seeded = fixture.downloads_features();
     seed::select_profile(state_root, seed::DOWNLOADS_FEATURES_PROFILE);
-    let (handle, view) = open_shell_window(cx);
+    let (handle, view) = open_shell_window_sized(cx, 1440., 900.);
     cx.run_until_parked();
     assert_downloads_features_initial_state(cx, handle, &view, &seeded);
     let feature_state = seed::profile_dir(state_root, seed::DOWNLOADS_FEATURES_PROFILE);
@@ -601,17 +601,57 @@ fn downloads_restore_always_flow(cx: &mut TestAppContext) {
     let always_file = fixture.downloads_restore_always();
     let state_root = fixture.state();
     seed::select_profile(state_root, seed::DOWNLOADS_RESTORE_PROFILE);
-    let (handle, view) = open_shell_window(cx);
+    let (handle, view) = open_shell_window_sized(cx, 1440., 900.);
     cx.run_until_parked();
+    let blocked = wait_until(cx, WAIT, |cx| {
+        cx.update(|cx| {
+            view.read(cx)
+                .status_text()
+                .is_some_and(|text| text.contains("Couldn't seed") && text.contains("VPN"))
+        })
+    });
     assert!(
-        cx.update(|cx| view.read(cx).downloads_active_seed_ids())
-            .contains(&seed::DOWNLOADS_RESTORE_ALWAYS_ID.to_string()),
-        "completed torrent auto-seeds under the restored Always policy"
+        blocked,
+        "auto-seeding requires a detected VPN even with profile opt-in; status: {:?}",
+        cx.update(|cx| view.read(cx).status_text().map(str::to_owned))
     );
-    assert!(
-        cx.update(|cx| view.read(cx).downloads_prompt_ids().is_empty()),
-        "Always policy does not show a seeding prompt"
-    );
+    cx.update(|cx| {
+        let view = view.read(cx);
+        let active_seed_ids = view.downloads_active_seed_ids();
+        assert!(
+            !active_seed_ids.contains(&seed::DOWNLOADS_RESTORE_ALWAYS_ID.to_string()),
+            "auto-seeding requires a detected VPN; active seeds: {active_seed_ids:?}"
+        );
+        assert!(
+            view.downloads_prompt_ids().is_empty(),
+            "Always policy does not show a seeding prompt"
+        );
+        assert_eq!(
+            view.downloads_entry_ids(),
+            vec![seed::DOWNLOADS_RESTORE_ALWAYS_ID.to_string()],
+            "restored completed torrent stays listed"
+        );
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_id_visible(
+            window,
+            "header-no-vpn",
+            "profile opt-in without VPN shows the no-VPN indicator",
+        );
+        click_expect_page(window, &view, cx, "header-nav-downloads", Page::Downloads);
+        window.render_frame(cx);
+        assert_eq!(
+            element_label(
+                window,
+                &format!("download-status-{}", seed::DOWNLOADS_RESTORE_ALWAYS_ID)
+            )
+            .as_deref(),
+            Some("Completed · Restore.Movie.mkv"),
+            "blocked auto-seed keeps the restored entry Completed"
+        );
+    })
+    .expect("update_window failed");
     let _ = handle;
     drop(view);
     cx.run_until_parked();
@@ -627,17 +667,57 @@ fn downloads_restore_ask_flow(cx: &mut TestAppContext) {
     let ask_file = fixture.downloads_restore_ask();
     let state_root = fixture.state();
     seed::select_profile(state_root, seed::DOWNLOADS_RESTORE_ASK_PROFILE);
-    let (handle, view) = open_shell_window(cx);
+    let (handle, view) = open_shell_window_sized(cx, 1440., 900.);
     cx.run_until_parked();
+    let blocked = wait_until(cx, WAIT, |cx| {
+        cx.update(|cx| {
+            view.read(cx)
+                .status_text()
+                .is_some_and(|text| text.contains("Couldn't seed") && text.contains("VPN"))
+        })
+    });
     assert!(
-        cx.update(|cx| view.read(cx).downloads_active_seed_ids())
-            .contains(&seed::DOWNLOADS_RESTORE_ASK_ID.to_string()),
-        "persisted Seeding entries resume seeding without waiting for Save"
+        blocked,
+        "persisted seeding does not auto-resume without a detected VPN; status: {:?}",
+        cx.update(|cx| view.read(cx).status_text().map(str::to_owned))
     );
-    assert!(
-        cx.update(|cx| view.read(cx).downloads_prompt_ids().is_empty()),
-        "a persisted Seeding entry does not ask for seeding again"
-    );
+    cx.update(|cx| {
+        let view = view.read(cx);
+        let active_seed_ids = view.downloads_active_seed_ids();
+        assert!(
+            !active_seed_ids.contains(&seed::DOWNLOADS_RESTORE_ASK_ID.to_string()),
+            "persisted seeding does not auto-resume without a detected VPN; active seeds: {active_seed_ids:?}"
+        );
+        assert!(
+            view.downloads_prompt_ids().is_empty(),
+            "a persisted Seeding entry does not ask for seeding again"
+        );
+        assert_eq!(
+            view.downloads_entry_ids(),
+            vec![seed::DOWNLOADS_RESTORE_ASK_ID.to_string()],
+            "restored persisted seeding entry stays listed"
+        );
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_id_visible(
+            window,
+            "header-no-vpn",
+            "profile opt-in without VPN shows the no-VPN indicator",
+        );
+        click_expect_page(window, &view, cx, "header-nav-downloads", Page::Downloads);
+        window.render_frame(cx);
+        assert_eq!(
+            element_label(
+                window,
+                &format!("download-status-{}", seed::DOWNLOADS_RESTORE_ASK_ID)
+            )
+            .as_deref(),
+            Some("Completed · Restore.Movie.mkv"),
+            "blocked persisted seeding keeps the restored entry Completed"
+        );
+    })
+    .expect("update_window failed");
     let _ = handle;
     drop(view);
     cx.run_until_parked();
