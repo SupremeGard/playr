@@ -19,6 +19,10 @@ Last updated: 2026-12-30
   `docs/maintainability/evidence/h2/verification.md`), and approved H1 fix (implemented
   2026-12-28; see High H1 and `docs/maintainability/evidence/h1/verification.md`). Every
   other finding below is recorded with a proposed fix; none is an approved fix yet.
+- Dependency advisory update committed separately as `fb68491`
+  (`fix(deps): update zbus and zvariant for advisories`): `crates/vistora/Cargo.toml:73`
+  pins `zbus = "=5.19.2"`. See Verification and open failures for the version set,
+  `deny.toml`, and matrix evidence.
 - No new dependencies, extra crates, scope expansions, behavior/message/UI changes.
 - Stage 3.5 rename to `visto` is **plan only**; keeping `playr`. Availability is not confirmed
   free everywhere the project publishes/references (npm/GitHub users/domains taken or unclear),
@@ -1563,7 +1567,9 @@ None found.
   Stage 2a; removing it exposed only frontend-API `playr::backend::download` surface warnings in
   non-frontend test builds; **kept**.
 - `cargo machete`: no unused dependencies (confirmed Stage 2a: `cargo machete crates/playr`).
-  `cargo deny`: advisories/bans/licenses/sources OK (two documented dated advisory ignores).
+  `cargo deny`: advisories/bans/licenses/sources OK (one documented dated advisory ignore,
+  `RUSTSEC-2026-0293` for ringbuf; `fb68491` removed the `RUSTSEC-2026-0724` zbus
+  exception).
 - No direct unused dependency found; `sha1_smol` used via frontend-api/tests.
 - Oversized core files: `src/download/torrent.rs` 729, `src/download/share/validation.rs` 701,
   `src/backup.rs` 647, `src/download/share/handle.rs` 609, `src/torrent/trackers.rs` 591,
@@ -1679,7 +1685,21 @@ Substages follow the plan's fixed order; each is a separate verified commit:
 
 Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from real runs only.
 
-## Verification and open failures (code HEAD `9d69f14`)
+## Verification and open failures (code HEAD `fb68491`)
+
+### Dependency advisory update (fixed by `fb68491`)
+
+Commit `fb68491` (`fix(deps): update zbus and zvariant for advisories`) changed the direct
+Linux pin at `crates/vistora/Cargo.toml:73` from `zbus = "=5.19.1"` to `zbus = "=5.19.2"`.
+Targeted `Cargo.lock` updates moved `zbus` 5.19.1 to 5.19.2 and 6.9.0 to 6.10.0,
+`zbus_macros` 5.19.1 to 5.19.2 and 6.9.0 to 6.10.0, `zvariant` 5.15.1 to 5.15.2,
+`zvariant_utils` 4.2.0 to 4.2.1, `zbus_utils` 6.2.0 to 6.2.1, and `zruntime` 0.2.5 to
+0.3.0. `zvariant_derive` stays at 5.15.1 because 5.15.2 is not published; the advisory
+applies to `zvariant`. The commit removes the `RUSTSEC-2026-0724` ignore from `deny.toml`
+because no affected `zbus` remains, and it retains the `RUSTSEC-2026-0293` ringbuf
+exception. `docs/dependencies.md`, `CHANGELOG.md`, and `THIRD_PARTY_NOTICES.md` are
+updated; `vendor/` is untouched. `cargo deny check` passes advisories, bans, licenses, and
+sources with no warning.
 
 ### Lifecycle persistence fix (fixed by `9d69f14`)
 
@@ -1708,35 +1728,47 @@ shutdown-time snapshot flushing that captured entries before shutdown.
 
 ### Matrix results
 
-Matrix on code HEAD `9d69f14` with rustc 1.101.0:
+Full matrix on code HEAD `fb68491` with rustc 1.101.0. All items below PASS:
 
-- PASS: `cargo fmt --all -- --check`. All 8 Clippy variants pass with `-D warnings`. The
-  `playr` variants are all, no-default, frontend-api, and no-default+frontend-api. The
-  `vistora` variants are default, vistora-tests, native-player, and
-  native-player+vistora-tests. Playr full tests pass with 689 lib, 117 CLI, and 7 doc.
-  Playr lib variants pass at 643, 689, and 643. VISTORA default lib has 1642 passed and 1
-  ignored. `vistora-tests` lib has 1902 passed and 1 ignored. `native-player` lib has 1772
-  passed and 1 ignored. `native-player,vistora-tests` lib has 2033 passed and 1 ignored.
-  `vistora_player_fallback` passes 1 test. `vistora_embedded_open` passes 1 test in the
-  default build and 1 in `native-player`. GPUI dependency isolation has no leaked crates.
-  Architecture guard passes with 755 files, 0 violations, and 40 self-tests. Size-budget
-  passes at 860 files and 6218 functions with the baseline unchanged and 27 self-tests.
-  `git diff --check` passes.
-- Note: the first full `vistora_e2e` matrix run passed 96 tests and failed 1 at
-  `library::home::search::home_search_local_flow` on a label assertion. The isolated rerun
-  passed, and the full `vistora_e2e` rerun passed all 97 tests in 435.09 s. Recorded as a
-  one-off flake seen in the first run and resolved by the isolated and full-suite reruns.
-- FAIL: `cargo deny check` fails advisories only. Bans, licenses, and sources pass.
-  `RUSTSEC-2026-0740` affects `zbus` 5.19.1 and 6.9.0, and `RUSTSEC-2026-0741` affects
-  `zvariant` 5.15.1. The advisory update is blocked because
-  `crates/vistora/Cargo.toml:73` pins `zbus = "=5.19.1"` exactly, while the advisories
-  require `zbus` `^5.19.2` or `>=6.10.0` and `zvariant` `>=5.15.2`. No manifest,
-  `Cargo.lock`, vendor, or `deny.toml` file changed. No vendored `zbus` or `zvariant` copy
-  exists, and `vendor/` holds only `gpui-fast-linux` and `zed-xim`. The existing
-  `RUSTSEC-2026-0724` ignore stays because `zbus` 5.19.1 remains, and `cargo deny` reports
-  it as an unused warning.
-- No push. The branch is ahead of origin, and the working tree is clean except untracked
-  `temp/`.
+- `cargo fmt --all -- --check`.
+- All 8 Clippy variants pass with `-D warnings`: `playr` all, no-default, frontend-api, and
+  no-default+frontend-api; `vistora` default, vistora-tests, native-player, and
+  native-player+vistora-tests.
+- Playr tests: 689 lib, 117 CLI, and 7 doc. Playr lib variants: 643, 689, and 643.
+- VISTORA libs: default 1642 passed and 1 ignored; `vistora-tests` 1902 passed and 1
+  ignored; `native-player` 1772 passed and 1 ignored; `native-player,vistora-tests` 2033
+  passed and 1 ignored.
+- UI suites: `vistora_e2e` 97 passed in 414.86 s; `vistora_player_fallback` 1 test;
+  `vistora_embedded_open` 1 test in the default build and 1 test in `native-player`.
+- `cargo deny check` passes advisories, bans, licenses, and sources with no warning.
+- `generate_third_party_notices.py --check` passes.
+- GPUI dependency isolation finds no leaked crates.
+- Architecture guard: 755 files, 0 violations, and 40 self-tests.
+- Size budget: 860 files and 6218 functions, baseline unchanged, and 27 self-tests.
+- `git diff --check` passes. The working tree is clean except untracked `temp/`. No push.
+  The branch is ahead of origin.
+
+Observed flake: one earlier full `vistora_e2e` run failed at
+`library::home::search::home_search_local_flow` on the Harbor poster label assertion
+(line 66). An isolated rerun passed, a full `vistora_e2e` rerun passed 97 of 97 tests in
+435.09 s, and the latest matrix run passed 97 of 97 tests in 414.86 s. Keep this recorded
+as an observed one-off flake; no code change addresses it.
+
+### Linux D-Bus verification notes
+
+Live checks on the updated dependencies at `fb68491`:
+
+- MPRIS live smoke: PASS. Under an isolated `dbus-run-session` with Xvfb, the built
+  `target/debug/vistora` owned `org.mpris.MediaPlayer2.vistora`. Identity was `Vistora`,
+  `PlaybackStatus` was `Stopped`, `CanControl` was true, `CanPlay` was false, and Metadata
+  was empty.
+- Tray: UNTESTED. No tray implementation exists in VISTORA source.
+- Display sleep inhibition through `org.freedesktop.ScreenSaver` and
+  `org.gnome.SessionManager`: live playback path UNTESTED. Mock-backend unit tests pass,
+  and the updated zbus builds.
+- Desktop notifications, file chooser, URI, color scheme, and power profile D-Bus portal
+  paths through GPUI `ashpd` and `notify-rust`: UNTESTED. Portal activation was observed
+  during isolated launch, but the feature behavior was not exercised.
 
 ## Open questions / waiting for user decision
 
@@ -1759,7 +1791,9 @@ Matrix on code HEAD `9d69f14` with rustc 1.101.0:
   verification checklist/benchmark scripts/Linux evidence, and Stage 5 README/screenshots/
   verified Linux install instructions/first-run review are complete (macOS/Windows checks
   wait on the user; WebView live/audio/suspend/GUI torrent, download and profile click-through
-  remain manual). Stage 2b findings N1 and N3 remain open (N2 was fixed by `7016563`).
+  remain manual; Linux D-Bus tray, display sleep inhibition during live playback, and
+  portal-backed notifications, file chooser, URI, color scheme, and power profile behavior
+  remain UNTESTED). Stage 2b findings N1 and N3 remain open (N2 was fixed by `7016563`).
   Stage 3c findings 3c-3 (cleanup-failure part) and 3c-4, Stage 3f findings 3f-1 to 3f-4,
   Stage 5 FR-1 to FR-11, and remaining Stage 0 findings (M1-M14 and L1-L14; L9 help-text
   portion fixed) remain unfixed per START.md and await approval. H1, H2, H3, and H4 were
@@ -1768,8 +1802,8 @@ Matrix on code HEAD `9d69f14` with rustc 1.101.0:
   lifecycle persistence fix (`9d69f14`, 2026-12-30) makes the four tests from `f604344`
   pass unchanged. Full matrix and review evidence are recorded under H5 and H6 in the
   Stage 0 findings and under Verification and open failures above. The dependency advisory
-  update is blocked pending a decision on the exact `zbus = "=5.19.1"` pin at
-  `crates/vistora/Cargo.toml:73`; no dependency files changed. `cargo deny check` still
-  fails advisories (`RUSTSEC-2026-0740` and `RUSTSEC-2026-0741`), while bans, licenses, and
-  sources pass. The stage plan ends after Stage 5; remaining work is the open approvals,
-  the manifest pin decision, and the macOS/Windows manual runs.
+  update is fixed by `fb68491` (`zbus` 5.19.2 and 6.10.0, `zvariant` 5.15.2);
+  `cargo deny check` passes advisories, bans, licenses, and sources with no warning, and
+  `RUSTSEC-2026-0293` is the remaining dated advisory exception. The stage plan ends after
+  Stage 5; remaining work is the open approvals, the macOS/Windows manual runs, and the
+  untested Linux D-Bus items above.
