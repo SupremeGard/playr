@@ -153,7 +153,7 @@ dependency, vendor or unsafe/FFI changes; the only message change is the approve
   Next per plan: **Stage 2b** downloads/file-deletion/security review (no behavior changes
   without approval).
 
-## Stage 2b: Downloads/security review (DONE 2026-12-28; no fixes at review time; N2 fixed 2026-12-29; N3 fixed 2026-12-30; N1 open)
+## Stage 2b: Downloads/security review (DONE 2026-12-28; no fixes at review time; N1 fixed 2026-12-30 by `1f31d78`; N2 fixed 2026-12-29 by `7016563`; N3 fixed 2026-12-30 by `e1f74e9`; no Stage 2b findings remain open)
 
 Split into **2b-1** (paths, temp files, deletion, backup, network/loopback boundaries) and
 **2b-2** (downloads, torrent sessions, VPN gate, cleanup/error paths). Per `START.md`,
@@ -189,11 +189,39 @@ Evidence: `docs/maintainability/evidence/stage2b/verification.md`, `verification
   `ytdlp/commands.rs:218-242`), L9 (`embedded/pick.rs:16-74`, callers
   `embedded/session/start/selection.rs:39-62`). Existing tests and gaps recorded in the
   Stage 2b review (no source edits).
-- New findings from 2b-2 (recorded 2026-12-28; N1 remains open, N2 fixed 2026-12-29, N3 fixed 2026-12-30):
-  - **N1 (Medium, OPEN):** torrent download setup window (metadata/list/add/init) has no
-    VPN recheck before monitor starts; bounded by metadata timeout (300 s). Proposed fix:
-    start session paused or pass `VpnWatch` into setup and recheck before monitor; test
-    mid-setup VPN loss.
+- New findings from 2b-2 (recorded 2026-12-28; N1 fixed 2026-12-30, N2 fixed 2026-12-29, N3 fixed 2026-12-30):
+  - **N1 (Medium, FIXED 2026-12-30 by `1f31d78`):** torrent download setup window
+    (metadata probe, list, add, init) had no VPN recheck before the monitor started;
+    bounded by the 300 s metadata timeout. Fixed by `1f31d78` (`fix(playr): recheck VPN
+    during torrent download setup`).
+    - Status: `download/torrent.rs` passes `&params.vpn` into `DownloadSetupOptions`.
+      `embedded/session/start/download.rs` checks `VpnWatch::recheck()` at setup start,
+      after the metadata probe, before and after torrent add, immediately after the
+      existing `cfg(test)` download test hook, and before returning. Rate-limited
+      `VpnWatch::recheck_due` ticks run during probe, add, and
+      `wait_until_initialized` metadata awaits. `embedded/session/start/helpers.rs`
+      tick callbacks return `Result<()>` and propagate errors, and `probe.rs` adds
+      `probe_torrent_with_cancel_and_tick` while playback probe behavior is unchanged.
+      On VPN loss, setup returns the VPN error. The existing `run_worker` setup failure
+      path stops the session and runtime, removes the session directory, and marks
+      `Failed` with the VPN error; the monitor never starts. Existing partial-output
+      preservation on setup failure remains, and no completed output is asserted. The
+      post-setup monitor keeps its 2 s recheck cadence. Manual no-VPN `Unprotected` sessions keep the no-probe
+      behavior (`recheck()` returns `Ok` and `recheck_due` returns `None`), and
+      `allow_no_vpn_without_vpn_download_starts_unprotected_and_completes` still passes.
+    - Regression test:
+      `download::tests::torrent_tests::vpn_loss_during_download_setup_fails_before_monitor`
+      in `crates/playr/src/download/tests.rs`. The test uses the existing
+      `download_test_hook` after torrent add, a connected `TestVpnGate`, and a slow
+      loopback download. It loops over `VpnPolicy::Required` and
+      `VpnPolicy::AllowNoVpn`; both start `Protected` while the VPN is connected. It
+      disconnects the gate, releases the hook, and asserts the final state is `Failed`
+      with `VPN not detected`. Snapshots never include `Downloading`, `Seeding`, or
+      `Completed`; no session directories remain; no completed output file exists.
+      Before the fix the test failed with
+      `panicked at crates/playr/src/download/tests.rs:1745:13: VPN loss during setup must fail before monitor states: [Resolving, Downloading, ... Failed ...]`
+      and `0 passed; 1 failed` after 3.11 s. After the fix it passed
+      (`1 passed; 0 failed`) in about 3.16 s.
   - **N2 (Medium/High, FIXED 2026-12-29):** link-download API
     (`download/link.rs:76-141,152-214,419-451`) had no resolved moderation and its
     synthesized `Cli` always had `allow_adult=false`. Proposed fix: define allow-adult
@@ -256,15 +284,16 @@ Evidence: `docs/maintainability/evidence/stage2b/verification.md`, `verification
   `docs/maintainability/evidence/h3/verification.md`,
   `docs/maintainability/evidence/h2/verification.md`.
 - Update 2026-12-29: N2 was fixed by `7016563` (`fix(playr): moderate resolved link
-  downloads`). See the N2 entry above for behavior and tests. N1 and N3 remain open. N2 did
-  not resolve N3: `finish_success` still calls `shared.complete` without an atomic
-  cancellation recheck, so a cancel between the pre-attempt check and completion can still
-  mark the download `Completed`.
+  downloads`). See the N2 entry above for behavior and tests. N1 and N3 remained open at
+  that time. N2 did not resolve N3: `finish_success` still calls `shared.complete` without
+  an atomic cancellation recheck, so a cancel between the pre-attempt check and completion
+  can still mark the download `Completed`.
 - Update 2026-12-30: N3 was fixed by `e1f74e9` (`fix(playr): make link cancel and completion
-  atomic`). See the N3 entry above for behavior and tests. N1 is the only remaining open
-  Stage 2b finding; N2 and N3 are fixed.
-- Remaining: Stage 2c (duplication/structure/test gaps/docs) and approval decisions for the
-  open Stage 2b finding (N1).
+  atomic`). See the N3 entry above for behavior and tests.
+- Update 2026-12-30: N1 was fixed by `1f31d78` (`fix(playr): recheck VPN during torrent
+  download setup`). See the N1 entry above for behavior and tests. N1, N2, and N3 are
+  fixed; no Stage 2b findings remain open.
+- Remaining: no Stage 2b findings remain open.
 
 ## Stage 2c: CLI duplication, tests, and docs (DONE 2026-12-28)
 
@@ -315,7 +344,7 @@ configuration, dependency, vendor, or unsafe/FFI changes. Evidence:
 - Not run: VISTORA tests/UI (scope is `crates/playr` only), macOS/Windows runners, GitHub
   Actions.
 - No new bug or security findings in Stage 2c. Prior Stage 2b findings (including N1-N3)
-  remain unfixed and awaiting approval.
+  remained unfixed and awaiting approval at that time.
 
 ## Stage 3a: Move inline player tests out of `pages/player.rs` (DONE 2026-12-28)
 
@@ -403,8 +432,8 @@ changes. Evidence: `docs/maintainability/evidence/stage3b-2/verification.md`.
   (0/3 baseline, 837 files/6005 functions); size-budget self-tests (27); `git diff --check`.
 - H5, H6, M1-M4 (including moving cleanup/subtitle/remux work off the UI thread and
   detach/cancel/error-propagation or handle/thread changes), all other Stage 0 findings, and
-  Stage 2b findings (N1-N3) remain unfixed per `temp/START.md`. No visible UI change;
-  screenshots are not applicable and none were reused. Not run: VISTORA UI integration suites
+  Stage 2b findings (N1-N3) remained unfixed per `temp/START.md` at that time. No visible
+  UI change; screenshots are not applicable and none were reused. Not run: VISTORA UI integration suites
   and real-window launch, macOS/Windows runners, GitHub Actions. Next per plan: **Stage 3c**
   (`.detach()` task lifecycle, cancellation, and error propagation).
 
@@ -533,7 +562,7 @@ token cancellation part through H5/H6. The 3c-3 cleanup-failure part and 3c-4 re
 
 Scope `crates/vistora` only (plus these records). No UI, behavior, message, dependency,
 vendor, or unsafe/FFI changes. No bug or security fixes; H5, H6, M1-M4, all other Stage 0
-findings, and Stage 2b N1-N3 remain unfixed per `temp/START.md`. Evidence:
+findings, and Stage 2b N1-N3 remained unfixed per `temp/START.md` at that time. Evidence:
 `docs/maintainability/evidence/stage3d/verification.md`.
 
 - Shortcut hint cache (removed 2026-12-29): Stage 3d added `ShortcutHintsCache` in
@@ -577,8 +606,8 @@ findings, and Stage 2b N1-N3 remain unfixed per `temp/START.md`. Evidence:
 
 Scope: `crates/vistora` plus maintainability records. No UI, behavior, message, dependency,
 vendor, or unsafe/FFI changes. No bug or security fixes; H5, H6, M1-M4, all other Stage 0
-findings, and Stage 2b N1-N3 remain unfixed and approval-gated per `temp/START.md`.
-`scripts/`, `crates/playr`, and `temp/` were not modified. Evidence:
+findings, and Stage 2b N1-N3 remained unfixed and approval-gated per `temp/START.md` at
+that time. `scripts/`, `crates/playr`, and `temp/` were not modified. Evidence:
 `docs/maintainability/evidence/stage3e/verification.md`.
 
 - Moved the inline `#[cfg(test)] mod tests` bodies from seven oversized files into sibling
@@ -1174,7 +1203,7 @@ None found.
   `Player::play_from` behavior are unchanged; no unsafe/FFI changes. Added `Required` VPN-loss
   and `AllowAbsent` playback regression tests in
   `crates/playr/src/embedded/session/start/loopback_tests.rs`. N1-N3 and all other findings
-  remain unfixed. Evidence: `docs/maintainability/evidence/h1/verification.md`.
+  remained unfixed at that time. Evidence: `docs/maintainability/evidence/h1/verification.md`.
 - File: `src/embedded/session.rs:109-132` (`play_magnet`), `src/embedded/session/start/setup.rs:140`,
   `src/embedded/session.rs:236,299` (`recheck_vpn`/`VpnWatch`).
 - Problem: `ensure_preflight` calls `ensure_vpn` once before startup; `play_magnet` blocks in
@@ -1195,8 +1224,9 @@ None found.
   shut down the runtime, remove the session directory and set `ShareState::Failed`.
   `VpnPolicy::AllowAbsent` still bypasses without repeated warnings (existing startup warning
   unchanged). Added `VpnPolicy::Required` mid-seeding regression and `AllowAbsent` tests in
-  `crates/playr/src/download/tests.rs`. N1-N3 and all other findings remain unchanged (H1 was
-  fixed separately later). Evidence: `docs/maintainability/evidence/h2/verification.md`.
+  `crates/playr/src/download/tests.rs`. N1-N3 and all other findings remained unchanged at
+  that time (H1 was fixed separately later). Evidence:
+  `docs/maintainability/evidence/h2/verification.md`.
 - File: `src/download/share/handle.rs:320-321`, `src/download/share/worker.rs:21-22,320-402`.
 - Problem: `start_share_worker` checks VPN once; `run_seeding_loop` never calls `ensure_vpn`;
   `ShareWorkerParams.vpn_iface`/`vpn_policy` are unread.
@@ -1211,8 +1241,8 @@ None found.
   probe error (or `ModerationBlocked`) in `--download`, `--pipe`, normal play/serve merge
   decisions, `fetch_merged`, and heal/retry rechecks; successful probes still moderate
   resolved URLs as before. Dry-run paths that intentionally skip external probes
-  remain dry-run. N1-N3 and all other findings remain unfixed (H1 was fixed separately
-  later). Evidence: `docs/maintainability/evidence/h3/verification.md`.
+  remain dry-run. N1-N3 and all other findings remained unfixed at that time (H1 was fixed
+  separately later). Evidence: `docs/maintainability/evidence/h3/verification.md`.
 - Follow-up approved and implemented 2026-12-28: `--list-formats` now reuses the
   skip-ytdlp predicate/moderation helper from `decide`. Probed remote URLs run the same
   probe and moderation gate as play before listing (probe failure or adult resolved URL
@@ -1808,7 +1838,7 @@ require a VPN even when the opt-in is on. No new dependencies or `vendor/` edits
   `crates/playr/src/lib.rs` denies `unsafe` except narrow expects. No implementation,
   dependency, or `vendor/` change was made.
 
-## Verification and open failures (code HEAD `149652e`)
+## Verification and open failures (code HEAD `1f31d78`)
 
 ### Dependency advisory update (fixed by `fb68491`)
 
@@ -1849,39 +1879,85 @@ This stale-snapshot overwrite did not exist before the H5/H6 commits. Before H6
 (`2c58937`), quit did not flush a captured download snapshot. H6 and H5 introduced
 shutdown-time snapshot flushing that captured entries before shutdown.
 
+### N1 setup VPN recheck fix (fixed by `1f31d78`)
+
+Commit `1f31d78` (`fix(playr): recheck VPN during torrent download setup`) closes the
+setup window before the post-setup VPN monitor starts. `download/torrent.rs` passes
+`&params.vpn` into `DownloadSetupOptions`. `embedded/session/start/download.rs` checks
+`VpnWatch::recheck()` at setup start, after the metadata probe, before and after torrent
+add, immediately after the existing `cfg(test)` download test hook, and before returning.
+Rate-limited `VpnWatch::recheck_due` ticks run during probe, add, and
+`wait_until_initialized` metadata awaits. `embedded/session/start/helpers.rs` tick
+callbacks return `Result<()>` and propagate errors. `embedded/session/start/probe.rs`
+adds `probe_torrent_with_cancel_and_tick`, and playback probe behavior is unchanged.
+
+On VPN loss, setup returns the VPN error. The existing `run_worker` setup failure path
+stops the session and runtime, removes the session directory, and marks the download
+`Failed` with the VPN error. The monitor never starts. Existing partial-output preservation
+on setup failure remains, and the regression test asserts no completed output exists. The
+post-setup monitor keeps its 2 s recheck cadence. Manual no-VPN `Unprotected` sessions keep
+the no-probe behavior: `recheck()` returns `Ok` and `recheck_due` returns `None`.
+
+Regression test:
+`download::tests::torrent_tests::vpn_loss_during_download_setup_fails_before_monitor` in
+`crates/playr/src/download/tests.rs`. The test covers `VpnPolicy::Required` and
+`VpnPolicy::AllowNoVpn`; both start `Protected` with a connected `TestVpnGate`. It uses
+the existing `download_test_hook` after torrent add and a slow loopback download. It
+disconnects the gate, releases the hook, and asserts the final state is `Failed` with
+`VPN not detected`. Snapshots never include `Downloading`, `Seeding`, or `Completed`, no
+session directories remain, and no completed output file exists.
+
+Before the fix the test failed with
+`panicked at crates/playr/src/download/tests.rs:1745:13: VPN loss during setup must fail before monitor states: [Resolving, Downloading, ... Failed ...]`
+and `0 passed; 1 failed` after 3.11 s. After the fix it passed (`1 passed; 0 failed`) in
+about 3.16 s. Existing
+`stop_and_cancel_during_initialize_have_distinct_partial_cleanup` and allow-no-VPN tests
+pass, including `allow_no_vpn_without_vpn_download_starts_unprotected_and_completes`.
+
 ### Matrix results
 
-Full matrix on code HEAD `149652e` with rustc 1.101.0. All items below PASS:
+Full matrix on code HEAD `1f31d78` with rustc 1.101.0. All items below PASS:
 
 - `cargo fmt --all -- --check`.
 - All 8 Clippy variants pass with `-D warnings`: `playr` all, no-default, frontend-api, and
   no-default+frontend-api; `vistora` default, vistora-tests, native-player, and
   native-player+vistora-tests.
-- Playr tests: 707 lib, 117 CLI, and 7 doc. Playr lib variants: 650, 707, and 650.
+- Playr tests: 708 lib, 117 CLI, and 7 doc. Playr lib variants: 650, 708, and 650.
 - VISTORA libs: default 1650 passed and 1 ignored; `vistora-tests` 1940 passed and 1
   ignored; `native-player` 1780 passed and 1 ignored; `native-player,vistora-tests` 2071
   passed and 1 ignored.
-- UI suites: `vistora_e2e` 97 passed in 404.57 s; `vistora_player_fallback` 1 test;
+- UI suites: `vistora_e2e` 97 passed in 401.07 s; `vistora_player_fallback` 1 test;
   `vistora_embedded_open` 1 test in the default build and 1 test in `native-player`.
 - `cargo deny check` passes advisories, bans, licenses, and sources with no warning.
 - `generate_third_party_notices.py --check` passes.
 - GPUI dependency isolation finds no leaked crates.
 - Architecture guard: 761 files, 0 violations, and 40 self-tests.
-- Size budget: 866 files and 6266 functions, baseline unchanged, and 27 self-tests.
+- Size budget: 866 files and 6268 functions, up from 6266; baseline unchanged at 0 files
+  and 3 functions, and 27 self-tests.
 - `git diff --check` passes. The working tree is clean except untracked `temp/`. No push.
   The branch is ahead of origin.
 
 An earlier matrix attempt used stale `playr` test snapshot binaries that pointed at a
-deleted temporary worktree. `cargo clean -p playr` rebuilt the current tree, and the final
-full matrix above passed. This was not a code issue.
+deleted temporary worktree. `cargo clean -p playr` rebuilt the tree, and the full matrix
+passed after the rebuild. This was not a code issue.
 
 Observed flake: one earlier full `vistora_e2e` run failed at
 `library::home::search::home_search_local_flow` on the Harbor poster label assertion
 (line 66). An isolated rerun passed, a full `vistora_e2e` rerun passed 97 of 97 tests in
-435.09 s, and the latest matrix run passed 97 of 97 tests in 404.57 s. Keep this recorded
-as an observed one-off flake; no code change addresses it.
+435.09 s, and the full matrix runs at `149652e` and `1f31d78` passed 97 of 97 tests in
+404.57 s and 401.07 s. Keep this recorded as an observed one-off flake; no code change
+addresses it.
 
-### Optional no-VPN verification (code HEAD `149652e`)
+Observed one-off flake: the first full matrix attempt on `1f31d78` failed
+`app_downloads::tests::quit_awaits_download_shutdown_and_saves_entries` at
+`crates/vistora/src/app_downloads/tests.rs:634`. The assertion expected a quit request
+count of 1. The failure was in the `vistora-tests` lib variant. An isolated rerun passed,
+and the second full matrix passed `vistora-tests` with 1940 passed and 1 ignored plus all
+other suites. The test uses fake handles and is unrelated to the N1 fix. Keep this
+recorded as an observed one-off flake alongside the `home_search_local_flow` flake; no
+code change addresses it.
+
+### Optional no-VPN verification (code HEAD `1f31d78`)
 
 - Commits on `chore/maintainability-pass` (not pushed): `c0aba8b`
   `feat(playr): resolve per-session VPN protection`; `5bfd9e4`
@@ -1892,9 +1968,10 @@ as an observed one-off flake; no code change addresses it.
   `test(vistora): require VPN for automatic restore seeding in e2e`; `149652e`
   `fix(vistora): keep header navigation usable with No VPN badge`; `ee54d5f`
   `docs: document optional no-VPN torrents and gate limits`.
-- Test evidence: the full matrix above passes at code HEAD `149652e`. Playr covers
-  playback, download, seed, and share paths, default blocked, manual opt-in, probe failure,
-  VPN loss, and unprotected sessions staying unprotected. VISTORA covers default, opt-in,
+- Test evidence: the full matrix above passes at code HEAD `1f31d78`, including the N1
+  setup recheck fix. Playr covers playback, download, seed, and share paths, default
+  blocked, manual opt-in, probe failure, VPN loss during setup and session lifetime, and
+  unprotected sessions staying unprotected. VISTORA covers default, opt-in,
   opt-out, VPN loss, profile isolation, and manual versus automatic starts; UI dialog copy,
   accessibility, indicators, and opt-out; e2e manual share opt-in and VPN-gated automatic
   restore seeding; and header layout at 1280.
@@ -1965,18 +2042,21 @@ Live checks on the updated dependencies at `fb68491`:
   wait on the user; WebView live/audio/suspend/GUI torrent, download and profile click-through
   remain manual; Linux D-Bus tray, display sleep inhibition during live playback, and
   portal-backed notifications, file chooser, URI, color scheme, and power profile behavior
-  remain UNTESTED). Stage 2b finding N1 remains open (N2 was fixed by `7016563`, N3 by
-  `e1f74e9`). Stage 3c findings 3c-3 (cleanup-failure part) and 3c-4, Stage 3f findings
-  3f-1 to 3f-4, Stage 5 FR-1 to FR-11, and remaining Stage 0 findings (M1-M14 and L1-L14;
-  L9 help-text portion fixed) remain unfixed per START.md and await approval. H1, H2, H3,
-  and H4 were fixed separately on 2026-12-28. H5 (`d9efa19`), H6 (`2c58937`), N2
-  (`7016563`), and Stage 3c findings 3c-1 (`5c904e9`) and 3c-2 (`85659d4`) were fixed on
-  2026-12-29. The lifecycle persistence fix (`9d69f14`, 2026-12-30) makes the four tests
-  from `f604344` pass unchanged. N3 (`e1f74e9`) was fixed on 2026-12-30. Full matrix and
-  review evidence are recorded under H5 and H6 in the
-  Stage 0 findings and under Verification and open failures above. The dependency advisory
-  update is fixed by `fb68491` (`zbus` 5.19.2 and 6.10.0, `zvariant` 5.15.2);
-  `cargo deny check` passes advisories, bans, licenses, and sources with no warning, and
-  `RUSTSEC-2026-0293` is the remaining dated advisory exception. The stage plan ends after
-  Stage 5; remaining work is the open approvals, the macOS/Windows manual runs, and the
-  untested Linux D-Bus items above.
+  remain UNTESTED). Stage 2b findings N1 (`1f31d78`), N2 (`7016563`), and N3 (`e1f74e9`)
+  are fixed; no Stage 2b findings remain open. Stage 3c findings 3c-3 (cleanup-failure
+  part) and 3c-4, Stage 3f findings 3f-1 to 3f-4, Stage 5 FR-1 to FR-11, and remaining
+  Stage 0 findings (M1-M14 and L1-L14; L9 help-text portion fixed) remain unfixed per
+  START.md and await approval. H1, H2, H3, and H4 were fixed separately on 2026-12-28. H5
+  (`d9efa19`), H6 (`2c58937`), N2 (`7016563`), and Stage 3c findings 3c-1 (`5c904e9`) and
+  3c-2 (`85659d4`) were fixed on 2026-12-29. The lifecycle persistence fix (`9d69f14`,
+  2026-12-30) makes the four tests from `f604344` pass unchanged. N3 (`e1f74e9`) and N1
+  (`1f31d78`) were fixed on 2026-12-30; the N1 fix closes the last open Stage 2b finding.
+  Full matrix and review evidence are recorded under H5 and H6 in the Stage 0 findings and
+  under Verification and open failures above. The one-off
+  `quit_awaits_download_shutdown_and_saves_entries` test flake observed during the
+  `1f31d78` matrix is recorded under Verification alongside the
+  `home_search_local_flow` flake. The dependency advisory update is fixed by `fb68491`
+  (`zbus` 5.19.2 and 6.10.0, `zvariant` 5.15.2); `cargo deny check` passes advisories,
+  bans, licenses, and sources with no warning, and `RUSTSEC-2026-0293` is the remaining
+  dated advisory exception. The stage plan ends after Stage 5; remaining work is the open
+  approvals, the macOS/Windows manual runs, and the untested Linux D-Bus items above.
