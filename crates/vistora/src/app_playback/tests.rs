@@ -122,7 +122,7 @@ fn serve_failure_message_maps_vpn_gate_without_cli_bypass_flags() {
         let failure = ServeFailure::vpn_down(safe_detail);
         let message = serve_failure_message("NCIS", &failure);
         assert!(
-            message.contains("VPN is not connected (or is not your default route)"),
+            message.contains("VPN not detected (or not your default route)"),
             "{message:?}"
         );
         assert!(message.contains("Connect your VPN"), "{message:?}");
@@ -144,7 +144,7 @@ fn serve_failure_message_maps_vpn_gate_without_cli_bypass_flags() {
         let failure = ServeFailure::vpn_down(unsafe_detail);
         let message = serve_failure_message("NCIS", &failure);
         assert!(
-            message.contains("VPN is not connected (or is not your default route)"),
+            message.contains("VPN not detected (or not your default route)"),
             "{message:?}"
         );
         assert!(message.contains("Connect your VPN"), "{message:?}");
@@ -180,7 +180,7 @@ fn serve_failure_message_other_kind_ignores_reserved_phrases() {
         "Couldn’t start “Film”: video file \"Film.mkv\" is too large; \
          vpn is not connected; no match for \"Film\""
     );
-    assert!(!message.contains("VPN is not connected"), "{message}");
+    assert!(!message.contains("VPN not detected"), "{message}");
     assert!(!message.contains("No playable source"), "{message}");
     assert!(!message.contains("streaming limit"), "{message}");
 }
@@ -417,13 +417,9 @@ fn vpn_failure_outcome_surfaces_error_without_retrying(cx: &mut gpui_kit::TestAp
             "failed serve does not retry"
         );
         let status = view.status.as_ref().expect("failure status");
-        assert!(
-            status.text.contains("VPN is not connected"),
-            "{}",
-            status.text
-        );
+        assert!(status.text.contains("VPN not detected"), "{}", status.text);
         let note = view.player_ctl.ui.error_note.as_deref().unwrap_or_default();
-        assert!(note.contains("VPN is not connected"), "{note}");
+        assert!(note.contains("VPN not detected"), "{note}");
         assert_eq!(note, status.text);
         assert!(view.player_ctl.ui.error_note.is_some());
     });

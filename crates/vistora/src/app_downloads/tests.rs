@@ -1704,6 +1704,12 @@ fn profile_switch_stops_unprotected_handles_and_isolates_opt_in(cx: &mut TestApp
         settings_service::load(&profile_a_ctx).allow_torrents_without_vpn,
         "profile A opt-in is saved"
     );
+    cx.update(|cx| {
+        assert!(
+            harness.view.read(cx).no_vpn_indicator_visible(),
+            "profile A shows the No VPN indicator while unprotected work is active"
+        );
+    });
     let runtime = cx.update(|cx| harness.view.read(cx).downloads_runtime.clone());
     let mut restart = cx.expect_restart();
     request_profile_switch(&harness, cx);
@@ -1760,6 +1766,10 @@ fn profile_switch_stops_unprotected_handles_and_isolates_opt_in(cx: &mut TestApp
         assert!(view.downloads_ctl.unprotected_entries.is_empty());
         assert!(view.downloads_ctl.unprotected_shares.is_empty());
         assert_eq!(view.downloads_runtime.active_ids(), Vec::<String>::new());
+        assert!(
+            !view.no_vpn_indicator_visible(),
+            "profile B clears the No VPN indicator after the profile switch"
+        );
     });
 
     let mut back_restart = cx.expect_restart();

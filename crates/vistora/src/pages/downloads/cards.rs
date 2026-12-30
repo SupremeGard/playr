@@ -9,6 +9,7 @@ use gpui_kit::{
     relative, rems,
 };
 
+use crate::components::no_vpn::no_vpn_badge;
 use crate::components::poster_card::{
     OVERLAY_BACKDROP_ALPHA, POSTER_HEIGHT_FACTOR, POSTER_WIDTH_REMS, artwork_scrim,
 };
@@ -389,6 +390,7 @@ fn meta_line(entry: &DownloadEntry) -> String {
 fn download_caption(
     entry: &DownloadEntry,
     status_line: String,
+    unprotected: bool,
     on_action: &ActionHandler,
     cx: &mut App,
 ) -> AnyElement {
@@ -417,21 +419,28 @@ fn download_caption(
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .child(meta_line(entry)),
-        )
-        .child(
-            div()
-                .id(format!("download-status-{}", entry.id))
-                .role(Role::Status)
-                .aria_label(status_line.clone())
-                .test_support()
-                .w_full()
-                .min_w_0()
-                .text_size(rems(0.8125))
-                .text_color(status_color(&entry.status, cx))
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(status_line),
         );
+    if unprotected {
+        caption = caption.child(h_flex().w_full().min_w_0().child(no_vpn_badge(
+            format!("download-no-vpn-{}", entry.id),
+            Role::Status,
+            cx,
+        )));
+    }
+    caption = caption.child(
+        div()
+            .id(format!("download-status-{}", entry.id))
+            .role(Role::Status)
+            .aria_label(status_line.clone())
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .text_size(rems(0.8125))
+            .text_color(status_color(&entry.status, cx))
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(status_line),
+    );
     if let Some(prompt) = seeding_prompt(entry, on_action, cx) {
         caption = caption.child(prompt);
     }
@@ -442,6 +451,7 @@ fn download_caption(
 
 pub(super) fn download_card(
     entry: &DownloadEntry,
+    unprotected: bool,
     on_action: &ActionHandler,
     cx: &mut App,
 ) -> AnyElement {
@@ -456,6 +466,12 @@ pub(super) fn download_card(
         .min_w_0()
         .gap(rems(0.5))
         .child(download_artwork(entry, cx))
-        .child(download_caption(entry, status_line, on_action, cx))
+        .child(download_caption(
+            entry,
+            status_line,
+            unprotected,
+            on_action,
+            cx,
+        ))
         .into_any_element()
 }

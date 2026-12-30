@@ -73,6 +73,7 @@ pub(crate) struct AudioEffectsInputs {
 pub(crate) struct PlayerPresentation {
     pub(crate) backdrop: VideoBackdrop,
     pub(crate) control_density: PlayerControlDensity,
+    pub(crate) no_vpn: bool,
     pub(crate) chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) page_height: Rc<Cell<Option<Pixels>>>,
     pub(crate) seek_bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,

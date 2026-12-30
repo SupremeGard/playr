@@ -192,7 +192,7 @@ pub(super) fn tv_play_pending_failed_and_retry_flow(
         let ui = state.player_state();
         assert!(!ui.buffering, "failed serve is not stuck buffering");
         let note = ui.error_note.as_deref().unwrap_or("");
-        assert!(note.contains("VPN is not connected"), "note: {note:?}");
+        assert!(note.contains("VPN not detected"), "note: {note:?}");
         assert!(note.contains("not your default route"), "note: {note:?}");
         assert!(note.contains("Connect your VPN"), "note: {note:?}");
         assert!(note.contains("Settings → VPN interface"), "note: {note:?}");

@@ -38,6 +38,7 @@ use super::services::downloads_service::DownloadRuntime;
 use super::services::playback_decision::FallbackReason;
 #[cfg(test)]
 use super::services::remux_service;
+use super::services::settings_service::VpnProtection;
 use super::services::system_integration::SystemIntegration;
 use super::state::collections_state::CollectionsState;
 use super::state::details_state::DetailsState;
@@ -67,6 +68,7 @@ pub struct VistoraView {
     pub(crate) avatar_focus: FocusHandle,
     pub(crate) profile_menu_focus: FocusHandle,
     pub(crate) details_back_focus: FocusHandle,
+    pub(crate) allow_no_vpn_focus: FocusHandle,
     pub(crate) navigation: NavigationHistory,
     pub(crate) env_reduce_motion: bool,
     pub(crate) system_reduce_motion: bool,
@@ -166,6 +168,7 @@ impl VistoraView {
                 viewport_width: inputs.viewport_width,
                 search_focused: inputs.search_focused,
                 profile_menu_open: self.palette_ctl.profile_menu_open,
+                no_vpn: self.no_vpn_indicator_visible(),
                 avatar_focus: &self.avatar_focus,
             },
             Rc::clone(&inputs.on_select),
@@ -246,6 +249,27 @@ impl VistoraView {
     pub(crate) fn has_tmdb_key_snapshot(&self) -> bool {
         self.profile_ctx().is_some() && self.settings_ctl.has_tmdb_key_snapshot()
     }
+
+    #[must_use]
+    pub(crate) fn has_active_unprotected_torrents(&self) -> bool {
+        !self.downloads_ctl.unprotected_entries.is_empty()
+            || !self.downloads_ctl.unprotected_shares.is_empty()
+            || matches!(
+                self.player_ctl.served_vpn_protection,
+                Some(VpnProtection::Unprotected)
+            )
+    }
+
+    #[must_use]
+    pub(crate) fn no_vpn_indicator_visible(&self) -> bool {
+        self.has_active_unprotected_torrents()
+            || (self.settings_ctl.settings.allow_torrents_without_vpn
+                && self
+                    .details_ctl
+                    .diagnostics
+                    .as_ref()
+                    .is_some_and(|diagnostics| !diagnostics.vpn_connected))
+    }
 }
 
 struct HeaderChromeInputs {
@@ -298,6 +322,7 @@ pub(crate) struct PageHandlers {
     pub(crate) hash_duplicate_action: pages::library::RescanHandler,
     pub(crate) toggle_hash_setting: pages::settings::SettingsHandler,
     pub(crate) toggle_torrent_discovery: pages::settings::SettingsHandler,
+    pub(crate) toggle_allow_no_vpn: pages::settings::SettingsHandler,
     pub(crate) set_watchlist_tab: pages::watchlist::SetTabHandler,
     pub(crate) toggle_explore_filters: pages::explore::ToggleFiltersHandler,
     pub(crate) select_page: components::sidebar::SelectHandler,

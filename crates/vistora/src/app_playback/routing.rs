@@ -56,7 +56,7 @@ pub(super) fn serve_failure_message(title: &str, failure: &ServeFailure) -> Stri
             let detail =
                 safe_vpn_detail(&failure.error).map_or_default(|detail| format!(" ({detail})"));
             format!(
-                "VPN is not connected (or is not your default route), so “{title}” can’t be streamed securely{detail}. \
+                "VPN not detected (or not your default route), so “{title}” can’t be streamed securely{detail}. \
                  Connect your VPN and make it the default route (Settings → VPN interface), then try again."
             )
         }

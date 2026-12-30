@@ -28,15 +28,8 @@ impl VistoraView {
         self.settings_ctl.torrent_vpn_policy(intent)
     }
 
-    #[cfg_attr(
-        not(all(test, feature = "vistora-tests")),
-        expect(
-            dead_code,
-            reason = "the follow-up settings UI wires this toggle; covered by unit tests"
-        )
-    )]
     pub(crate) fn set_allow_torrents_without_vpn(&mut self, allow: bool, cx: &mut Context<Self>) {
-        if self.profiles_ctl.writes_blocked() {
+        if self.profiles_ctl.writes_blocked() || self.profiles_ctl.pin_locked() {
             return;
         }
         let changed = self.settings_ctl.settings.allow_torrents_without_vpn != allow;
@@ -50,13 +43,6 @@ impl VistoraView {
         cx.notify();
     }
 
-    #[cfg_attr(
-        not(all(test, feature = "vistora-tests")),
-        expect(
-            dead_code,
-            reason = "the follow-up settings UI wires the opt-out toggle; covered by unit tests"
-        )
-    )]
     fn stop_unprotected_torrent_activity(&mut self, cx: &mut Context<Self>) {
         let mut downloads_changed = self.stop_unprotected_downloads();
         downloads_changed |= self.stop_unprotected_seeds();
@@ -73,13 +59,6 @@ impl VistoraView {
         cx.notify();
     }
 
-    #[cfg_attr(
-        not(all(test, feature = "vistora-tests")),
-        expect(
-            dead_code,
-            reason = "the follow-up settings UI wires the opt-out toggle; covered by unit tests"
-        )
-    )]
     fn stop_unprotected_downloads(&mut self) -> bool {
         let ids = self.downloads_runtime.unprotected_active_ids();
         let mut changed = false;
@@ -97,13 +76,6 @@ impl VistoraView {
         changed
     }
 
-    #[cfg_attr(
-        not(all(test, feature = "vistora-tests")),
-        expect(
-            dead_code,
-            reason = "the follow-up settings UI wires the opt-out toggle; covered by unit tests"
-        )
-    )]
     fn stop_unprotected_seeds(&mut self) -> bool {
         let ids = self.downloads_runtime.unprotected_seed_ids();
         let mut changed = false;
@@ -125,13 +97,6 @@ impl VistoraView {
         changed
     }
 
-    #[cfg_attr(
-        not(all(test, feature = "vistora-tests")),
-        expect(
-            dead_code,
-            reason = "the follow-up settings UI wires the opt-out toggle; covered by unit tests"
-        )
-    )]
     fn stop_unprotected_shares(&mut self) -> bool {
         let ids = self.downloads_runtime.unprotected_share_ids();
         let profile_ctx = self.profile_ctx().cloned();

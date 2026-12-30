@@ -6,6 +6,7 @@ pub(crate) mod filter_bar;
 pub(crate) mod hero;
 pub(crate) mod mobile_tabs;
 pub(crate) mod nav;
+pub(crate) mod no_vpn;
 pub(crate) mod page_chrome;
 pub(crate) mod poster_card;
 pub(crate) mod poster_row;

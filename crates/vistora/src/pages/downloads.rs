@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
@@ -6,12 +7,14 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, rems,
 };
 
 use crate::components::controls::primary_button;
+use crate::components::no_vpn::no_vpn_badge;
 use crate::components::states::empty_state_with_icon;
 use crate::services::downloads_service::{SeedingPolicy, ShareState};
 use crate::state::downloads_state::{DownloadEntry, ExportDialog, RemoveConfirm, ShareEntry};
@@ -60,6 +63,8 @@ pub(crate) type ActionHandler = Rc<dyn Fn(DownloadAction, &mut Window, &mut App)
 pub(crate) struct DownloadsRenderInputs<'a> {
     pub(crate) entries: &'a [DownloadEntry],
     pub(crate) shares: &'a [ShareEntry],
+    pub(crate) unprotected_entries: &'a HashSet<String>,
+    pub(crate) unprotected_shares: &'a HashSet<String>,
     pub(crate) add_input: &'a Entity<InputState>,
     pub(crate) share_input: &'a Entity<InputState>,
     pub(crate) export_input: &'a Entity<InputState>,
@@ -106,7 +111,13 @@ pub(crate) fn render(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl I
                     .items_start()
                     .gap_3()
                     .children(chunk.iter().map(|entry| {
-                        download_card(entry, &inputs.on_action, cx).into_any_element()
+                        download_card(
+                            entry,
+                            inputs.unprotected_entries.contains(&entry.id),
+                            &inputs.on_action,
+                            cx,
+                        )
+                        .into_any_element()
                     }))
                     .into_any_element()
             })
@@ -743,15 +754,23 @@ fn shares_section(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl Into
                 .text_color(cx.theme().foreground)
                 .child("Sharing"),
         )
-        .children(
-            inputs
-                .shares
-                .iter()
-                .map(|share| share_row(share, &inputs.on_action, cx).into_any_element()),
-        )
+        .children(inputs.shares.iter().map(|share| {
+            share_row(
+                share,
+                inputs.unprotected_shares.contains(&share.id),
+                &inputs.on_action,
+                cx,
+            )
+            .into_any_element()
+        }))
 }
 
-fn share_row(share: &ShareEntry, on_action: &ActionHandler, cx: &mut App) -> impl IntoElement {
+fn share_row(
+    share: &ShareEntry,
+    unprotected: bool,
+    on_action: &ActionHandler,
+    cx: &mut App,
+) -> impl IntoElement {
     let status_line = share_status_text(&share.progress);
     let magnet_label = format!("Magnet for {}", share.name);
     v_flex()
@@ -790,7 +809,14 @@ fn share_row(share: &ShareEntry, on_action: &ActionHandler, cx: &mut App) -> imp
                         .text_xs()
                         .text_color(cx.theme().primary)
                         .child(share_state_label(share.progress.state)),
-                ),
+                )
+                .when(unprotected, |this| {
+                    this.child(no_vpn_badge(
+                        format!("share-no-vpn-{}", share.id),
+                        Role::Status,
+                        cx,
+                    ))
+                }),
         )
         .child(
             div()

@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
 use gpui_kit::Entity;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::ButtonVariant;
 
 use super::super::app::VistoraView;
 use super::super::app_helpers::toggle_autoplay_next_episode;
@@ -322,6 +324,56 @@ fn subtitle_style_handler(
             apply(&mut style);
             view.settings_ctl.apply_subtitle_style_pref(style);
             cx.notify();
+        });
+    })
+}
+
+pub(super) fn build_allow_no_vpn_handler(
+    entity: &Entity<VistoraView>,
+) -> pages::settings::SettingsHandler {
+    let entity = entity.clone();
+    Rc::new(move |window, cx| {
+        let blocked = {
+            let view = entity.read(cx);
+            view.profiles_ctl.writes_blocked() || view.profiles_ctl.pin_locked()
+        };
+        if blocked {
+            return;
+        }
+        if entity
+            .read(cx)
+            .settings_ctl
+            .settings
+            .allow_torrents_without_vpn
+        {
+            entity.update(cx, |view, cx| {
+                view.set_allow_torrents_without_vpn(false, cx);
+            });
+            return;
+        }
+        let focus = entity.read(cx).allow_no_vpn_focus.clone();
+        focus.focus(window, cx);
+        let confirm_entity = entity.clone();
+        let trigger_focus = focus.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let on_ok_entity = confirm_entity.clone();
+            let on_close_focus = trigger_focus.clone();
+            alert
+                .confirm()
+                .title(pages::settings::ALLOW_WITHOUT_VPN_TITLE)
+                .description(pages::settings::ALLOW_WITHOUT_VPN_BODY)
+                .ok_text(pages::settings::ALLOW_WITHOUT_VPN_CONFIRM)
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text("Cancel")
+                .on_ok(move |_, _, cx| {
+                    on_ok_entity.update(cx, |view, cx| {
+                        view.set_allow_torrents_without_vpn(true, cx);
+                    });
+                    true
+                })
+                .on_close(move |_, window, cx| {
+                    on_close_focus.focus(window, cx);
+                })
         });
     })
 }

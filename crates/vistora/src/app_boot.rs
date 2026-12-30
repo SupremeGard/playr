@@ -71,6 +71,7 @@ struct ViewAssembly {
     avatar_focus: FocusHandle,
     profile_menu_focus: FocusHandle,
     details_back_focus: FocusHandle,
+    allow_no_vpn_focus: FocusHandle,
     shortcuts_overlay_focus: FocusHandle,
     system_integration: SystemIntegration,
 }
@@ -195,6 +196,7 @@ impl VistoraView {
                 avatar_focus: cx.focus_handle().tab_stop(true),
                 profile_menu_focus: cx.focus_handle().tab_stop(true),
                 details_back_focus: cx.focus_handle().tab_stop(true),
+                allow_no_vpn_focus: cx.focus_handle().tab_stop(true),
                 shortcuts_overlay_focus: cx.focus_handle().tab_stop(true),
                 system_integration,
             },
@@ -330,6 +332,7 @@ impl VistoraView {
             avatar_focus,
             profile_menu_focus,
             details_back_focus,
+            allow_no_vpn_focus,
             shortcuts_overlay_focus,
             system_integration,
         } = assembly;
@@ -357,6 +360,7 @@ impl VistoraView {
             avatar_focus,
             profile_menu_focus,
             details_back_focus,
+            allow_no_vpn_focus,
             navigation: NavigationHistory::new(),
             env_reduce_motion,
             system_reduce_motion,

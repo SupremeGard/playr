@@ -8,6 +8,7 @@ use gpui_kit::{
     div, point, px, rems,
 };
 
+use crate::components::no_vpn::no_vpn_badge;
 use crate::pages::player::{
     PlayerControlDensity, PlayerHandler, PlayerOverlayPresentation, PlayerPresentation,
     PlayerSeekPreviewCard,
@@ -194,6 +195,13 @@ pub(crate) fn control_bar(
         .px(horizontal)
         .py(vertical)
         .gap_2();
+    if presentation.no_vpn {
+        card = card.child(h_flex().w_full().items_center().child(no_vpn_badge(
+            "player-no-vpn",
+            Role::Status,
+            cx,
+        )));
+    }
     card = card.child(seek_bar(
         state,
         on_command,

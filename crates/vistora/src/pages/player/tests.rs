@@ -104,6 +104,7 @@ impl Render for PlayerClipView {
             PlayerPresentation {
                 backdrop: VideoBackdrop::Paint,
                 control_density: PlayerControlDensity::Regular,
+                no_vpn: false,
                 chrome_bounds: Rc::clone(&self.chrome_bounds),
                 page_height: Rc::new(Cell::new(None)),
                 seek_bar_bounds: Rc::new(Cell::new(None)),
@@ -210,6 +211,7 @@ impl Render for MenuHarness {
             PlayerPresentation {
                 backdrop: VideoBackdrop::Paint,
                 control_density: PlayerControlDensity::Regular,
+                no_vpn: false,
                 chrome_bounds: Rc::clone(&self.chrome_bounds),
                 page_height: Rc::clone(&self.page_height),
                 seek_bar_bounds: Rc::new(Cell::new(None)),
@@ -3213,6 +3215,7 @@ impl Render for PreviewHarness {
             PlayerPresentation {
                 backdrop: VideoBackdrop::Paint,
                 control_density: PlayerControlDensity::Regular,
+                no_vpn: false,
                 chrome_bounds: Rc::clone(&self.chrome_bounds),
                 page_height: Rc::clone(&self.page_height),
                 seek_bar_bounds: Rc::clone(&self.seek_bar_bounds),

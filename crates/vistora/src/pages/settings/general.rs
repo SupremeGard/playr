@@ -3,10 +3,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
-    App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, ScrollAnchor,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
+    App, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    ScrollAnchor, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, rems,
 };
 
+use crate::components::no_vpn::no_vpn_badge;
 use crate::services::diagnostics_service::{Diagnostics, adult_blocking_status};
 use crate::services::settings_service::DiscoveryMode;
 use crate::services::settings_service::UserSettings;
@@ -17,22 +18,26 @@ use super::section;
 
 pub(super) const LIBRARY_HELP: &str = "Library folders are separated by “;” and override PLAYR_LIBRARY while set. Content hashing for duplicate candidates is off by default; when turned on, the Library duplicates view can hash same-size candidate files by SHA-256 in the background (never during playback) to verify exact duplicates. Hashing is grouping only \u{2014} no file is ever deleted, moved, or changed.";
 pub(super) const DISCOVERY_HELP: &str = "The TMDB API key (free at themoviedb.org) enables trending rows, ratings, cast and poster enrichment; it is stored in plaintext in vistora-settings.json — the TMDB_API_KEY environment variable works too, and a saved key here wins over it.";
-pub(super) const NETWORK_HELP: &str = "A custom yt-dlp binary disables the managed-copy fallback. VPN interface: adapter name or part of it, matched case-insensitively with spaces and punctuation ignored (exact, or a prefix/suffix of 3+ characters); blank auto-detects tun*/wg* and known desktop VPN adapters (Surfshark/Nord/Mullvad/…, plus Tailscale). Torrent traffic is gated on active-route verification: a matching tunnel must be Up and be your default route for active egress traffic; a VPN tunnel that is Up but not your default route is refused. Torrent discovery defaults to Public (fallback public trackers, DHT, LSD, UPnP, and TCP+uTP); Local only binds loopback, drops public trackers/DHT/UPnP and DHT state, and uses only explicit loopback peers or loopback trackers. Completed torrent seeding defaults to Ask: downloads stop after completion and wait for Seed or Stop seeding; Always keeps seeding, Off stops seeding immediately. Explicit shares always keep seeding until stopped. Transfer limits use 256 KB/s steps from Unlimited up to 32 MB/s and apply live to active transfers and shares.";
+pub(super) const NETWORK_HELP: &str = "A custom yt-dlp binary disables the managed-copy fallback. VPN interface: adapter name or part of it, matched case-insensitively with spaces and punctuation ignored (exact, or a prefix/suffix of 3+ characters); blank auto-detects tun*/wg* and known desktop VPN adapters (Surfshark/Nord/Mullvad/…, plus Tailscale). Torrent traffic is gated on active-route verification: a matching tunnel must be Up and be your default route for active egress traffic; a VPN tunnel that is Up but not your default route is refused. Detection probes fixed public addresses in the main IPv4/IPv6 route table; it is not per-destination enforcement, split-tunnel VPNs may fail detection or leak non-probe traffic, and DNS resolver traffic is not checked and can leak even when route probes pass. Allow torrents without VPN defaults to Off: while On, manual torrent plays, downloads, shares and seeding may run without a VPN and other people in the torrent can see your IP address; turning it Off stops active torrents without a VPN immediately. Automatic starts (auto-resume, auto-seeding, and next-episode/up-next autoplay) still require VPN even with this setting On. Torrent discovery defaults to Public (fallback public trackers, DHT, LSD, UPnP, and TCP+uTP); Local only binds loopback, drops public trackers/DHT/UPnP and DHT state, and uses only explicit loopback peers or loopback trackers. Completed torrent seeding defaults to Ask: downloads stop after completion and wait for Seed or Stop seeding; Always keeps seeding, Off stops seeding immediately. Explicit shares always keep seeding until stopped. Transfer limits use 256 KB/s steps from Unlimited up to 32 MB/s and apply live to active transfers and shares.";
 pub(super) const SECURITY_HELP: &str = "Adult blocking is always on and cannot be turned off here: adult/porn content is blocked in search, library, history and playback, even when a search asks for it. Only the machine admin can override it via the PLAYR_MODERATION_ADMIN=1 environment variable (for support use); the blocked-source list lives in blocked-sources.txt next to the settings file and is admin-edited. Suspicious titles can be flagged for admin review with “Report adult content” on the details page.";
-pub(super) const DIAGNOSTICS_HELP: &str = "Player detection probes via `sh` on Windows, so “not detected” there can be a false negative; magnet playback stays behind the embedded engine's VPN gate, which verifies every active IPv4/IPv6 egress route uses one matching Up VPN interface rather than interface presence alone (Linux checks the main `/proc` route tables, Windows queries adapters and active routes, and unverified platforms fail closed). VPN probe, query, or parse failures are reported as route check failures instead of a missing VPN. The WebView row reports this session's last integrated-player build outcome (no probe build is attempted for diagnostics) and the torrent row shows live engine stats while a torrent is serving. `playr doctor` prints the core tool and VPN-route checks in the terminal.";
+pub(super) const DIAGNOSTICS_HELP: &str = "Player detection probes via `sh` on Windows, so “not detected” there can be a false negative; magnet playback stays behind the embedded engine's VPN gate, which verifies every active IPv4/IPv6 egress route uses one matching Up VPN interface rather than interface presence alone (Linux checks the main `/proc` route tables, Windows queries adapters and active routes, and unverified platforms fail closed). Detection checks fixed public probe addresses in the main IPv4/IPv6 route table, not per-destination enforcement: split-tunnel VPNs may fail detection or leak non-probe traffic, and DNS resolver traffic is not checked and can leak even when route probes pass. VPN probe, query, or parse failures are reported as route check failures instead of a missing VPN. The WebView row reports this session's last integrated-player build outcome (no probe build is attempted for diagnostics) and the torrent row shows live engine stats while a torrent is serving. `playr doctor` prints the core tool and VPN-route checks in the terminal.";
+
+pub(crate) const ALLOW_WITHOUT_VPN_TITLE: &str = "Allow torrents without VPN?";
+pub(crate) const ALLOW_WITHOUT_VPN_BODY: &str = "Other people in the torrent can see your IP address and associate it with torrents you play, download, seed, or share. If the VPN drops during a torrent where a VPN was detected, Vistora stops it instead of continuing without a VPN.";
+pub(crate) const ALLOW_WITHOUT_VPN_CONFIRM: &str = "Allow without VPN";
 
 fn vpn_status(diag: &Diagnostics) -> String {
     if diag.vpn_connected {
         if let Some(iface) = diag.vpn_route_interface.as_deref() {
-            return format!("Protected via {iface} (active route verified)");
+            return format!("VPN detected via {iface} (active route verified)");
         }
         if !diag.vpn_egress_interfaces.is_empty() {
             return format!(
-                "Protected via {} (active route verified)",
+                "VPN detected via {} (active route verified)",
                 diag.vpn_egress_interfaces.join(", ")
             );
         }
-        return "Protected (active route verified)".to_string();
+        return "VPN detected (active route verified)".to_string();
     }
     let failure = diag
         .vpn_failure
@@ -42,12 +47,12 @@ fn vpn_status(diag: &Diagnostics) -> String {
         return format!("Route check failed ({failure})");
     }
     if diag.vpn_interface_up {
-        format!("Not routed ({failure})")
+        format!("VPN not detected (not routed: {failure})")
     } else if diag.vpn_interfaces.is_empty() {
-        format!("Not detected ({failure})")
+        format!("VPN not detected ({failure})")
     } else {
         format!(
-            "Not detected (Up adapters: {}; {failure})",
+            "VPN not detected (Up adapters: {}; {failure})",
             diag.vpn_interfaces.join(", ")
         )
     }
@@ -150,8 +155,84 @@ pub(super) struct NetworkPanelInputs<'a> {
     pub(super) settings: &'a UserSettings,
     pub(super) ytdlp_input: &'a Entity<InputState>,
     pub(super) vpn_input: &'a Entity<InputState>,
+    pub(super) allow_no_vpn_focus: &'a FocusHandle,
     pub(super) on_toggle_torrent_discovery: SettingsHandler,
+    pub(super) on_toggle_allow_no_vpn: SettingsHandler,
     pub(super) transfer: &'a super::TransferSettingsHandlers,
+}
+
+fn allow_no_vpn_row(
+    allow: bool,
+    focus: &FocusHandle,
+    on_toggle: SettingsHandler,
+    cx: &mut App,
+) -> impl IntoElement {
+    let value = on_off_label(allow);
+    let detail = if allow {
+        "Torrents may run without a VPN. Other people in the torrent can see your IP address."
+    } else {
+        "Off (default). Manual torrent starts need a detected VPN."
+    };
+    let mut row = h_flex()
+        .id("settings-allow-torrents-without-vpn-row")
+        .role(Role::Group)
+        .aria_label("Allow torrents without VPN")
+        .test_support()
+        .flex_wrap()
+        .items_center()
+        .gap_3()
+        .p_3()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w(rems(12.0))
+                .gap_1()
+                .child(
+                    div()
+                        .id("settings-allow-torrents-without-vpn-label")
+                        .role(Role::Label)
+                        .aria_label("Allow torrents without VPN")
+                        .test_support()
+                        .text_sm()
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child("Allow torrents without VPN"),
+                )
+                .child(
+                    div()
+                        .id("settings-allow-torrents-without-vpn-detail")
+                        .role(Role::Status)
+                        .aria_label(detail)
+                        .test_support()
+                        .text_xs()
+                        .text_color(if allow {
+                            cx.theme().danger
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .child(detail),
+                ),
+        )
+        .child(
+            Button::new("settings-allow-torrents-without-vpn")
+                .small()
+                .label(value)
+                .tooltip("Allow torrents without VPN")
+                .track_focus(focus)
+                .on_click(move |_, window, cx| on_toggle(window, cx)),
+        );
+    if allow {
+        row = row.child(no_vpn_badge(
+            "settings-allow-torrents-without-vpn-badge",
+            Role::Status,
+            cx,
+        ));
+    }
+    row
 }
 
 pub(super) fn network_panel(inputs: NetworkPanelInputs<'_>, cx: &mut App) -> impl IntoElement {
@@ -160,7 +241,9 @@ pub(super) fn network_panel(inputs: NetworkPanelInputs<'_>, cx: &mut App) -> imp
         settings,
         ytdlp_input,
         vpn_input,
+        allow_no_vpn_focus,
         on_toggle_torrent_discovery,
+        on_toggle_allow_no_vpn,
         transfer,
     } = inputs;
     section::retained_panel(cx)
@@ -171,6 +254,12 @@ pub(super) fn network_panel(inputs: NetworkPanelInputs<'_>, cx: &mut App) -> imp
         ))
         .child(section::edit_row("yt-dlp binary", ytdlp_input, cx))
         .child(section::edit_row("VPN interface", vpn_input, cx))
+        .child(allow_no_vpn_row(
+            settings.allow_torrents_without_vpn,
+            allow_no_vpn_focus,
+            on_toggle_allow_no_vpn,
+            cx,
+        ))
         .child(section::cycle_row(
             "settings-torrent-discovery",
             "Torrent discovery",
@@ -385,8 +474,41 @@ mod tests {
     fn vpn_status_reports_probe_failure_instead_of_not_detected() {
         let status = vpn_status(&diagnostics(true));
         assert_eq!(status, "Route check failed (could not parse route table)");
-        assert!(!status.contains("Not detected"), "{status}");
+        assert!(!status.contains("not detected"), "{status}");
         let disconnected = vpn_status(&diagnostics(false));
-        assert!(disconnected.starts_with("Not detected ("), "{disconnected}");
+        assert!(
+            disconnected.starts_with("VPN not detected ("),
+            "{disconnected}"
+        );
+        assert!(
+            !disconnected.contains("protected") && !disconnected.contains("Protected"),
+            "{disconnected}"
+        );
+    }
+
+    #[test]
+    fn vpn_status_reports_detected_routes_with_vpn_wording() {
+        let mut connected = diagnostics(false);
+        connected.vpn_connected = true;
+        connected.vpn_route_interface = Some("tun0".to_string());
+        assert_eq!(
+            vpn_status(&connected),
+            "VPN detected via tun0 (active route verified)"
+        );
+        connected.vpn_route_interface = None;
+        connected.vpn_egress_interfaces = vec!["tun0".to_string(), "wg0".to_string()];
+        assert_eq!(
+            vpn_status(&connected),
+            "VPN detected via tun0, wg0 (active route verified)"
+        );
+        connected.vpn_egress_interfaces.clear();
+        assert_eq!(
+            vpn_status(&connected),
+            "VPN detected (active route verified)"
+        );
+        let mut interface_up = diagnostics(false);
+        interface_up.vpn_interface_up = true;
+        let status = vpn_status(&interface_up);
+        assert!(status.starts_with("VPN not detected ("), "{status}");
     }
 }

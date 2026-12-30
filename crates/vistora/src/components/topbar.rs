@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 
 use crate::components::nav::{NavDestination, PRIMARY_NAV, is_active};
+use crate::components::no_vpn::{NO_VPN_BADGE_WIDTH_REMS, no_vpn_badge};
 use crate::components::sidebar::SelectHandler;
 use crate::navigation::Page;
 use crate::services::profile_service::Profile;
@@ -177,6 +178,7 @@ pub(crate) struct HeaderInputs<'a> {
     pub(crate) viewport_width: f32,
     pub(crate) search_focused: bool,
     pub(crate) profile_menu_open: bool,
+    pub(crate) no_vpn: bool,
     pub(crate) avatar_focus: &'a gpui_kit::FocusHandle,
 }
 
@@ -450,11 +452,14 @@ pub(crate) fn render_header(
     cx: &mut App,
 ) -> AnyElement {
     let show_captions = !cx.platform_info().is_mac() && !is_narrow(inputs.viewport_width);
-    let layout = header_layout(
-        inputs.viewport_width,
-        cx.theme().font_size.as_f32(),
-        show_captions,
-    );
+    let font_size_px = cx.theme().font_size.as_f32();
+    let layout = header_layout(inputs.viewport_width, font_size_px, show_captions);
+    let no_vpn_width_px = NO_VPN_BADGE_WIDTH_REMS * font_size_px;
+    let nav_width_px = if inputs.no_vpn {
+        (layout.nav_width_px - no_vpn_width_px - layout.gap_px).max(0.0)
+    } else {
+        layout.nav_width_px
+    };
     let on_logo = on_navigate.clone();
     let on_avatar = on_profile_menu.clone();
 
@@ -467,10 +472,19 @@ pub(crate) fn render_header(
         .px(px(layout.padding_px))
         .overflow_hidden()
         .child(contain_header_button(wordmark(on_logo, cx)))
+        .when(inputs.no_vpn, |this| {
+            this.child(
+                h_flex()
+                    .w(px(no_vpn_width_px))
+                    .flex_none()
+                    .items_center()
+                    .child(no_vpn_badge("header-no-vpn", gpui_kit::Role::Status, cx)),
+            )
+        })
         .when(!layout.narrow, |this| {
             this.child(
                 div()
-                    .w(px(layout.nav_width_px))
+                    .w(px(nav_width_px))
                     .flex_none()
                     .overflow_hidden()
                     .child(

@@ -336,6 +336,8 @@ impl VistoraView {
             &pages::downloads::DownloadsRenderInputs {
                 entries: &self.downloads_ctl.entries,
                 shares: &self.downloads_ctl.shares,
+                unprotected_entries: &self.downloads_ctl.unprotected_entries,
+                unprotected_shares: &self.downloads_ctl.unprotected_shares,
                 add_input: &self.downloads_ctl.add_input,
                 share_input: &self.downloads_ctl.share_input,
                 export_input: &self.downloads_ctl.export_input,

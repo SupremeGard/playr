@@ -23,13 +23,6 @@ impl DownloadRuntime {
             .map(super::super::handles::ShareHandle::vpn_protection)
     }
 
-    #[cfg_attr(
-        not(all(test, feature = "vistora-tests")),
-        expect(
-            dead_code,
-            reason = "opt-out stops unprotected handles through this query; covered by unit tests"
-        )
-    )]
     pub(crate) fn unprotected_active_ids(&self) -> Vec<String> {
         let state = self.lock();
         state
@@ -42,13 +35,6 @@ impl DownloadRuntime {
             .collect()
     }
 
-    #[cfg_attr(
-        not(all(test, feature = "vistora-tests")),
-        expect(
-            dead_code,
-            reason = "opt-out stops unprotected handles through this query; covered by unit tests"
-        )
-    )]
     pub(crate) fn unprotected_seed_ids(&self) -> Vec<String> {
         let state = self.lock();
         state
@@ -59,13 +45,6 @@ impl DownloadRuntime {
             .collect()
     }
 
-    #[cfg_attr(
-        not(all(test, feature = "vistora-tests")),
-        expect(
-            dead_code,
-            reason = "opt-out stops unprotected handles through this query; covered by unit tests"
-        )
-    )]
     pub(crate) fn unprotected_share_ids(&self) -> Vec<String> {
         let state = self.lock();
         state

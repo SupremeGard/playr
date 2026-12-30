@@ -21,6 +21,9 @@ mod shortcuts;
 mod storage;
 
 pub(crate) use accessibility::AccessibilitySettingsHandlers;
+pub(crate) use general::{
+    ALLOW_WITHOUT_VPN_BODY, ALLOW_WITHOUT_VPN_CONFIRM, ALLOW_WITHOUT_VPN_TITLE,
+};
 pub(crate) use pin::{PinGateInputs, PinGateSwitchHandler, render_pin_gate};
 pub(crate) use playback::{
     AudioSettingsHandlers, CaptureSettingsHandlers, PlaybackSettingsHandlers, SubtitleStyleHandlers,
@@ -52,6 +55,7 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) screenshots_folder_input: &'a Entity<InputState>,
     pub(crate) recordings_folder_input: &'a Entity<InputState>,
     pub(crate) vpn_input: &'a Entity<InputState>,
+    pub(crate) allow_no_vpn_focus: &'a gpui_kit::FocusHandle,
     pub(crate) diagnostics: Option<&'a Diagnostics>,
     pub(crate) profiles: &'a ProfilesSection<'a>,
     pub(crate) storage: &'a StorageSection<'a>,
@@ -63,6 +67,7 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) on_playback_settings: PlaybackSettingsHandlers,
     pub(crate) on_toggle_hash_duplicates: SettingsHandler,
     pub(crate) on_toggle_torrent_discovery: SettingsHandler,
+    pub(crate) on_toggle_allow_no_vpn: SettingsHandler,
     pub(crate) on_cycle_subtitle_size: SettingsHandler,
     pub(crate) on_subtitle_delay_down: SettingsHandler,
     pub(crate) on_subtitle_delay_up: SettingsHandler,
@@ -126,7 +131,9 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
                 settings: inputs.settings,
                 ytdlp_input: inputs.ytdlp_input,
                 vpn_input: inputs.vpn_input,
+                allow_no_vpn_focus: inputs.allow_no_vpn_focus,
                 on_toggle_torrent_discovery: inputs.on_toggle_torrent_discovery.clone(),
+                on_toggle_allow_no_vpn: inputs.on_toggle_allow_no_vpn.clone(),
                 transfer: &inputs.on_transfer_settings,
             },
             cx,
@@ -230,6 +237,10 @@ mod tests {
             "active-route verification",
             "not your default route",
             "every active IPv4/IPv6 egress route uses one matching Up VPN interface",
+            "Allow torrents without VPN defaults to Off",
+            "split-tunnel VPNs may fail detection or leak non-probe traffic",
+            "DNS resolver traffic is not checked and can leak even when route probes pass",
+            "Automatic starts (auto-resume, auto-seeding, and next-episode/up-next autoplay) still require VPN even with this setting On",
             "Adult blocking is always on and cannot be turned off here",
             "blocked in search, library, history and playback, even when a search asks for it",
             "PLAYR_MODERATION_ADMIN=1 environment variable (for support use)",
@@ -282,9 +293,19 @@ mod tests {
         assert!(NETWORK_HELP.contains("prefix/suffix of 3+ characters"));
         assert!(NETWORK_HELP.contains("active-route verification"));
         assert!(NETWORK_HELP.contains("not your default route"));
+        assert!(NETWORK_HELP.contains("Allow torrents without VPN defaults to Off"));
+        assert!(NETWORK_HELP.contains("split-tunnel VPNs may fail detection"));
+        assert!(NETWORK_HELP.contains("DNS resolver traffic is not checked"));
+        assert!(NETWORK_HELP.contains("Automatic starts"));
+        assert!(
+            !NETWORK_HELP.contains("Protected") && !NETWORK_HELP.contains("protected"),
+            "VPN help must not claim protection"
+        );
         assert!(SECURITY_HELP.contains("PLAYR_MODERATION_ADMIN=1"));
         assert!(DIAGNOSTICS_HELP.contains("playr doctor"));
         assert!(DIAGNOSTICS_HELP.contains("interface presence alone"));
+        assert!(DIAGNOSTICS_HELP.contains("split-tunnel VPNs may fail detection"));
+        assert!(DIAGNOSTICS_HELP.contains("DNS resolver traffic is not checked"));
     }
 
     #[test]

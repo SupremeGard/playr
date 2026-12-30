@@ -824,7 +824,7 @@ fn assert_completed_row(window: &Window) {
 
 fn assert_failed_row(window: &Window) {
     let id = seed::DOWNLOADS_FAILED_ID;
-    assert_status_label(window, id, "Failed · VPN is not connected");
+    assert_status_label(window, id, "Failed · VPN not detected");
     assert_eq!(
         element_label(window, &format!("download-badge-{id}")),
         Some("Failed".to_string()),

@@ -4,8 +4,10 @@ use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div, px};
 
+use crate::components::no_vpn::no_vpn_badge;
 use crate::state::player_ui_state::{BUFFERING_LABEL, PlayerCommand, PlayerUiState};
 use crate::theme::HIT_TARGET_MIN_PX;
 
@@ -22,6 +24,7 @@ pub(crate) struct MiniRenderInputs<'a> {
     pub(crate) video_slot: AnyElement,
     pub(crate) on_command: PlayerHandler,
     pub(crate) backdrop: VideoBackdrop,
+    pub(crate) no_vpn: bool,
 }
 
 pub(crate) fn render_mini(inputs: MiniRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
@@ -31,6 +34,7 @@ pub(crate) fn render_mini(inputs: MiniRenderInputs<'_>, cx: &mut App) -> impl In
         video_slot,
         on_command,
         backdrop,
+        no_vpn,
     } = inputs;
     let mut video = div()
         .relative()
@@ -55,7 +59,7 @@ pub(crate) fn render_mini(inputs: MiniRenderInputs<'_>, cx: &mut App) -> impl In
                 .px_4()
                 .py_3()
                 .bg(cx.theme().secondary)
-                .child(mini_title_row(state, poster_path, &on_command, cx))
+                .child(mini_title_row(state, poster_path, no_vpn, &on_command, cx))
                 .child(seek_bar_with_id(
                     state,
                     &on_command,
@@ -70,6 +74,7 @@ pub(crate) fn render_mini(inputs: MiniRenderInputs<'_>, cx: &mut App) -> impl In
 pub(crate) fn mini_title_row(
     state: &PlayerUiState,
     poster_path: Option<&std::path::Path>,
+    no_vpn: bool,
     on_command: &PlayerHandler,
     cx: &mut App,
 ) -> impl IntoElement {
@@ -96,6 +101,13 @@ pub(crate) fn mini_title_row(
                 .line_clamp(1)
                 .child(state.title.clone()),
         )
+        .when(no_vpn, |this| {
+            this.child(no_vpn_badge(
+                "mini-player-no-vpn",
+                gpui_kit::Role::Status,
+                cx,
+            ))
+        })
         .child(
             Button::new("mini-player-close")
                 .ghost()

@@ -11,7 +11,7 @@ use super::super::app_helpers::grid_columns;
 use super::super::components::states::LoadState;
 use super::super::navigation::Page;
 use super::super::pages;
-use super::super::services::settings_service;
+use super::super::services::settings_service::{self, VpnProtection};
 
 impl VistoraView {
     fn render_settings_page(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
@@ -58,6 +58,7 @@ impl VistoraView {
                 screenshots_folder_input: &self.settings_ctl.settings_capture_screenshots,
                 recordings_folder_input: &self.settings_ctl.settings_capture_recordings,
                 vpn_input: &self.settings_ctl.settings_vpn,
+                allow_no_vpn_focus: &self.allow_no_vpn_focus,
                 diagnostics: self.details_ctl.diagnostics.as_ref(),
                 profiles: &profiles,
                 storage: &storage,
@@ -69,6 +70,7 @@ impl VistoraView {
                 on_playback_settings: handlers.playback_settings.clone(),
                 on_toggle_hash_duplicates: handlers.toggle_hash_setting.clone(),
                 on_toggle_torrent_discovery: handlers.toggle_torrent_discovery.clone(),
+                on_toggle_allow_no_vpn: handlers.toggle_allow_no_vpn.clone(),
                 on_cycle_subtitle_size: handlers.cycle_subtitle_size.clone(),
                 on_subtitle_delay_down: handlers.subtitle_delay_down.clone(),
                 on_subtitle_delay_up: handlers.subtitle_delay_up.clone(),
@@ -127,6 +129,10 @@ impl VistoraView {
             pages::player::PlayerPresentation {
                 backdrop,
                 control_density,
+                no_vpn: matches!(
+                    self.player_ctl.served_vpn_protection,
+                    Some(VpnProtection::Unprotected)
+                ),
                 chrome_bounds: std::rc::Rc::clone(&self.player_chrome_bounds),
                 page_height: std::rc::Rc::clone(&self.player_page_height),
                 seek_bar_bounds: std::rc::Rc::clone(&self.player_seek_bounds),
@@ -192,6 +198,10 @@ impl VistoraView {
                 video_slot,
                 on_command: handlers.player.clone(),
                 backdrop,
+                no_vpn: matches!(
+                    self.player_ctl.served_vpn_protection,
+                    Some(VpnProtection::Unprotected)
+                ),
             },
             cx,
         )

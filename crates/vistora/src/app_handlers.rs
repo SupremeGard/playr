@@ -115,6 +115,7 @@ impl VistoraView {
             hash_duplicate_action: on_hash_duplicate_action,
             toggle_hash_setting: on_toggle_hash_setting,
             toggle_torrent_discovery: on_toggle_torrent_discovery,
+            toggle_allow_no_vpn: settings::build_allow_no_vpn_handler(entity),
             set_watchlist_tab: watch,
             toggle_explore_filters: filters,
             select_page: on_select,

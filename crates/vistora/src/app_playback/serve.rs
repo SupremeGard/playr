@@ -440,13 +440,6 @@ impl VistoraView {
         true
     }
 
-    #[cfg_attr(
-        not(all(test, feature = "vistora-tests")),
-        expect(
-            dead_code,
-            reason = "the follow-up settings UI wires the opt-out toggle; covered by unit tests"
-        )
-    )]
     pub(crate) fn stop_unprotected_playback_if_needed(&mut self, cx: &mut Context<Self>) {
         if self.settings_ctl.settings.allow_torrents_without_vpn {
             return;

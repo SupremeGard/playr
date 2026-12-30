@@ -140,7 +140,7 @@ pub fn seed_downloads_profile(root: &Path, downloads_root: &Path) -> PathBuf {
                 "folder": failed_folder.display().to_string(),
                 "outcome": {
                     "state": "failed",
-                    "message": "VPN is not connected",
+                    "message": "VPN not detected",
                 },
             },
             {
