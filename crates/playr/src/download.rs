@@ -265,8 +265,15 @@ impl DownloadShared {
         self.cancel.load(Ordering::SeqCst)
     }
 
+    /// Requests cancellation under the progress lock so link completion either
+    /// observes it or linearizes before it.
     pub(crate) fn request_cancel(&self) {
+        let progress = self
+            .progress
+            .lock()
+            .expect("download progress lock poisoned");
         self.cancel.store(true, Ordering::SeqCst);
+        drop(progress);
     }
 
     pub(crate) fn request_stop(&self) {
@@ -324,13 +331,40 @@ impl DownloadShared {
         self.paused.store(false, Ordering::SeqCst);
     }
 
+    #[cfg(feature = "embedded-torrent")]
     pub(crate) fn complete(&self, file_path: PathBuf) {
         let mut progress = self
             .progress
             .lock()
             .expect("download progress lock poisoned");
+        Self::mark_completed(&mut progress, file_path);
+    }
+
+    /// Marks a link completed unless cancellation already won the progress lock.
+    pub(crate) fn complete_link_unless_cancelled(&self, file_path: PathBuf) {
+        let mut progress = self
+            .progress
+            .lock()
+            .expect("download progress lock poisoned");
+        if self.cancel.load(Ordering::SeqCst) {
+            Self::mark_cancelled(&mut progress);
+        } else {
+            Self::mark_completed(&mut progress, file_path);
+        }
+    }
+
+    fn mark_completed(progress: &mut DownloadProgress, file_path: PathBuf) {
         progress.state = DownloadState::Completed;
         progress.file_path = Some(file_path);
+        progress.error = None;
+        progress.download_bps = 0;
+        progress.upload_bps = 0;
+        progress.peers = None;
+    }
+
+    fn mark_cancelled(progress: &mut DownloadProgress) {
+        progress.state = DownloadState::Cancelled;
+        progress.file_path = None;
         progress.error = None;
         progress.download_bps = 0;
         progress.upload_bps = 0;
@@ -358,11 +392,6 @@ impl DownloadShared {
             .progress
             .lock()
             .expect("download progress lock poisoned");
-        progress.state = DownloadState::Cancelled;
-        progress.file_path = None;
-        progress.error = None;
-        progress.download_bps = 0;
-        progress.upload_bps = 0;
-        progress.peers = None;
+        Self::mark_cancelled(&mut progress);
     }
 }

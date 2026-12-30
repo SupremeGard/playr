@@ -2007,6 +2007,39 @@ if [ "$dir" != "{}" ]; then echo "ERROR: output dir mismatch: $dir" >&2; exit 4;
     }
 
     #[test]
+    fn link_cancel_while_completion_paused_stays_cancelled() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let output_dir = root.path().join("out");
+        std::fs::create_dir_all(&output_dir).expect("output dir");
+        let hook_dir = std::fs::canonicalize(&output_dir).expect("canonical output dir");
+        let script = link_script(
+            &output_dir,
+            "out=\"$dir/Movie.mp4\"\nprintf 'payload' > \"$out\"\nprintf '%s\\n' \"$out\"\n",
+        );
+        let bin = write_fake_ytdlp(root.path(), &script);
+        let options = link_options(&output_dir, &bin);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        super::super::link::finish_test_hook::set(&hook_dir, move || {
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+        });
+        let handle = start_link_download("https://example.com/watch?v=1", &options)
+            .expect("start link download");
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("worker must reach pre-completion hook");
+        handle.request_cancel_for_test();
+        release_tx.send(()).expect("release pre-completion hook");
+        handle.cancel();
+        assert_eq!(
+            handle.progress().state,
+            DownloadState::Cancelled,
+            "cancel requested before completion must win"
+        );
+    }
+
+    #[test]
     fn link_download_reports_progress_and_completes() {
         let root = tempfile::tempdir().expect("tempdir");
         let output_dir = root.path().join("out");

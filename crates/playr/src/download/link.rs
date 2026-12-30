@@ -43,7 +43,11 @@ impl LinkDownloadHandle {
         self.shared.snapshot()
     }
 
-    /// Stop yt-dlp and mark the download as cancelled.
+    /// Stop yt-dlp, join the worker, and leave the download cancelled.
+    ///
+    /// Cancellation and completion serialize on the progress lock. A cancel
+    /// requested before completion keeps `Cancelled`, and a cancel that
+    /// linearizes after completion overwrites `Completed` before returning.
     pub fn cancel(&self) {
         self.cancel_and_join();
     }
@@ -58,6 +62,12 @@ impl LinkDownloadHandle {
         if let Some(worker) = worker {
             let _ = worker.join();
         }
+        self.shared.finish_cancelled();
+    }
+
+    #[cfg(test)]
+    pub(super) fn request_cancel_for_test(&self) {
+        self.shared.request_cancel();
     }
 }
 
@@ -612,7 +622,9 @@ fn finish_success(
             progress.progress_bytes = len.min(progress.total_bytes);
         }
     });
-    shared.complete(output.path);
+    #[cfg(test)]
+    finish_test_hook::run(output_dir);
+    shared.complete_link_unless_cancelled(output.path);
     Ok(())
 }
 
@@ -641,6 +653,38 @@ impl BoundedTail {
                 cut += 1;
             }
             self.text.drain(..cut);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod finish_test_hook {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, OnceLock};
+
+    type Hook = Box<dyn FnOnce() + Send + 'static>;
+
+    static BEFORE_COMPLETE: OnceLock<Mutex<HashMap<PathBuf, Hook>>> = OnceLock::new();
+
+    fn hooks() -> &'static Mutex<HashMap<PathBuf, Hook>> {
+        BEFORE_COMPLETE.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub(crate) fn set(output_dir: &Path, hook: impl FnOnce() + Send + 'static) {
+        hooks()
+            .lock()
+            .expect("link completion test hook lock poisoned")
+            .insert(output_dir.to_path_buf(), Box::new(hook));
+    }
+
+    pub(crate) fn run(output_dir: &Path) {
+        let hook = hooks()
+            .lock()
+            .expect("link completion test hook lock poisoned")
+            .remove(output_dir);
+        if let Some(hook) = hook {
+            hook();
         }
     }
 }
