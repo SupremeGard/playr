@@ -3,7 +3,7 @@
 Repository: `playr` (CLI + core library `playr` in `crates/playr`, desktop crate `vistora` in `crates/vistora` / binary `vistora`)
 Branch: `chore/maintainability-pass` (starting commit `66eb66d`)
 Plan: `temp/playr-production-readiness.md`, operating rules: `temp/START.md`
-Last updated: 2026-12-28
+Last updated: 2026-12-30
 
 ## Decisions taken without approval (START.md safe choices)
 
@@ -1679,52 +1679,63 @@ Substages follow the plan's fixed order; each is a separate verified commit:
 
 Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from real runs only.
 
-## Verification and open failures (code HEAD `f604344`)
+## Verification and open failures (code HEAD `9d69f14`)
 
-### Lifecycle test failures (open)
+### Lifecycle persistence fix (fixed by `9d69f14`)
 
 Commit `f604344` (`test(vistora): cover quit and profile switch during downloads`) added
-four lifecycle tests and test-only reopen harness support. All four tests fail on HEAD and
-were left unfixed per instruction:
+four lifecycle tests and test-only reopen harness support. Commit `9d69f14`
+(`fix(vistora): persist downloads after shutdown updates`) fixed the stale-snapshot
+overwrite. All four tests now pass unchanged, and the test files are byte-identical to
+`f604344`:
 
 - `quit_during_completion_persists_completed_download_across_reload`
 - `profile_switch_during_completion_persists_completed_download_for_old_profile_across_reload`
 - `quit_during_cancellation_persists_no_entry_across_reload`
 - `profile_switch_during_cancellation_persists_no_entry_for_old_profile_across_reload`
 
-On completion, reload restores stale state. The quit case reloads and auto-resumes the bad
-magnet to `Failed`. The profile-switch case persists `Paused {0,19}` for the old profile
-instead of `Completed`. On cancellation, reload restores stale `Paused {0,0}` entries for
-`qcan0001` and `pcan0001` after cleanup removed the folders and torrent state.
+Quit and profile switch now await runtime shutdown off the UI thread. The foreground path
+captures the live download entries and profile context only after shutdown, completion, and
+cancellation updates apply. The snapshot then flushes off the UI thread under the correct
+profile. Profile switch keeps its flush timeout and its abort-on-flush-failure messages.
+`on_app_quit` no longer schedules a pre-shutdown snapshot. It awaits shutdown and flushes
+pending queue writes in the background. No work blocks the UI thread, and quit does not
+hang.
 
-Quit and profile switch capture `downloads_ctl.entries` before runtime shutdown. They later
-flush that stale snapshot over completion or cancellation updates that were persisted while
-shutdown was parked.
+This stale-snapshot overwrite did not exist before the H5/H6 commits. Before H6
+(`2c58937`), quit did not flush a captured download snapshot. H6 and H5 introduced
+shutdown-time snapshot flushing that captured entries before shutdown.
 
 ### Matrix results
 
-Matrix on code HEAD `f604344` with rustc 1.101.0:
+Matrix on code HEAD `9d69f14` with rustc 1.101.0:
 
 - PASS: `cargo fmt --all -- --check`. All 8 Clippy variants pass with `-D warnings`. The
   `playr` variants are all, no-default, frontend-api, and no-default+frontend-api. The
   `vistora` variants are default, vistora-tests, native-player, and
   native-player+vistora-tests. Playr full tests pass with 689 lib, 117 CLI, and 7 doc.
   Playr lib variants pass at 643, 689, and 643. VISTORA default lib has 1642 passed and 1
-  ignored. `native-player` lib has 1772 passed and 1 ignored. UI suites pass with
-  `vistora_e2e` 97 passed in 415.27 s, `vistora_player_fallback` 1 passed, and
-  `vistora_embedded_open` 1 passed in the default build and 1 in `native-player`. GPUI
-  dependency isolation has no leaked crates. Architecture guard passes with 755 files, 0
-  violations, and 40 self-tests. Size-budget passes at 860 files and 6215 functions with
-  the baseline unchanged and 27 self-tests. `git diff --check` passes.
-- FAIL: `vistora-tests` lib (1898 passed, 4 failed, 1 ignored) and
-  `native-player,vistora-tests` lib (2029 passed, 4 failed, 1 ignored) each fail the same
-  four lifecycle tests listed above.
-- FAIL: `cargo deny check` fails advisories. Bans, licenses, and sources pass.
-  Advisory-database updates added `RUSTSEC-2026-0740` on `zbus` 5.19.1 and 6.9.0 and
-  `RUSTSEC-2026-0741` on `zvariant` 5.15.1. The existing `RUSTSEC-2026-0724` ignore is now
-  an unused warning.
-- The lifecycle test failures and advisory failures were left unfixed per instruction. No
-  push. The branch is ahead of origin, and the working tree is clean except untracked
+  ignored. `vistora-tests` lib has 1902 passed and 1 ignored. `native-player` lib has 1772
+  passed and 1 ignored. `native-player,vistora-tests` lib has 2033 passed and 1 ignored.
+  `vistora_player_fallback` passes 1 test. `vistora_embedded_open` passes 1 test in the
+  default build and 1 in `native-player`. GPUI dependency isolation has no leaked crates.
+  Architecture guard passes with 755 files, 0 violations, and 40 self-tests. Size-budget
+  passes at 860 files and 6218 functions with the baseline unchanged and 27 self-tests.
+  `git diff --check` passes.
+- Note: the first full `vistora_e2e` matrix run passed 96 tests and failed 1 at
+  `library::home::search::home_search_local_flow` on a label assertion. The isolated rerun
+  passed, and the full `vistora_e2e` rerun passed all 97 tests in 435.09 s. Recorded as a
+  one-off flake seen in the first run and resolved by the isolated and full-suite reruns.
+- FAIL: `cargo deny check` fails advisories only. Bans, licenses, and sources pass.
+  `RUSTSEC-2026-0740` affects `zbus` 5.19.1 and 6.9.0, and `RUSTSEC-2026-0741` affects
+  `zvariant` 5.15.1. The advisory update is blocked because
+  `crates/vistora/Cargo.toml:73` pins `zbus = "=5.19.1"` exactly, while the advisories
+  require `zbus` `^5.19.2` or `>=6.10.0` and `zvariant` `>=5.15.2`. No manifest,
+  `Cargo.lock`, vendor, or `deny.toml` file changed. No vendored `zbus` or `zvariant` copy
+  exists, and `vendor/` holds only `gpui-fast-linux` and `zed-xim`. The existing
+  `RUSTSEC-2026-0724` ignore stays because `zbus` 5.19.1 remains, and `cargo deny` reports
+  it as an unused warning.
+- No push. The branch is ahead of origin, and the working tree is clean except untracked
   `temp/`.
 
 ## Open questions / waiting for user decision
@@ -1753,9 +1764,12 @@ Matrix on code HEAD `f604344` with rustc 1.101.0:
   Stage 5 FR-1 to FR-11, and remaining Stage 0 findings (M1-M14 and L1-L14; L9 help-text
   portion fixed) remain unfixed per START.md and await approval. H1, H2, H3, and H4 were
   fixed separately on 2026-12-28. H5 (`d9efa19`), H6 (`2c58937`), N2 (`7016563`), and
-  Stage 3c findings 3c-1 (`5c904e9`) and 3c-2 (`85659d4`) were fixed on 2026-12-29. Full
-  matrix and review evidence are recorded under H5 and H6 in the Stage 0 findings and under
-  Verification and open failures above. The four lifecycle tests from `f604344` fail on
-  HEAD, and `cargo deny check` fails advisories (`RUSTSEC-2026-0740` and
-  `RUSTSEC-2026-0741`). Both remain unfixed per instruction. The stage plan ends after
-  Stage 5; remaining work is the open approvals and the macOS/Windows manual runs.
+  Stage 3c findings 3c-1 (`5c904e9`) and 3c-2 (`85659d4`) were fixed on 2026-12-29. The
+  lifecycle persistence fix (`9d69f14`, 2026-12-30) makes the four tests from `f604344`
+  pass unchanged. Full matrix and review evidence are recorded under H5 and H6 in the
+  Stage 0 findings and under Verification and open failures above. The dependency advisory
+  update is blocked pending a decision on the exact `zbus = "=5.19.1"` pin at
+  `crates/vistora/Cargo.toml:73`; no dependency files changed. `cargo deny check` still
+  fails advisories (`RUSTSEC-2026-0740` and `RUSTSEC-2026-0741`), while bans, licenses, and
+  sources pass. The stage plan ends after Stage 5; remaining work is the open approvals,
+  the manifest pin decision, and the macOS/Windows manual runs.
