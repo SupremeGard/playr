@@ -10,7 +10,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, ThemeStyled a
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, px, rems,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, rems,
 };
 
 use crate::components::nav::{NavDestination, PRIMARY_NAV, is_active};
@@ -31,6 +31,11 @@ const HEADER_GAP_COMPACT_PX: f32 = 0.75 * REM_BASE_PX;
 const HEADER_GAP_NARROW_PX: f32 = 0.625 * REM_BASE_PX;
 const NAV_GAP_WIDE_PX: f32 = 1.125 * REM_BASE_PX;
 const NAV_GAP_COMPACT_PX: f32 = 0.5 * REM_BASE_PX;
+/// Minimum width the five primary nav labels and padding need at base scale,
+/// excluding the gaps between them.
+const PRIMARY_NAV_LINKS_WIDTH_REMS: f32 = 24.;
+/// Gaps between the five primary nav links.
+const PRIMARY_NAV_GAP_COUNT: f32 = 4.;
 const SEARCH_WIDTH_WIDE_PX: f32 = if SEARCH_WIDTH_REMS < HEADER_PANEL_MAX_WIDTH_REMS {
     SEARCH_WIDTH_REMS * REM_BASE_PX
 } else {
@@ -60,6 +65,7 @@ pub(crate) struct HeaderLayout {
     pub(crate) search_right_px: f32,
     pub(crate) profile_right_px: f32,
     pub(crate) nav_width_px: f32,
+    pub(crate) no_vpn_width_px: f32,
 }
 
 #[must_use]
@@ -67,6 +73,7 @@ pub(crate) fn header_layout(
     viewport_width: f32,
     font_size_px: f32,
     captions_visible: bool,
+    no_vpn: bool,
 ) -> HeaderLayout {
     let narrow = is_narrow(viewport_width);
     let scale = (font_size_px / REM_BASE_PX).max(0.01);
@@ -80,12 +87,12 @@ pub(crate) fn header_layout(
     } else {
         HEADER_GAP_COMPACT_PX
     };
-    let nav_gap_px = if wide {
+    let mut nav_gap_px = if wide {
         NAV_GAP_WIDE_PX
     } else {
         NAV_GAP_COMPACT_PX
     };
-    let search_width_px = if wide {
+    let mut search_width_px = if wide {
         SEARCH_WIDTH_WIDE_PX
     } else {
         SEARCH_WIDTH_COMPACT_PX
@@ -117,14 +124,30 @@ pub(crate) fn header_layout(
     } else {
         3.0
     };
+    let gap_count = if no_vpn { gap_count + 1.0 } else { gap_count };
+    let no_vpn_width_px = if no_vpn {
+        NO_VPN_BADGE_WIDTH_REMS * font_size_px
+    } else {
+        0.
+    };
     let logo_width_px = WORDMARK_WIDTH_REMS * font_size_px;
-    let fixed_width_px = padding_px * 2.0
+    let fixed_without_nav_px = padding_px * 2.0
         + logo_width_px
-        + search_width_px
+        + no_vpn_width_px
         + AVATAR_SIZE_PX
         + captions_width_px
         + gap_px * gap_count;
-    let nav_width_px = (viewport_width - fixed_width_px).max(0.0);
+    let mut nav_width_px = (viewport_width - fixed_without_nav_px - search_width_px).max(0.0);
+    if wide && no_vpn {
+        let links_width_px = PRIMARY_NAV_LINKS_WIDTH_REMS * font_size_px;
+        if nav_width_px < links_width_px + nav_gap_px * PRIMARY_NAV_GAP_COUNT {
+            search_width_px = SEARCH_WIDTH_COMPACT_PX;
+            nav_width_px = (viewport_width - fixed_without_nav_px - search_width_px).max(0.0);
+        }
+        if nav_width_px < links_width_px + nav_gap_px * PRIMARY_NAV_GAP_COUNT {
+            nav_gap_px = NAV_GAP_COMPACT_PX;
+        }
+    }
     HeaderLayout {
         narrow,
         wide,
@@ -135,6 +158,7 @@ pub(crate) fn header_layout(
         search_right_px,
         profile_right_px,
         nav_width_px,
+        no_vpn_width_px,
     }
 }
 
@@ -143,8 +167,9 @@ pub(crate) fn search_panel_metrics_px(
     viewport_width: f32,
     font_size_px: f32,
     captions_visible: bool,
+    no_vpn: bool,
 ) -> (f32, f32) {
-    let layout = header_layout(viewport_width, font_size_px, captions_visible);
+    let layout = header_layout(viewport_width, font_size_px, captions_visible, no_vpn);
     if layout.narrow {
         let width = (viewport_width - layout.padding_px * 2.).max(8.);
         (width, layout.padding_px)
@@ -163,8 +188,9 @@ pub(crate) fn profile_menu_right_px(
     viewport_width: f32,
     font_size_px: f32,
     captions_visible: bool,
+    no_vpn: bool,
 ) -> f32 {
-    header_layout(viewport_width, font_size_px, captions_visible).profile_right_px
+    header_layout(viewport_width, font_size_px, captions_visible, no_vpn).profile_right_px
 }
 
 pub(crate) type NotificationsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -351,6 +377,7 @@ fn search_field(
         cx.theme().muted_foreground
     };
     let field = h_flex()
+        .id("header-search-field")
         .h(px(SEARCH_HEIGHT_PX))
         .items_center()
         .gap(px(8.))
@@ -378,7 +405,7 @@ fn search_field(
         .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         });
-    field.when(!narrow, |this| {
+    field.test_support().when(!narrow, |this| {
         this.child(
             h_flex()
                 .items_center()
@@ -453,13 +480,12 @@ pub(crate) fn render_header(
 ) -> AnyElement {
     let show_captions = !cx.platform_info().is_mac() && !is_narrow(inputs.viewport_width);
     let font_size_px = cx.theme().font_size.as_f32();
-    let layout = header_layout(inputs.viewport_width, font_size_px, show_captions);
-    let no_vpn_width_px = NO_VPN_BADGE_WIDTH_REMS * font_size_px;
-    let nav_width_px = if inputs.no_vpn {
-        (layout.nav_width_px - no_vpn_width_px - layout.gap_px).max(0.0)
-    } else {
-        layout.nav_width_px
-    };
+    let layout = header_layout(
+        inputs.viewport_width,
+        font_size_px,
+        show_captions,
+        inputs.no_vpn,
+    );
     let on_logo = on_navigate.clone();
     let on_avatar = on_profile_menu.clone();
 
@@ -475,7 +501,7 @@ pub(crate) fn render_header(
         .when(inputs.no_vpn, |this| {
             this.child(
                 h_flex()
-                    .w(px(no_vpn_width_px))
+                    .w(px(layout.no_vpn_width_px))
                     .flex_none()
                     .items_center()
                     .child(no_vpn_badge("header-no-vpn", gpui_kit::Role::Status, cx)),
@@ -484,7 +510,7 @@ pub(crate) fn render_header(
         .when(!layout.narrow, |this| {
             this.child(
                 div()
-                    .w(px(nav_width_px))
+                    .w(px(layout.nav_width_px))
                     .flex_none()
                     .overflow_hidden()
                     .child(
@@ -504,7 +530,8 @@ pub(crate) fn render_header(
                                     on_navigate.clone(),
                                     cx,
                                 ))
-                            })),
+                            }))
+                            .test_support(),
                     ),
             )
         })

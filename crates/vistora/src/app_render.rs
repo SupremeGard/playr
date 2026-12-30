@@ -25,6 +25,7 @@ pub(crate) struct HeaderOverlayInputs<'a> {
     pub(crate) padding_rems: f32,
     pub(crate) search_focused: bool,
     pub(crate) profile_menu_open: bool,
+    pub(crate) no_vpn: bool,
     pub(crate) notifications_open: bool,
     pub(crate) status: Option<StatusMessage>,
     pub(crate) show_overlays: bool,

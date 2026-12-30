@@ -32,11 +32,13 @@ impl VistoraView {
             inputs.viewport_width,
             font_size_px,
             show_captions,
+            inputs.no_vpn,
         );
         let profile_right_px = components::topbar::profile_menu_right_px(
             inputs.viewport_width,
             font_size_px,
             show_captions,
+            inputs.no_vpn,
         );
         let search = (inputs.show_overlays && inputs.search_focused && self.page != Page::Player)
             .then(|| {
@@ -186,6 +188,7 @@ impl VistoraView {
             viewport_width,
             font_size_px,
             show_captions,
+            self.no_vpn_indicator_visible(),
         );
         h_flex()
             .w_full()

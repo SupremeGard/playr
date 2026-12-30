@@ -160,6 +160,7 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) -> (gpui_kit::AnyElement, super::app_render::HeaderOverlays) {
         let on_profile_menu = Self::build_profile_menu_handler(entity);
+        let no_vpn = self.no_vpn_indicator_visible();
         let header = components::topbar::render_header(
             &components::topbar::HeaderInputs {
                 search: &self.search_ctl.input,
@@ -168,7 +169,7 @@ impl VistoraView {
                 viewport_width: inputs.viewport_width,
                 search_focused: inputs.search_focused,
                 profile_menu_open: self.palette_ctl.profile_menu_open,
-                no_vpn: self.no_vpn_indicator_visible(),
+                no_vpn,
                 avatar_focus: &self.avatar_focus,
             },
             Rc::clone(&inputs.on_select),
@@ -184,6 +185,7 @@ impl VistoraView {
                 padding_rems: inputs.padding_rems,
                 search_focused: inputs.search_focused,
                 profile_menu_open: self.palette_ctl.profile_menu_open,
+                no_vpn,
                 notifications_open: self.palette_ctl.notifications_open,
                 status: inputs.status,
                 show_overlays: inputs.show_overlays,

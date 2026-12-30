@@ -173,6 +173,15 @@ fn badge_visible(window: &Window, id: &str) -> bool {
         .any(ElementSnapshot::visible)
 }
 
+fn visible_bounds(window: &Window, id: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    window
+        .find_all(ElementId::from(id.to_owned()))
+        .into_iter()
+        .find(ElementSnapshot::visible)
+        .unwrap_or_else(|| panic!("{id} visible"))
+        .bounds()
+}
+
 fn finish_download_jobs(harness: &ShellHarness, cx: &mut TestAppContext) {
     for _ in 0..3 {
         cx.update(|cx| {
@@ -713,6 +722,61 @@ fn header_no_vpn_indicator_follows_active_risks_and_opt_in(cx: &mut TestAppConte
         assert!(!badge_visible(window, HEADER_BADGE_ID));
     })
     .expect("header indicator rules");
+}
+
+#[gpui_kit::test]
+fn header_no_vpn_badge_keeps_nav_links_visible_and_clickable_at_desktop_width(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_shell(cx);
+    set_diagnostics(&harness, cx, false);
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(badge_visible(window, HEADER_BADGE_ID));
+        let nav = visible_bounds(window, "header-nav");
+        for id in [
+            "header-nav-home",
+            "header-nav-movies",
+            "header-nav-tv-shows",
+            "header-nav-my-list",
+            "header-nav-downloads",
+        ] {
+            let bounds = visible_bounds(window, id);
+            assert!(
+                bounds.left() >= nav.left() - px(0.5)
+                    && bounds.right() <= nav.right() + px(0.5)
+                    && bounds.top() >= nav.top() - px(0.5)
+                    && bounds.bottom() <= nav.bottom() + px(0.5),
+                "{id} stays inside header nav bounds: nav={nav:?}, item={bounds:?}"
+            );
+        }
+        window.click(ElementId::from("header-nav-downloads"), cx);
+        assert_eq!(
+            harness.view.read(cx).page(),
+            Page::Downloads,
+            "downloads nav link is clickable at 1280 with no-VPN badge"
+        );
+        window.render_frame(cx);
+        window.click(ElementId::from("search-input"), cx);
+        window.render_frame(cx);
+        let panel = visible_bounds(window, "search-panel");
+        let field = visible_bounds(window, "header-search-field");
+        assert!(
+            (panel.left() - field.left()).abs() <= px(1.0)
+                && (panel.right() - field.right()).abs() <= px(1.0),
+            "search panel aligns with header search field: panel={panel:?}, field={field:?}"
+        );
+        assert!(
+            panel.top() >= field.bottom() && panel.top() - field.bottom() <= px(24.0),
+            "search panel sits under header search field: panel={panel:?}, field={field:?}"
+        );
+    })
+    .expect("render header at 1280");
 }
 
 #[gpui_kit::test]

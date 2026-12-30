@@ -11,7 +11,7 @@ use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, click_expect_page, click_id, element_bounds,
-    element_label, open_shell_window, open_shell_window_sized, scroll_until_visible,
+    element_label, open_shell_window, scroll_until_visible,
 };
 
 #[gpui_kit::test]
@@ -21,7 +21,7 @@ fn downloads_features_flow(cx: &mut TestAppContext) {
     let state_root = fixture.state();
     let seeded = fixture.downloads_features();
     seed::select_profile(state_root, seed::DOWNLOADS_FEATURES_PROFILE);
-    let (handle, view) = open_shell_window_sized(cx, 1440., 900.);
+    let (handle, view) = open_shell_window(cx);
     cx.run_until_parked();
     assert_downloads_features_initial_state(cx, handle, &view, &seeded);
     let feature_state = seed::profile_dir(state_root, seed::DOWNLOADS_FEATURES_PROFILE);
@@ -601,7 +601,7 @@ fn downloads_restore_always_flow(cx: &mut TestAppContext) {
     let always_file = fixture.downloads_restore_always();
     let state_root = fixture.state();
     seed::select_profile(state_root, seed::DOWNLOADS_RESTORE_PROFILE);
-    let (handle, view) = open_shell_window_sized(cx, 1440., 900.);
+    let (handle, view) = open_shell_window(cx);
     cx.run_until_parked();
     let blocked = wait_until(cx, WAIT, |cx| {
         cx.update(|cx| {
@@ -667,7 +667,7 @@ fn downloads_restore_ask_flow(cx: &mut TestAppContext) {
     let ask_file = fixture.downloads_restore_ask();
     let state_root = fixture.state();
     seed::select_profile(state_root, seed::DOWNLOADS_RESTORE_ASK_PROFILE);
-    let (handle, view) = open_shell_window_sized(cx, 1440., 900.);
+    let (handle, view) = open_shell_window(cx);
     cx.run_until_parked();
     let blocked = wait_until(cx, WAIT, |cx| {
         cx.update(|cx| {
