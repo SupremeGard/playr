@@ -23,6 +23,15 @@ API breaks explicitly.
   runs with fresh temp state, profile seeds, and mock lifecycles, restores
   process environment on normal return and panic, and reports the broken flow
   in its test path. CI and validation docs now run `vistora_e2e`.
+- Updated direct Linux `zbus` 5.19.1 -> 5.19.2 and transitive `zbus`
+  6.9.0 -> 6.10.0, with matching `zbus_macros` 5.19.1 -> 5.19.2 and
+  6.9.0 -> 6.10.0, `zvariant` 5.15.1 -> 5.15.2, `zvariant_utils`
+  4.2.0 -> 4.2.1, `zbus_utils` 6.2.0 -> 6.2.1, and `zruntime`
+  0.2.5 -> 0.3.0 (via targeted `cargo update -p ... --precise ...`
+  commands). This covers RUSTSEC-2026-0740 (zbus message memory and
+  handshake DoS plus panic) and RUSTSEC-2026-0741 (zvariant signature
+  memory use plus panic), and the RUSTSEC-2026-0724 exception is no longer
+  needed, so it was removed from `deny.toml`.
 - Updated direct Linux `zbus` 5.19.0 -> 5.19.1 and `zbus_macros` 5.19.0 ->
   5.19.1 (via `cargo update -p zbus@5.19.0 --precise 5.19.1`), picking up
   the 5.x backport of the malformed D-Bus header field and unknown flag fixes
