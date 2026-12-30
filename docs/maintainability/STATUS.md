@@ -19,11 +19,15 @@ Last updated: 2026-12-30
   `docs/maintainability/evidence/h2/verification.md`), and approved H1 fix (implemented
   2026-12-28; see High H1 and `docs/maintainability/evidence/h1/verification.md`). Every
   other finding below is recorded with a proposed fix; none is an approved fix yet.
+- Optional no-VPN torrent feature approved and implemented on 2026-12-30 (commits
+  `c0aba8b`, `5bfd9e4`, `d254656`, `e41793f`, `7c176eb`, `9b6f9f2`, `149652e`, `ee54d5f`).
+  See `## Optional torrent use without a VPN` below.
 - Dependency advisory update committed separately as `fb68491`
   (`fix(deps): update zbus and zvariant for advisories`): `crates/vistora/Cargo.toml:73`
   pins `zbus = "=5.19.2"`. See Verification and open failures for the version set,
   `deny.toml`, and matrix evidence.
-- No new dependencies, extra crates, scope expansions, behavior/message/UI changes.
+- No new dependencies or extra crates. No scope expansions, behavior, message, or UI changes
+  outside the approved fixes and the optional no-VPN feature; `vendor/` is unchanged.
 - Stage 3.5 rename to `visto` is **plan only**; keeping `playr`. Availability is not confirmed
   free everywhere the project publishes/references (npm/GitHub users/domains taken or unclear),
   and no alias binary/shim, env alias layer, or state migration implementation/tests exist yet.
@@ -1699,7 +1703,112 @@ Substages follow the plan's fixed order; each is a separate verified commit:
 
 Platform matrix for Stage 4 starts all UNTESTED; Linux results recorded from real runs only.
 
-## Verification and open failures (code HEAD `e1f74e9`)
+## Optional torrent use without a VPN (approved 2026-12-30; implemented)
+
+Approved optional no-VPN torrent feature implemented on 2026-12-30 on branch
+`chore/maintainability-pass` (not pushed). Torrents require a VPN detected by the active-route
+gate by default. Direct manual torrent starts without a VPN require CLI `--allow-no-vpn` or
+the per-profile VISTORA setting **Allow torrents without VPN**. Automatic starts always
+require a VPN even when the opt-in is on. No new dependencies or `vendor/` edits.
+
+### Behavior
+
+- Core resolution: `VpnPolicy::AllowAbsent` was renamed to `AllowNoVpn`.
+  `VpnProtection::{Protected { interface }, Unprotected}` and `resolve_vpn_protection`
+  provide one resolver. `VpnWatch` and handles expose `vpn_protection()`. The default stays
+  blocked. A VPN detected at start yields `Protected` and rechecks every 2 seconds; loss
+  stops the session. A missing VPN with `AllowNoVpn` resolves `Unprotected` for a manual
+  start, including when the route probe fails. `Required` fails closed. A session that
+  starts `Unprotected` stays unprotected and does not recheck or upgrade.
+- CLI: `--allow-no-vpn` allows direct manual starts without a VPN and prints
+  `playr: warning: --allow-no-vpn allows torrent traffic without a VPN detected. Other people in the torrent can see your IP address.`
+  to stderr. Help text is updated. `--next` and `--continue` force `Required` and ignore
+  the flag with a warning. Doctor and error copy say `VPN detected` or `VPN not detected`,
+  never `protected`. The help snapshot is updated.
+- VISTORA policy: `UserSettings.allow_torrents_without_vpn` defaults to false and persists
+  per profile. `settings_service::torrent_vpn_policy(allow, TorrentStartIntent::{Manual,Automatic})`
+  always returns `Required` for `Automatic` and returns `AllowNoVpn` for `Manual` only when
+  the setting is on. The test-only `share_vpn_policy` bypass is removed. Playback, download,
+  share, and seed paths use this helper. Next episode, up-next, and autoplay require a VPN,
+  and so do auto-resume on load, auto-seeding on load, policy change, completion,
+  seed-after-complete, and seeding from an `Unprotected` download. Manual retry, resume,
+  submit, share, and prompt actions accept no-VPN starts only with opt-in. Turning the
+  setting off with `set_allow_torrents_without_vpn(false)` immediately stops unprotected
+  downloads, seeds, shares, and served playback, keeps downloaded files, and leaves
+  `Protected` sessions running. Pending starts and outcomes are rechecked.
+- VISTORA UI: Settings → Network row **Allow torrents without VPN** shows Off or On. An Off
+  click opens a real `AlertDialog` titled `Allow torrents without VPN?` with the
+  IP-exposure body recorded in `docs/REFERENCE.md`, `Cancel` and `Allow without VPN`
+  actions, Escape close, and focus restore. An On click toggles the setting off immediately
+  without confirmation and persists it. The header shows the `header-no-vpn` badge when the
+  setting is on and diagnostics report no VPN or active no-VPN work runs. Download and share
+  cards and player and mini-player chrome show `No VPN` badges. All VPN UI copy says
+  `VPN detected` or `VPN not detected`, with no protected wording. Help docs state the
+  split-tunnel fixed-probe and DNS leak limits.
+- Header layout: the top bar accounts for the `No VPN` badge width and gap, compacts the
+  search and navigation gap when squeezed, and aligns overlay metrics. A 1280 wide
+  regression test checks that all five navigation links are clickable and the search overlay
+  is aligned. The e2e suite runs at 1280.
+- E2E: fixtures and assertions prove manual share opt-in works, and auto-seeding and
+  persisted auto-seeding do not auto-start without a VPN even when the profile opt-in is
+  true.
+
+### Commits (local branch, not pushed)
+
+- `c0aba8b` `feat(playr): resolve per-session VPN protection`
+- `5bfd9e4` `feat(playr): warn on unprotected CLI torrents`
+- `d254656` `feat(vistora): enforce per-profile no-VPN torrent policy`
+- `e41793f` `feat(vistora): add no-VPN setting dialog and indicator`
+- `7c176eb` `docs: add no-VPN setting dialog and indicator screenshots`
+- `9b6f9f2` `test(vistora): require VPN for automatic restore seeding in e2e`
+- `149652e` `fix(vistora): keep header navigation usable with No VPN badge`
+- `ee54d5f` `docs: document optional no-VPN torrents and gate limits`
+
+### Files and areas
+
+- Playr core: `crates/playr/src/embedded/vpn.rs`, `embedded/session/*`, `download/torrent.rs`,
+  `download/share/*`, `run/serve/magnet.rs`, `backend.rs`, `error.rs`, `cli.rs`, `run.rs`,
+  and `run/doctor.rs`.
+- VISTORA: `services/profile/settings_service/*`, `services/downloads_service/*`,
+  `services/playback/*`, `app_downloads/*`, `app_playback/*`, `app_events/no_vpn.rs`,
+  `app_player/episodes.rs`, `components/no_vpn.rs`, `components/topbar.rs`,
+  `pages/settings*`, `pages/downloads*`, `pages/player*`, and `tests/vistora_e2e/*`.
+- Docs and screenshots: `README.md`, `docs/REFERENCE.md`, `docs/vistora-architecture.md`,
+  `CHANGELOG.md`, and `docs/screenshots/vistora-no-vpn-{setting,dialog,indicator}.png`.
+
+### Tests and evidence
+
+- Playr tests cover playback, download, seed, and share paths; default blocked; manual
+  opt-in; probe failure; VPN loss; and unprotected sessions staying unprotected.
+- VISTORA tests cover default, opt-in, opt-out, VPN loss, profile isolation, and manual
+  versus automatic starts; UI dialog copy, accessibility, indicators, and opt-out; e2e
+  manual share opt-in and VPN-gated automatic restore seeding; and header layout at 1280.
+- Full matrix, commit evidence, screenshot hashes, and the feasibility note are under
+  Verification and open failures.
+
+### Limitations and feasibility
+
+- Turning the setting off stops new and active unprotected work, but VISTORA cannot cancel
+  an already-running external player process. Later manual and automatic starts require a
+  VPN.
+- The active-route gate uses fixed probes in the main route table. A split-tunnel VPN with
+  a physical default route fails detection. The probes do not verify every destination or
+  policy-routing rule. DNS lookup and resolver traffic is not checked and can leak to a
+  physical DNS or ISP resolver.
+- Read-only socket and DNS binding assessment, not implemented: locked `librqbit` 9.0.1
+  exposes `SessionOptions::bind_device_name` with no new dependency or `vendor/` edit to
+  bind torrent sockets. It covers TCP and uTP listen and outbound sockets, HTTP and HTTPS
+  trackers, UDP trackers, DHT, LSD, and UPnP discovery. Linux uses `SO_BINDTODEVICE`.
+  hyper-util documents root or `CAP_NET_RAW` as the requirement, although an unprivileged
+  run worked on the tested host. Windows is unsupported. The UPnP SOAP HTTP client remains
+  unbound. DNS cannot be bound in-process with the current `librqbit` API and direct
+  dependencies because tracker and DHT hostnames use system `getaddrinfo` or
+  `tokio::net::lookup_host`. Only OS-level namespaces, firewall rules, or a system resolver
+  can constrain DNS, or patching `librqbit` and adding and implementing a DNS client.
+  `crates/playr/src/lib.rs` denies `unsafe` except narrow expects. No implementation,
+  dependency, or `vendor/` change was made.
+
+## Verification and open failures (code HEAD `149652e`)
 
 ### Dependency advisory update (fixed by `fb68491`)
 
@@ -1742,31 +1851,73 @@ shutdown-time snapshot flushing that captured entries before shutdown.
 
 ### Matrix results
 
-Full matrix on code HEAD `e1f74e9` with rustc 1.101.0. All items below PASS:
+Full matrix on code HEAD `149652e` with rustc 1.101.0. All items below PASS:
 
 - `cargo fmt --all -- --check`.
 - All 8 Clippy variants pass with `-D warnings`: `playr` all, no-default, frontend-api, and
   no-default+frontend-api; `vistora` default, vistora-tests, native-player, and
   native-player+vistora-tests.
-- Playr tests: 690 lib, 117 CLI, and 7 doc. Playr lib variants: 644, 690, and 644.
-- VISTORA libs: default 1642 passed and 1 ignored; `vistora-tests` 1902 passed and 1
-  ignored; `native-player` 1772 passed and 1 ignored; `native-player,vistora-tests` 2033
+- Playr tests: 707 lib, 117 CLI, and 7 doc. Playr lib variants: 650, 707, and 650.
+- VISTORA libs: default 1650 passed and 1 ignored; `vistora-tests` 1940 passed and 1
+  ignored; `native-player` 1780 passed and 1 ignored; `native-player,vistora-tests` 2071
   passed and 1 ignored.
-- UI suites: `vistora_e2e` 97 passed in 413.13 s; `vistora_player_fallback` 1 test;
+- UI suites: `vistora_e2e` 97 passed in 404.57 s; `vistora_player_fallback` 1 test;
   `vistora_embedded_open` 1 test in the default build and 1 test in `native-player`.
 - `cargo deny check` passes advisories, bans, licenses, and sources with no warning.
 - `generate_third_party_notices.py --check` passes.
 - GPUI dependency isolation finds no leaked crates.
-- Architecture guard: 755 files, 0 violations, and 40 self-tests.
-- Size budget: 860 files and 6221 functions, baseline unchanged, and 27 self-tests.
+- Architecture guard: 761 files, 0 violations, and 40 self-tests.
+- Size budget: 866 files and 6266 functions, baseline unchanged, and 27 self-tests.
 - `git diff --check` passes. The working tree is clean except untracked `temp/`. No push.
   The branch is ahead of origin.
+
+An earlier matrix attempt used stale `playr` test snapshot binaries that pointed at a
+deleted temporary worktree. `cargo clean -p playr` rebuilt the current tree, and the final
+full matrix above passed. This was not a code issue.
 
 Observed flake: one earlier full `vistora_e2e` run failed at
 `library::home::search::home_search_local_flow` on the Harbor poster label assertion
 (line 66). An isolated rerun passed, a full `vistora_e2e` rerun passed 97 of 97 tests in
-435.09 s, and the latest matrix run passed 97 of 97 tests in 413.13 s. Keep this recorded
+435.09 s, and the latest matrix run passed 97 of 97 tests in 404.57 s. Keep this recorded
 as an observed one-off flake; no code change addresses it.
+
+### Optional no-VPN verification (code HEAD `149652e`)
+
+- Commits on `chore/maintainability-pass` (not pushed): `c0aba8b`
+  `feat(playr): resolve per-session VPN protection`; `5bfd9e4`
+  `feat(playr): warn on unprotected CLI torrents`; `d254656`
+  `feat(vistora): enforce per-profile no-VPN torrent policy`; `e41793f`
+  `feat(vistora): add no-VPN setting dialog and indicator`; `7c176eb`
+  `docs: add no-VPN setting dialog and indicator screenshots`; `9b6f9f2`
+  `test(vistora): require VPN for automatic restore seeding in e2e`; `149652e`
+  `fix(vistora): keep header navigation usable with No VPN badge`; `ee54d5f`
+  `docs: document optional no-VPN torrents and gate limits`.
+- Test evidence: the full matrix above passes at code HEAD `149652e`. Playr covers
+  playback, download, seed, and share paths, default blocked, manual opt-in, probe failure,
+  VPN loss, and unprotected sessions staying unprotected. VISTORA covers default, opt-in,
+  opt-out, VPN loss, profile isolation, and manual versus automatic starts; UI dialog copy,
+  accessibility, indicators, and opt-out; e2e manual share opt-in and VPN-gated automatic
+  restore seeding; and header layout at 1280.
+- Screenshots: `docs/screenshots/vistora-no-vpn-setting.png` (Settings Network row turned On
+  with IP-exposure detail and No VPN badge; 1400x900, 156163 bytes, sha256
+  `7c5c5479a2b4a6708d27744402b00e6b72f1f7996f847a044334e06c3b5ce05f`);
+  `docs/screenshots/vistora-no-vpn-dialog.png` (confirmation dialog; 1400x900, 163379 bytes,
+  sha256 `df09865e6543e1805104143aa432ad7ac9785474171e844b315ac89e92d745ee`);
+  `docs/screenshots/vistora-no-vpn-indicator.png` (Downloads page with a header No VPN badge
+  while the setting is On and no VPN is detected; 1400x900, 64615 bytes, sha256
+  `718ca94c2f97e1911a4d18d38a0e498bdab919de2ade43512e579b2e7f1b2aa9`). Real-window Xvfb
+  captures from isolated temporary HOME and XDG roots. PNG chunks contain only IHDR, cHRM,
+  bKGD, IDAT, and IEND; no text, time, EXIF, or paths.
+- Feasibility note: the socket and DNS binding assessment is read-only and not
+  implemented. Locked `librqbit` 9.0.1 exposes `SessionOptions::bind_device_name` for
+  torrent sockets without a new dependency or `vendor/` edit. Linux uses `SO_BINDTODEVICE`
+  (hyper-util documents root or `CAP_NET_RAW`, although an unprivileged run worked on the
+  tested host), Windows is unsupported, and the UPnP SOAP HTTP client remains unbound. DNS
+  cannot be bound in-process with the current `librqbit` API and direct dependencies because
+  tracker and DHT hostnames use system `getaddrinfo` or `tokio::net::lookup_host`. Only
+  OS-level namespaces, firewall rules, a system resolver, or patching `librqbit` and adding
+  and implementing a DNS client can constrain DNS. Root `crates/playr/src/lib.rs` denies
+  `unsafe` except narrow expects. No dependencies or `vendor/` changed.
 
 ### Linux D-Bus verification notes
 
@@ -1797,6 +1948,13 @@ Live checks on the updated dependencies at `fb68491`:
   VISTORA CLI-flag error hints/punctuation, storage refused-vs-missing text, "Playr" share copy,
   optimistic "Settings saved" before write confirmation, CLI silent fallback for invalid
   `PLAYR_PROFILE`.
+- Optional no-VPN torrent feature: implemented and confirmed manual-only on 2026-12-30 (see
+  `## Optional torrent use without a VPN` and Verification above). It is not open. Residual
+  limitations remain recorded: VISTORA cannot cancel an already-running external player
+  process when the setting is turned off; split-tunnel VPNs with a physical default route
+  fail detection; fixed probes do not verify every destination or policy-routing rule; and
+  DNS lookup and resolver traffic is not checked and can leak. Socket and DNS binding
+  remains unimplemented feasibility work.
 - Stage 2b review, Stage 2c cleanup, Stage 3a player-test extraction, Stage 3b-1 downloads
   extraction, Stage 3b-2 remux/storage complexity extraction, Stage 3c `.detach()` task
   lifecycle/cancellation/error review (docs-only, no fixes), Stage 3d rendering

@@ -35,7 +35,7 @@ confirmation dialog, and the header indicator.
 
 | Allow torrents without VPN | Confirmation dialog | No VPN indicator |
 | --- | --- | --- |
-| <img src="docs/screenshots/vistora-no-vpn-setting.png" width="220" alt="VISTORA Settings Network row for Allow torrents without VPN turned Off"> | <img src="docs/screenshots/vistora-no-vpn-dialog.png" width="220" alt="VISTORA confirmation dialog titled Allow torrents without VPN? with Cancel and Allow without VPN actions"> | <img src="docs/screenshots/vistora-no-vpn-indicator.png" width="220" alt="VISTORA with a No VPN badge in the header during torrent playback without a VPN"> |
+| <img src="docs/screenshots/vistora-no-vpn-setting.png" width="220" alt="VISTORA Settings Network row for Allow torrents without VPN turned On with IP-exposure detail and No VPN badge"> | <img src="docs/screenshots/vistora-no-vpn-dialog.png" width="220" alt="VISTORA confirmation dialog titled Allow torrents without VPN? with Cancel and Allow without VPN actions"> | <img src="docs/screenshots/vistora-no-vpn-indicator.png" width="220" alt="VISTORA Downloads page with a No VPN badge in the header while the setting is On and no VPN is detected"> |
 
 ## Overview
 
