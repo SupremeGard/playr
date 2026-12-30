@@ -6,8 +6,12 @@ use crate::util::describe;
 
 use super::{SignalWait, ensure_serve_supported, print_serve_lines};
 
+const fn allow_no_vpn_applies(cli: &Cli) -> bool {
+    cli.allow_no_vpn && !cli.next && !cli.continue_playback
+}
+
 const fn vpn_policy(cli: &Cli) -> VpnPolicy {
-    if cli.allow_no_vpn {
+    if allow_no_vpn_applies(cli) {
         VpnPolicy::AllowNoVpn
     } else {
         VpnPolicy::Required
@@ -249,6 +253,19 @@ mod tests {
             vpn_policy(&cli_from(&["--allow-no-vpn", MAGNET])),
             VpnPolicy::AllowNoVpn
         );
+    }
+
+    #[test]
+    fn next_and_continue_force_required_vpn_policy() {
+        for flag in ["--next", "--continue"] {
+            let cli = cli_from(&["--allow-no-vpn", flag]);
+            assert!(cli.allow_no_vpn, "{flag}");
+            assert_eq!(
+                vpn_policy(&cli),
+                VpnPolicy::Required,
+                "{flag} must require a VPN even with --allow-no-vpn"
+            );
+        }
     }
 
     #[test]

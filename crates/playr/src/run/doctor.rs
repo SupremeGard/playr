@@ -173,8 +173,8 @@ fn doctor_text(report: &DoctorReport) -> String {
 
     if report.vpn.present {
         match report.vpn.interface.as_deref() {
-            Some(name) => lines.push(format!("vpn route: protected via {name}")),
-            None => lines.push("vpn route: protected".to_string()),
+            Some(name) => lines.push(format!("vpn route: VPN detected via {name}")),
+            None => lines.push("vpn route: VPN detected".to_string()),
         }
     } else if report.vpn.probe_failed {
         let failure = report
@@ -182,16 +182,18 @@ fn doctor_text(report: &DoctorReport) -> String {
             .failure
             .as_deref()
             .unwrap_or("VPN route check failed");
-        lines.push(format!("vpn route: route check failed ({failure})"));
+        lines.push(format!(
+            "vpn route: VPN not detected (route check failed: {failure})"
+        ));
     } else if report.vpn.interface_up {
         let failure = report
             .vpn
             .failure
             .as_deref()
             .unwrap_or("active route is not using the VPN interface");
-        lines.push(format!("vpn route: not protected ({failure})"));
+        lines.push(format!("vpn route: VPN not detected ({failure})"));
     } else {
-        lines.push("vpn route: not present".to_string());
+        lines.push("vpn route: VPN not detected".to_string());
     }
 
     lines.push(format!("history: {}", report.history.path));
@@ -388,13 +390,13 @@ mod tests {
             "player: vlc (found)\n\
              yt-dlp: yt-dlp (system) 2026.12.06\n\
              ffmpeg: ffmpeg (system) ffmpeg version 7.1\n\
-             vpn route: protected via wg0\n\
+             vpn route: VPN detected via wg0\n\
              history: /tmp/history.json\n"
         );
     }
 
     #[test]
-    fn doctor_text_reports_unprotected_route_and_missing_vpn() {
+    fn doctor_text_reports_missing_vpn_and_failed_route_detection() {
         let mut report = doctor_report();
         report.player.found = false;
         report.ytdlp = DoctorYtDlp {
@@ -423,12 +425,12 @@ mod tests {
             "player: vlc (not found)\n\
              yt-dlp: MISSING (run `playr setup` to install one)\n\
              ffmpeg: ffmpeg (system)\n\
-             vpn route: not protected (IPv4 route for 1.1.1.1 uses eth0)\n\
+             vpn route: VPN not detected (IPv4 route for 1.1.1.1 uses eth0)\n\
              history: /tmp/history.json\n"
         );
 
         report.vpn.interface_up = false;
-        assert!(doctor_text(&report).contains("vpn route: not present\n"));
+        assert!(doctor_text(&report).contains("vpn route: VPN not detected\n"));
     }
 
     #[test]
@@ -448,11 +450,11 @@ mod tests {
         let text = doctor_text(&report);
         assert!(
             text.contains(
-                "vpn route: route check failed (could not read /proc/net/route: permission denied)"
+                "vpn route: VPN not detected (route check failed: could not read /proc/net/route: permission denied)"
             ),
             "{text}"
         );
-        assert!(!text.contains("vpn route: not present"), "{text}");
+        assert!(!text.contains("vpn route: VPN detected"), "{text}");
         let value: serde_json::Value =
             serde_json::from_str(&doctor_json(&report)).expect("doctor_json emits valid JSON");
         assert_eq!(value["vpn"]["present"], false);

@@ -70,6 +70,12 @@ pub fn run(cli: &Cli) -> Result<()> {
         return Err(Error::MagnetFlagsUnsupported);
     }
 
+    if cli.allow_no_vpn && (cli.next || cli.continue_playback) {
+        eprintln!(
+            "playr: warning: --allow-no-vpn does not apply to --next/--continue; a VPN is required"
+        );
+    }
+
     if cli.next {
         return record::continue_next(cli, &player, &ytdlp, &spec);
     }

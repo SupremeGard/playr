@@ -28,7 +28,7 @@ use crate::media::Height;
                   torrent engine), and finally the Internet Archive film collection, \
                   and plays the best match.\n\n\
                   A magnet: link is played by the embedded torrent engine, which \
-                  requires a VPN interface unless --allow-no-vpn is given.",
+                  requires a VPN detected unless --allow-no-vpn is given.",
     after_help = "Only use this on content you have the right to watch."
 )]
 pub struct Cli {
@@ -182,8 +182,8 @@ pub struct Cli {
     )]
     pub vpn_iface: Option<String>,
 
-    /// Play magnet links without a VPN interface (bypasses the
-    /// fail-closed VPN gate; your traffic is then not VPN-protected)
+    /// Allow torrent traffic when no VPN is detected (other people in the
+    /// torrent can see your IP address). Does not apply to --next/--continue.
     #[arg(long, global = true)]
     pub allow_no_vpn: bool,
 

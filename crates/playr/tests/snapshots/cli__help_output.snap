@@ -8,7 +8,7 @@ Web pages are resolved to a real stream URL with yt-dlp first; direct media URLs
 
 Give a plain title instead of a URL and playr checks your local film folders first, then Knaben (which includes 1337x trackers) and YTS (the match is played from its magnet link by the embedded torrent engine), and finally the Internet Archive film collection, and plays the best match.
 
-A magnet: link is played by the embedded torrent engine, which requires a VPN interface unless --allow-no-vpn is given.
+A magnet: link is played by the embedded torrent engine, which requires a VPN detected unless --allow-no-vpn is given.
 
 Usage: playr [OPTIONS] [URL_OR_FILE] [-- <PLAYER_ARGS>...] [COMMAND]
 
@@ -122,7 +122,7 @@ Options:
           [env: PLAYR_VPN_IFACE]
 
       --allow-no-vpn
-          Play magnet links without a VPN interface (bypasses the fail-closed VPN gate; your traffic is then not VPN-protected)
+          Allow torrent traffic when no VPN is detected (other people in the torrent can see your IP address). Does not apply to --next/--continue
 
       --torrent-file <TEXT>
           In a torrent, play the file whose path contains this text (case-insensitive; the largest match wins)
