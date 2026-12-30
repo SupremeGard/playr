@@ -240,6 +240,7 @@ fn player_shell_state_install_served_session_installs_handle_and_stats() {
     state.install_served_session(
         super::playback_service::ServeCloseHandle::none(),
         Some(std::sync::Arc::new(std::sync::Mutex::new(None))),
+        None,
     );
 
     assert!(state.served_player.is_some(), "close handle installed");
@@ -250,7 +251,11 @@ fn player_shell_state_install_served_session_installs_handle_and_stats() {
         .expect("installed handle is taken back");
     handle.close();
 
-    state.install_served_session(super::playback_service::ServeCloseHandle::none(), None);
+    state.install_served_session(
+        super::playback_service::ServeCloseHandle::none(),
+        None,
+        None,
+    );
     assert!(state.served_player.is_some(), "close handle installed");
     assert!(
         state.served_live_stats.is_none(),

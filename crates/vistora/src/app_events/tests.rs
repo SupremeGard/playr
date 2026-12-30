@@ -1416,3 +1416,329 @@ fn escaping_episode_sheet_restores_root_focus_and_fullscreen_exit(cx: &mut TestA
     })
     .expect("episode sheet escape flow");
 }
+
+fn seed_loaded_series_episode(
+    view: &mut VistoraView,
+    episode_label: &str,
+    has_prev: bool,
+    has_next: bool,
+) -> MediaRef {
+    use crate::services::episode_service::{EpisodeView, SeasonEpisodes, SeriesEpisodes};
+    use crate::state::details_state::EpisodesState;
+
+    let media = MediaRef {
+        id: format!("series-{episode_label}"),
+        title: "Policy Show".to_string(),
+        kind: MediaKind::Episode,
+        episode_label: Some(episode_label.to_string()),
+        play_target: Some("Policy Show s01e01".to_string()),
+        ..MediaRef::default()
+    };
+    view.details_ctl.selected = Some(MediaRef {
+        id: "policy-show".to_string(),
+        title: "Policy Show".to_string(),
+        kind: MediaKind::Series,
+        ..MediaRef::default()
+    });
+    view.details_ctl.episodes_state = EpisodesState::Ready(SeriesEpisodes {
+        show_name: "Policy Show".to_string(),
+        show_id: 1,
+        poster_url: None,
+        seasons: vec![SeasonEpisodes {
+            season: 1,
+            episodes: vec![
+                EpisodeView {
+                    season: 1,
+                    episode: 1,
+                    title: None,
+                    watched: false,
+                    image: None,
+                    runtime: None,
+                },
+                EpisodeView {
+                    season: 1,
+                    episode: 2,
+                    title: None,
+                    watched: false,
+                    image: None,
+                    runtime: None,
+                },
+            ],
+        }],
+    });
+    view.player_ctl.player_media = Some(media.clone());
+    view.player_ctl.ui = PlayerUiState {
+        title: "Policy Show".to_string(),
+        episode_label: Some(episode_label.to_string()),
+        can_embed: true,
+        has_prev_episode: has_prev,
+        has_next_episode: has_next,
+        ..PlayerUiState::default()
+    };
+    view.page = Page::Player;
+    media
+}
+
+#[gpui_kit::test]
+fn manual_playback_uses_profile_no_vpn_opt_in_for_serve_and_external(cx: &mut TestAppContext) {
+    use crate::app_playback::test_serve;
+    use crate::services::playback_decision::PlaybackMode;
+    use crate::services::settings_service::VpnPolicy;
+
+    let harness = open_shell(cx);
+    let media = MediaRef {
+        id: "manual-policy".to_string(),
+        title: "Manual Policy".to_string(),
+        kind: MediaKind::Movie,
+        play_target: Some(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_string(),
+        ),
+        ..MediaRef::default()
+    };
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome("failed_no_match", "");
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.play_media(&media, window, cx));
+    })
+    .expect("manual serve play");
+    cx.run_until_parked();
+    assert_eq!(
+        test_serve::serve_policies(),
+        vec![VpnPolicy::AllowNoVpn],
+        "manual playback passes the opted-in policy to ServeTitleRequest"
+    );
+
+    let external_media = MediaRef {
+        id: "manual-external".to_string(),
+        title: "Manual External".to_string(),
+        kind: MediaKind::Movie,
+        play_target: Some("https://example.com/manual.mp4".to_string()),
+        ..MediaRef::default()
+    };
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.playback_mode = PlaybackMode::AlwaysExternal;
+            view.test_reset_external_playback_outcomes();
+            view.test_queue_external_playback_outcome("pending", "");
+            view.test_reset_serve_outcomes();
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.play_media(&external_media, window, cx));
+    })
+    .expect("manual external play");
+    cx.run_until_parked();
+    let requests = test_serve::external_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].vpn_policy, VpnPolicy::AllowNoVpn);
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.test_reset_external_playback_outcomes();
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn next_episode_command_requires_vpn_while_previous_stays_manual(cx: &mut TestAppContext) {
+    use crate::app_playback::test_serve;
+    use crate::services::settings_service::VpnPolicy;
+
+    let harness = open_shell(cx);
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            let _ = seed_loaded_series_episode(view, "S01E01", false, true);
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome("failed_no_match", "");
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.handle_player_command(PlayerCommand::NextEpisode, window, cx);
+        });
+    })
+    .expect("next episode command");
+    cx.run_until_parked();
+    assert_eq!(
+        test_serve::serve_policies(),
+        vec![VpnPolicy::Required],
+        "next episode stays automatic-required even when clicked"
+    );
+
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            let _ = seed_loaded_series_episode(view, "S01E02", true, false);
+            view.player_ctl.last_episode_nav_at = None;
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome("failed_no_match", "");
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.handle_player_command(PlayerCommand::PrevEpisode, window, cx);
+        });
+    })
+    .expect("previous episode command");
+    cx.run_until_parked();
+    assert_eq!(
+        test_serve::serve_policies(),
+        vec![VpnPolicy::AllowNoVpn],
+        "previous episode remains a manual start"
+    );
+}
+
+#[gpui_kit::test]
+fn automatic_up_next_external_play_requires_vpn(cx: &mut TestAppContext) {
+    use crate::app_playback::test_serve;
+    use crate::services::playback_decision::PlaybackMode;
+    use crate::services::settings_service::VpnPolicy;
+
+    let harness = open_shell(cx);
+    let current = MediaRef {
+        id: "external-current".to_string(),
+        title: "External Current".to_string(),
+        kind: MediaKind::Episode,
+        episode_label: Some("S01E01".to_string()),
+        play_target: Some("https://example.com/current.mp4".to_string()),
+        ..MediaRef::default()
+    };
+    let next = MediaRef {
+        id: "external-next".to_string(),
+        title: "External Next".to_string(),
+        kind: MediaKind::Episode,
+        episode_label: Some("S01E02".to_string()),
+        play_target: Some("https://example.com/next.mp4".to_string()),
+        ..MediaRef::default()
+    };
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            view.settings_ctl.settings.playback_mode = PlaybackMode::AlwaysExternal;
+            view.player_ctl.player_media = Some(current);
+            view.player_ctl.player_completed = true;
+            view.player_ctl.up_next_pending = Some(UpNextPending::new(
+                next,
+                view.player_ctl.serve_generation,
+                Instant::now(),
+                0,
+            ));
+            view.test_reset_external_playback_outcomes();
+            view.test_queue_external_playback_outcome("pending", "");
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.tick_up_next(window, cx));
+    })
+    .expect("tick up next external");
+    cx.run_until_parked();
+    let requests = test_serve::external_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].vpn_policy,
+        VpnPolicy::Required,
+        "automatic external playback must require VPN"
+    );
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.test_reset_external_playback_outcomes();
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn up_next_fire_and_tick_require_vpn(cx: &mut TestAppContext) {
+    use crate::app_playback::test_serve;
+    use crate::services::settings_service::VpnPolicy;
+
+    let harness = open_shell(cx);
+    let current = MediaRef {
+        id: "current-episode".to_string(),
+        title: "Policy Show".to_string(),
+        kind: MediaKind::Episode,
+        episode_label: Some("S01E01".to_string()),
+        play_target: Some("Policy Show s01e01".to_string()),
+        ..MediaRef::default()
+    };
+    let next = MediaRef {
+        id: "next-episode".to_string(),
+        title: "Policy Show".to_string(),
+        kind: MediaKind::Episode,
+        episode_label: Some("S01E02".to_string()),
+        play_target: Some(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_string(),
+        ),
+        ..MediaRef::default()
+    };
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            view.player_ctl.player_media = Some(current.clone());
+            view.player_ctl.ui = PlayerUiState {
+                title: "Policy Show".to_string(),
+                can_embed: true,
+                up_next: None,
+                ..PlayerUiState::default()
+            };
+            view.page = Page::Player;
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome("failed_no_match", "");
+            view.player_ctl.player_completed = true;
+            view.player_ctl.up_next_pending = Some(UpNextPending::new(
+                next.clone(),
+                view.player_ctl.serve_generation,
+                Instant::now(),
+                0,
+            ));
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.tick_up_next(window, cx));
+    })
+    .expect("tick up next");
+    cx.run_until_parked();
+    assert_eq!(test_serve::serve_policies(), vec![VpnPolicy::Required]);
+
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.player_ctl.player_media = Some(current);
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome("failed_no_match", "");
+            view.player_ctl.up_next_pending = Some(UpNextPending::new(
+                next,
+                view.player_ctl.serve_generation,
+                Instant::now(),
+                10,
+            ));
+            view.player_ctl.ui.up_next = Some(crate::state::player_ui_state::UpNextCard {
+                title: "Policy Show".to_string(),
+                episode_label: Some("S01E02".to_string()),
+                remaining_secs: 10,
+            });
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.handle_player_command(PlayerCommand::PlayUpNextNow, window, cx);
+        });
+    })
+    .expect("play up next now");
+    cx.run_until_parked();
+    assert_eq!(
+        test_serve::serve_policies(),
+        vec![VpnPolicy::Required],
+        "clicking play-up-next-now still uses the automatic-required policy"
+    );
+}

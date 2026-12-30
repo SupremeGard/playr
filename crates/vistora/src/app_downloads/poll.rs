@@ -285,6 +285,7 @@ impl VistoraView {
             session_or_status_changed || old_badge != new_status.badge_label() || terminal;
         if terminal {
             self.downloads_runtime.release_active(id);
+            self.downloads_ctl.unprotected_entries.remove(id);
         }
         let should_check_seeding = matches!(new_status, DownloadStatus::Completed { .. })
             && !old_was_completed_only
@@ -345,12 +346,14 @@ impl VistoraView {
         }
         if terminal {
             self.downloads_runtime.release_active(id);
+            self.downloads_ctl.unprotected_entries.remove(id);
             poll.persist = true;
         }
     }
 
     fn handle_cancelled_active_download(&mut self, id: &str, poll: &mut PollUpdate) {
         self.downloads_runtime.release_active(id);
+        self.downloads_ctl.unprotected_entries.remove(id);
         if let Some(removed) = self.downloads_ctl.remove_entry(id) {
             self.cleanup_entry_torrent_state(&removed);
             poll.cancelled_folders.push(removed.folder);
@@ -365,6 +368,7 @@ impl VistoraView {
         poll: &mut PollUpdate,
     ) {
         self.downloads_runtime.release_active(id);
+        self.downloads_ctl.unprotected_entries.remove(id);
         if let Some(entry) = self.downloads_ctl.entry_mut(id) {
             entry.status = DownloadStatus::Paused {
                 progress_bytes: progress.progress_bytes,
@@ -388,10 +392,12 @@ impl VistoraView {
     fn poll_active_seed(&mut self, id: &str, share_progress: ShareProgress, poll: &mut PollUpdate) {
         let Some(entry_snapshot) = self.downloads_ctl.entry(id).cloned() else {
             self.stop_active_seed(id);
+            self.downloads_ctl.unprotected_entries.remove(id);
             return;
         };
         let Some(path) = entry_snapshot.session.completed_path.clone() else {
             self.stop_active_seed(id);
+            self.downloads_ctl.unprotected_entries.remove(id);
             return;
         };
         let new_status = DownloadStatus::from_share_progress(&share_progress, &path);
@@ -411,6 +417,7 @@ impl VistoraView {
         }
         if terminal_seed {
             self.downloads_runtime.release_seed(id);
+            self.downloads_ctl.unprotected_entries.remove(id);
             poll.persist = true;
             if share_progress.state == ShareState::Failed
                 && let Some(error) = share_progress.error
@@ -421,14 +428,30 @@ impl VistoraView {
     }
 
     fn poll_share_progress(&mut self, poll: &mut PollUpdate) {
-        for share in &mut self.downloads_ctl.shares {
+        let mut updates = Vec::new();
+        let mut terminal_ids = Vec::new();
+        for share in &self.downloads_ctl.shares {
             let Some(progress) = self.downloads_runtime.share_progress(&share.id) else {
                 continue;
             };
+            if !matches!(
+                progress.state,
+                ShareState::Checking | ShareState::Seeding | ShareState::Paused
+            ) {
+                terminal_ids.push(share.id.clone());
+            }
             if progress != share.progress {
+                updates.push((share.id.clone(), progress));
+            }
+        }
+        for (id, progress) in updates {
+            if let Some(share) = self.downloads_ctl.share_mut(&id) {
                 share.progress = progress;
                 poll.changed = true;
             }
+        }
+        for id in terminal_ids {
+            self.downloads_ctl.unprotected_shares.remove(&id);
         }
     }
 

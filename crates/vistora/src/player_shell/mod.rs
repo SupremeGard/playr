@@ -119,6 +119,8 @@ pub(crate) struct PlayerShellState {
     pub(crate) last_mouse_pos: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     pub(crate) served_player: Option<playback_service::ServeCloseHandle>,
     pub(crate) served_live_stats: Option<playback_service::LiveStatsCell>,
+    pub(crate) served_vpn_protection: Option<super::services::settings_service::VpnProtection>,
+    pub(crate) pending_serve_policy: Option<super::services::settings_service::VpnPolicy>,
     pub(crate) source_proxy: Option<RangeProxySession>,
     pub(crate) serve_cancel: Option<playback_service::ServeCancel>,
     pub(crate) serve_pending_task: Option<gpui_kit::Task<()>>,

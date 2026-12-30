@@ -150,6 +150,7 @@ pub(crate) fn to_json_value(settings: &UserSettings) -> Value {
         "tmdb_api_key": settings.tmdb_api_key,
         "opensubtitles_api_key": settings.opensubtitles_api_key,
         "vpn_iface": settings.vpn_iface,
+        "allow_torrents_without_vpn": settings.allow_torrents_without_vpn,
         "playback_mode": settings.playback_mode.as_str(),
         "embedded_player": settings.embedded_player,
         "safe_filter": settings.safe_filter,
@@ -268,6 +269,10 @@ pub(crate) fn from_json_value(value: &Value) -> UserSettings {
         tmdb_api_key: optional("tmdb_api_key"),
         opensubtitles_api_key: optional("opensubtitles_api_key"),
         vpn_iface: optional("vpn_iface"),
+        allow_torrents_without_vpn: object
+            .get("allow_torrents_without_vpn")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         playback_mode,
         embedded_player: playback_mode != PlaybackMode::AlwaysExternal,
         safe_filter: object

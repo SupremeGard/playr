@@ -5,12 +5,13 @@ use gpui_kit::Context;
 use crate::services::ProfileContext;
 use crate::services::downloads_service::{
     self, SeedStartFailure, SeedStartOutcome, SeedStartRequest, SeedStartSubmission,
-    SeedingDecision, SeedingPolicy, ShareHandle, ShareState,
+    SeedingDecision, SeedingPolicy, ShareHandle, ShareState, VpnProtection,
 };
-use crate::services::settings_service;
+use crate::services::settings_service::{self, TorrentStartIntent};
 use crate::state::downloads_state::{
     DownloadEntry, DownloadKind, DownloadStatus, can_pause_status,
 };
+use crate::state::ui_copy::STOPPED_TORRENTS_WITHOUT_VPN;
 
 use super::VistoraView;
 
@@ -19,6 +20,15 @@ pub(super) enum SeedStartIntent {
     Auto,
     AcceptPrompt,
     ResumePaused,
+}
+
+impl SeedStartIntent {
+    const fn torrent_intent(self) -> TorrentStartIntent {
+        match self {
+            Self::Auto => TorrentStartIntent::Automatic,
+            Self::AcceptPrompt | Self::ResumePaused => TorrentStartIntent::Manual,
+        }
+    }
 }
 
 struct SeedStartContext {
@@ -80,6 +90,7 @@ impl VistoraView {
             self.settings_ctl.settings.torrent_discovery,
         );
         let vpn_iface = self.settings_ctl.settings.vpn_iface.clone();
+        let vpn_policy = self.torrent_vpn_policy(intent.torrent_intent());
         let (download_limit_bps, upload_limit_bps) = self.limit_options();
         let context = SeedStartContext {
             id: id.to_string(),
@@ -101,6 +112,7 @@ impl VistoraView {
                 output_dir: &entry.folder,
                 discovery,
                 vpn_iface: vpn_iface.as_deref(),
+                vpn_policy,
                 download_limit_bps,
                 upload_limit_bps,
             };
@@ -133,7 +145,7 @@ impl VistoraView {
             return;
         }
         match outcome {
-            SeedStartOutcome::Started => self.finish_seed_started(&context.id, cx),
+            SeedStartOutcome::Started => self.finish_seed_started_checked(&context.id, cx),
             SeedStartOutcome::NotEligible => self.finish_seed_not_eligible(context, cx),
             SeedStartOutcome::Failed(message) => {
                 self.set_status_error(format!("Couldn't seed: {message}"), cx);
@@ -146,9 +158,43 @@ impl VistoraView {
         }
     }
 
+    fn finish_seed_started_checked(&mut self, id: &str, cx: &mut Context<Self>) {
+        let protection = self.downloads_runtime.seed_vpn_protection(id);
+        let unprotected = matches!(protection, Some(VpnProtection::Unprotected));
+        if super::policy::must_stop_unprotected(
+            protection.as_ref(),
+            self.settings_ctl.settings.allow_torrents_without_vpn,
+        ) {
+            let _ = self.downloads_runtime.stop_seed(id);
+            self.downloads_ctl.unprotected_entries.remove(id);
+            if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+                entry.session.was_seeding = false;
+                if let Some(path) = entry.session.completed_path.clone() {
+                    entry.status = DownloadStatus::Completed { path };
+                } else {
+                    entry.status = DownloadStatus::Failed {
+                        message: STOPPED_TORRENTS_WITHOUT_VPN.to_string(),
+                    };
+                }
+            }
+            self.persist_downloads(cx);
+            cx.notify();
+            return;
+        }
+        self.finish_seed_started(id, cx);
+        if self.downloads_runtime.has_seed(id) && unprotected {
+            self.downloads_ctl
+                .unprotected_entries
+                .insert(id.to_string());
+        } else {
+            self.downloads_ctl.unprotected_entries.remove(id);
+        }
+    }
+
     fn finish_seed_started(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.downloads_ctl.entry(id).is_none() || !self.downloads_runtime.has_seed(id) {
             let _ = self.downloads_runtime.stop_seed(id);
+            self.downloads_ctl.unprotected_entries.remove(id);
             return;
         }
         if let Some(entry) = self.downloads_ctl.entry_mut(id) {
@@ -440,6 +486,7 @@ impl VistoraView {
         let seed_ids = self.downloads_runtime.seed_ids();
         for id in seed_ids {
             self.downloads_runtime.stop_seed(&id);
+            self.downloads_ctl.unprotected_entries.remove(&id);
             if let Some(entry) = self.downloads_ctl.entry_mut(&id)
                 && let Some(path) = entry.session.completed_path.clone()
             {

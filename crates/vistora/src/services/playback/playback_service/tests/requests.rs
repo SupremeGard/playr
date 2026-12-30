@@ -93,6 +93,10 @@ fn serve_title_requests_default_to_no_subtitles() {
     assert_eq!(request.subtitle_lang, None);
     assert_eq!(request.subtitle_pick, None);
     assert_eq!((request.season, request.episode), (None, None));
+    assert_eq!(
+        request.vpn_policy,
+        playr::backend::embedded::VpnPolicy::Required
+    );
 }
 
 #[test]
@@ -225,8 +229,18 @@ fn cli_for_request_defaults_unset_request_fields() {
     assert_eq!(cli.sub_lang, None);
     assert_eq!(cli.sub_pick, None);
     assert_eq!(cli.vpn_iface, None);
+    assert!(!cli.allow_no_vpn);
     assert_eq!(cli.player_args.len(), 0);
     assert_eq!(cli.profile, None);
+}
+
+#[test]
+fn cli_for_request_maps_vpn_policy_to_allow_no_vpn() {
+    let mut request = PlayRequest::new("magnet:?xt=urn:btih:abc", "Sintel");
+    request.vpn_policy = playr::backend::embedded::VpnPolicy::AllowNoVpn;
+    assert!(cli_for_request(&request).allow_no_vpn);
+    request.vpn_policy = playr::backend::embedded::VpnPolicy::Required;
+    assert!(!cli_for_request(&request).allow_no_vpn);
 }
 
 #[test]
@@ -236,6 +250,7 @@ fn cli_for_request_passes_explicit_fields_through() {
     request.quality_cap = Some(720);
     request.subtitle_lang = Some("en".to_string());
     request.vpn_iface = Some("wg0".to_string());
+    request.vpn_policy = playr::backend::embedded::VpnPolicy::AllowNoVpn;
     request.ytdlp_bin = Some("/x/yt-dlp".to_string());
     request.profile = Some("alice".to_string());
     let cli = cli_for_request(&request);
@@ -244,6 +259,7 @@ fn cli_for_request_passes_explicit_fields_through() {
     assert_eq!(cli.quality, playr::backend::media::Height::new(720));
     assert_eq!(cli.sub_lang.as_deref(), Some("en"));
     assert_eq!(cli.vpn_iface.as_deref(), Some("wg0"));
+    assert!(cli.allow_no_vpn);
     assert_eq!(cli.ytdlp_bin, "/x/yt-dlp");
     assert_eq!(cli.sub_pick, None);
     assert_eq!(cli.profile.as_deref(), Some("alice"));

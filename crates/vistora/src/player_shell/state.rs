@@ -21,11 +21,13 @@ impl PlayerShellState {
         if let Some(cancel) = self.serve_cancel.take() {
             cancel.cancel();
         }
+        self.pending_serve_policy = None;
         self.serve_pending_task = None;
     }
 
     pub(crate) fn finish_pending_serve(&mut self) {
         self.serve_cancel = None;
+        self.pending_serve_policy = None;
         if let Some(task) = self.serve_pending_task.take() {
             task.detach();
         }
@@ -87,6 +89,7 @@ impl PlayerShellState {
         self.serve_generation = self.serve_generation.saturating_add(1);
         let served = self.served_player.take();
         self.served_live_stats = None;
+        self.served_vpn_protection = None;
         self.source_proxy = None;
         self.terminate_embedded_session();
         self.progressive_monitor_task = None;
@@ -195,9 +198,18 @@ impl PlayerShellState {
         &mut self,
         close: playback_service::ServeCloseHandle,
         live_stats: Option<playback_service::LiveStatsCell>,
+        vpn_protection: Option<super::super::services::settings_service::VpnProtection>,
     ) {
         self.served_player = Some(close);
         self.served_live_stats = live_stats;
+        self.served_vpn_protection = vpn_protection;
+    }
+
+    pub(crate) fn take_served_session(&mut self) -> Option<playback_service::ServeCloseHandle> {
+        let served = self.served_player.take();
+        self.served_live_stats = None;
+        self.served_vpn_protection = None;
+        served
     }
 
     pub(crate) fn install_source_proxy(&mut self, proxy: super::RangeProxySession) {
@@ -226,10 +238,9 @@ impl PlayerShellState {
     pub(crate) fn present_not_embeddable(&mut self, media: &MediaRef, rate: f32) {
         self.cancel_pending_serve();
         self.serve_generation = self.serve_generation.saturating_add(1);
-        if let Some(handle) = self.served_player.take() {
+        if let Some(handle) = self.take_served_session() {
             handle.close();
         }
-        self.served_live_stats = None;
         self.cleanup_tracked_remux();
         self.terminate_embedded_session();
         self.player_media = Some(media.clone());
@@ -253,8 +264,7 @@ impl PlayerShellState {
     pub(crate) fn supersede_previous(
         &mut self,
     ) -> (Option<playback_service::ServeCloseHandle>, u64) {
-        let served = self.served_player.take();
-        self.served_live_stats = None;
+        let served = self.take_served_session();
         self.source_proxy = None;
         self.progressive_monitor_task = None;
         self.terminate_embedded_session();

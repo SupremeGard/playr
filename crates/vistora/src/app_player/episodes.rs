@@ -12,6 +12,7 @@ use super::super::player_shell::{
     AutoplayAttempt, UpNextArm, autoplay_episode_coords, autoplay_generation_consumed,
     loaded_series_for, serve_generation_is_current, should_autoplay_next_episode,
 };
+use super::super::services::settings_service::TorrentStartIntent;
 use super::super::services::{MediaRef, episode_service, library_service};
 use super::super::state::details_state::LoadedNeighbour;
 
@@ -152,12 +153,17 @@ impl VistoraView {
             return;
         }
         let direction = if next { "next" } else { "previous" };
+        let intent = if next {
+            TorrentStartIntent::Automatic
+        } else {
+            TorrentStartIntent::Manual
+        };
         if let Some(neighbors) =
             library_service::local_episode_neighbors(&self.library_ctl.library, &media)
         {
             let target = if next { neighbors.next } else { neighbors.prev };
             if let Some(neighbour) = target {
-                self.play_media(&neighbour, window, cx);
+                self.play_media_with_torrent_intent(&neighbour, window, cx, intent);
             } else {
                 self.set_status(
                     format!("No {direction} episode listed for “{}”", media.title),
@@ -169,7 +175,7 @@ impl VistoraView {
         }
         match self.details_ctl.loaded_neighbour(&media, next) {
             LoadedNeighbour::Neighbour(neighbour) => {
-                self.play_media(&neighbour, window, cx);
+                self.play_media_with_torrent_intent(&neighbour, window, cx, intent);
                 return;
             }
             LoadedNeighbour::NoNeighbour => {
@@ -210,7 +216,7 @@ impl VistoraView {
                 if let Some((target_season, target_episode)) = target {
                     let neighbour =
                         episode_service::episode_media_ref(&current, target_season, target_episode);
-                    view.play_media(&neighbour, window, cx);
+                    view.play_media_with_torrent_intent(&neighbour, window, cx, intent);
                 } else {
                     view.set_status(format!("No {direction} episode listed for “{title}”"), cx);
                     cx.notify();
@@ -242,7 +248,12 @@ impl VistoraView {
             }
             UpNextArm::PlayNow => {
                 self.player_ctl.sleep_timer_continue_for_autoplay = true;
-                self.play_media(&next_media, window, cx);
+                self.play_media_with_torrent_intent(
+                    &next_media,
+                    window,
+                    cx,
+                    TorrentStartIntent::Automatic,
+                );
             }
             UpNextArm::Countdown => cx.notify(),
         }
@@ -251,14 +262,14 @@ impl VistoraView {
     pub(super) fn fire_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(media) = self.player_ctl.fire_up_next() {
             self.player_ctl.sleep_timer_continue_for_autoplay = true;
-            self.play_media(&media, window, cx);
+            self.play_media_with_torrent_intent(&media, window, cx, TorrentStartIntent::Automatic);
         }
     }
 
     pub(crate) fn tick_up_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(media) = self.player_ctl.tick_up_next(Instant::now()) {
             self.player_ctl.sleep_timer_continue_for_autoplay = true;
-            self.play_media(&media, window, cx);
+            self.play_media_with_torrent_intent(&media, window, cx, TorrentStartIntent::Automatic);
         }
     }
 

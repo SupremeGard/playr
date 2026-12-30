@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use gpui_kit::{AppContext as _, TestAppContext};
 
 use crate::app::VistoraView;
-use crate::app_profiles::test_support::{ShellHarness, open_shell, open_shell_with};
+use crate::app_profiles::test_support::{ShellHarness, open_shell, open_shell_with, profile_ctx};
 use crate::pages::downloads::DownloadAction;
 use crate::pages::settings::ProfileAction;
 use crate::services::ProfileContext;
@@ -12,8 +13,10 @@ use crate::services::downloads_service::test_support::{
 };
 use crate::services::downloads_service::{
     self, DownloadEntry, DownloadKind, DownloadOrigin, DownloadProgress, DownloadStatus,
-    EngineDownloadState, SeedingPolicy, ShareProgress, ShareState, TorrentSessionMeta,
+    EngineDownloadState, SeedingPolicy, ShareProgress, ShareState, TorrentSessionMeta, VpnPolicy,
+    VpnProtection,
 };
+use crate::services::profile::settings_service;
 use crate::services::profile_service::{self, Avatar};
 
 mod h5;
@@ -51,6 +54,38 @@ fn write_stored_torrent(ctx: &ProfileContext, id: &str) -> PathBuf {
     let path = state_dir.join(format!("vistora-torrent-{id}.torrent"));
     std::fs::write(&path, b"stored torrent bytes").expect("write stored torrent");
     path
+}
+
+fn patch_boot_settings(root: &Path, overrides: &serde_json::Value) {
+    let settings_path = root.join("playr").join("vistora-settings.json");
+    let mut settings: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings_path).expect("read boot settings"))
+            .expect("parse boot settings");
+    let object = settings.as_object_mut().expect("settings object");
+    for (key, value) in overrides.as_object().expect("patch object") {
+        object.insert(key.clone(), value.clone());
+    }
+    std::fs::write(
+        &settings_path,
+        serde_json::to_string_pretty(&settings).expect("encode boot settings"),
+    )
+    .expect("write boot settings");
+}
+
+fn write_valid_stored_torrent(ctx: &ProfileContext, id: &str, video: &Path) -> PathBuf {
+    let plan = playr::backend::download::build_share_plan(
+        video,
+        &playr::backend::download::ShareOptions {
+            piece_length: Some(16 * 1024),
+            trackers: Vec::new(),
+        },
+    )
+    .expect("build share plan");
+    let state_dir = ctx.state_dir();
+    std::fs::create_dir_all(&state_dir).expect("create state dir");
+    let stored = state_dir.join(format!("vistora-torrent-{id}.torrent"));
+    std::fs::write(&stored, plan.torrent_bytes()).expect("write stored torrent");
+    stored
 }
 
 fn assert_no_ui_violations(probe: &HandleProbe) {
@@ -1241,6 +1276,812 @@ fn profile_switch_during_completion_persists_completed_download_for_old_profile_
     let reloaded = closed.reopen(cx);
     pump_download_runtime(&reloaded, cx);
     assert_profile_switch_completion_reloaded(cx, &reloaded, &profile_ctx, id, &folder, &video);
+}
+
+#[gpui_kit::test]
+fn auto_resume_on_load_requires_vpn_even_when_profile_allows_unprotected(cx: &mut TestAppContext) {
+    let probe_slot: Arc<Mutex<Option<BlockingProbe>>> = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&probe_slot);
+    let harness = open_shell_with(cx, move |root| {
+        patch_boot_settings(
+            root,
+            &serde_json::json!({ "allow_torrents_without_vpn": true }),
+        );
+        let playr = root.join("playr");
+        std::fs::create_dir_all(&playr).expect("create playr dir");
+        let folder = root.join("downloads").join("AutoResume");
+        std::fs::create_dir_all(&folder).expect("create folder");
+        std::fs::write(folder.join("Movie.mkv"), b"partial").expect("write partial");
+        let downloads = serde_json::json!([{
+            "id": "autores01",
+            "title": "Auto Resume Movie",
+            "origin": { "type": "magnet", "value": "magnet:?xt=urn:btih:bad" },
+            "kind": "torrent",
+            "season": null,
+            "episode": null,
+            "episode_label": null,
+            "poster_path": null,
+            "folder": folder.display().to_string(),
+            "outcome": { "state": "pending", "progress_bytes": 1, "total_bytes": 2, "paused": false },
+        }]);
+        std::fs::write(
+            playr.join(downloads_service::DOWNLOADS_FILE),
+            serde_json::to_string(&downloads).expect("encode downloads"),
+        )
+        .expect("write downloads");
+        let probe = BlockingProbe::new(
+            "auto-resume-policy",
+            BlockingOp::StartTorrent,
+            &folder.display().to_string(),
+        );
+        probe.intercept_starts();
+        *slot.lock().expect("probe slot") = Some(probe);
+    });
+    let probe = probe_slot
+        .lock()
+        .expect("probe slot")
+        .clone()
+        .expect("probe recorded");
+    probe.wait_for_entered(BlockingOp::StartTorrent, 1);
+    assert_eq!(
+        probe.last_policy(),
+        Some(VpnPolicy::Required),
+        "auto-resume must pass Required even when the profile allows manual no-VPN torrents"
+    );
+    pump_download_runtime(&harness, cx);
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            view.settings_ctl.settings.allow_torrents_without_vpn,
+            "seeded profile opt-in is loaded"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn auto_seed_on_load_requires_vpn_even_when_profile_allows_unprotected(cx: &mut TestAppContext) {
+    let probe_slot: Arc<Mutex<Option<BlockingProbe>>> = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&probe_slot);
+    let harness = open_shell_with(cx, move |root| {
+        patch_boot_settings(
+            root,
+            &serde_json::json!({
+                "allow_torrents_without_vpn": true,
+                "seeding_policy": "seed",
+            }),
+        );
+        let playr = root.join("playr");
+        std::fs::create_dir_all(&playr).expect("create playr dir");
+        let folder = root.join("downloads").join("AutoSeed");
+        std::fs::create_dir_all(&folder).expect("create folder");
+        let video = folder.join("Movie.mkv");
+        std::fs::write(&video, vec![b'x'; 32 * 1024]).expect("write completed video");
+        let ctx = profile_ctx(root);
+        let stored = write_valid_stored_torrent(&ctx, "autoseed01", &video);
+        let len = std::fs::metadata(&video).expect("metadata").len();
+        let downloads = serde_json::json!([{
+            "id": "autoseed01",
+            "title": "Auto Seed Movie",
+            "origin": { "type": "magnet", "value": "magnet:?xt=urn:btih:bad" },
+            "kind": "torrent",
+            "season": null,
+            "episode": null,
+            "episode_label": null,
+            "poster_path": null,
+            "folder": folder.display().to_string(),
+            "file_len": len,
+            "torrent_path": stored.display().to_string(),
+            "completed_path": video.display().to_string(),
+            "seeding_prompt": false,
+            "outcome": { "state": "completed", "path": video.display().to_string() },
+        }]);
+        std::fs::write(
+            playr.join(downloads_service::DOWNLOADS_FILE),
+            serde_json::to_string(&downloads).expect("encode downloads"),
+        )
+        .expect("write downloads");
+        let probe = BlockingProbe::new(
+            "auto-seed-policy",
+            BlockingOp::StartStoredSeed,
+            &folder.display().to_string(),
+        );
+        probe.intercept_starts();
+        *slot.lock().expect("probe slot") = Some(probe);
+    });
+    let probe = probe_slot
+        .lock()
+        .expect("probe slot")
+        .clone()
+        .expect("probe recorded");
+    probe.wait_for_entered(BlockingOp::StartStoredSeed, 1);
+    assert_eq!(
+        probe.last_policy(),
+        Some(VpnPolicy::Required),
+        "auto-seeding on load must pass Required even with the profile opt-in"
+    );
+    pump_download_runtime(&harness, cx);
+}
+
+#[gpui_kit::test]
+fn manual_retry_uses_profile_allow_no_vpn_policy(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let root = tempfile::tempdir().expect("download root");
+    let id = "manretry1";
+    let folder = root.path().join("Manual-Retry");
+    std::fs::create_dir_all(&folder).expect("create folder");
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.downloads_ctl.download_root = root.path().to_path_buf();
+            view.downloads_ctl.insert_entry(test_entry(
+                id,
+                DownloadStatus::Failed {
+                    message: "retry".to_string(),
+                },
+                folder.clone(),
+            ));
+            if let Some(entry) = view.downloads_ctl.entry_mut(id) {
+                entry.origin = DownloadOrigin::Magnet {
+                    magnet: TEST_MAGNET_BAD.to_string(),
+                };
+            }
+            view.set_allow_torrents_without_vpn(true, cx);
+        });
+    });
+    let probe = BlockingProbe::new(
+        "manual-retry-policy",
+        BlockingOp::StartTorrent,
+        &folder.display().to_string(),
+    );
+    probe.intercept_starts();
+    open_window_action(&harness, cx, DownloadAction::Retry(id.to_string()));
+    probe.wait_for_entered(BlockingOp::StartTorrent, 1);
+    assert_eq!(
+        probe.last_policy(),
+        Some(VpnPolicy::AllowNoVpn),
+        "manual Retry uses the profile no-VPN opt-in"
+    );
+    finish_download_jobs(&harness, cx);
+    cx.run_until_parked();
+    let persisted = settings_service::load(&profile_ctx(harness.state_root()));
+    assert!(persisted.allow_torrents_without_vpn);
+}
+
+#[gpui_kit::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end opt-out test covers download, seed, share, and protected survivors"
+)]
+fn opt_out_stops_unprotected_downloads_seeds_and_shares_and_keeps_protected(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::ui_copy::STOPPED_TORRENTS_WITHOUT_VPN;
+
+    let harness = open_shell(cx);
+    let root = tempfile::tempdir().expect("download root");
+    let profile_ctx = profile_ctx(harness.state_root());
+    let active_unprot_folder = root.path().join("active-unprotected");
+    let active_prot_folder = root.path().join("active-protected");
+    let seed_unprot_folder = root.path().join("seed-unprotected");
+    let seed_prot_folder = root.path().join("seed-protected");
+    for folder in [
+        &active_unprot_folder,
+        &active_prot_folder,
+        &seed_unprot_folder,
+        &seed_prot_folder,
+    ] {
+        std::fs::create_dir_all(folder).expect("create folder");
+    }
+    let active_unprot_file = active_unprot_folder.join("Movie.mkv");
+    std::fs::write(&active_unprot_file, b"partial").expect("write partial");
+    let seed_unprot_file = seed_unprot_folder.join("Movie.mkv");
+    std::fs::write(&seed_unprot_file, b"completed").expect("write completed");
+    let stored_share = write_stored_torrent(&profile_ctx, "opt-share-u");
+
+    let unprot_active = HandleProbe::new("opt-out-active-unprotected");
+    let prot_active = HandleProbe::new("opt-out-active-protected");
+    let unprot_seed = HandleProbe::new("opt-out-seed-unprotected");
+    let prot_seed = HandleProbe::new("opt-out-seed-protected");
+    let unprot_share = HandleProbe::new("opt-out-share-unprotected");
+    let prot_share = HandleProbe::new("opt-out-share-protected");
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.downloads_ctl.download_root = root.path().to_path_buf();
+            view.downloads_ctl.insert_entry(test_entry(
+                "opt-act-u",
+                DownloadStatus::Downloading {
+                    progress_bytes: 1,
+                    total_bytes: 2,
+                    download_bps: 0,
+                    upload_bps: 0,
+                    uploaded_bytes: 0,
+                    peers: None,
+                },
+                active_unprot_folder.clone(),
+            ));
+            view.downloads_ctl.insert_entry(test_entry(
+                "opt-act-p",
+                DownloadStatus::Downloading {
+                    progress_bytes: 1,
+                    total_bytes: 2,
+                    download_bps: 0,
+                    upload_bps: 0,
+                    uploaded_bytes: 0,
+                    peers: None,
+                },
+                active_prot_folder.clone(),
+            ));
+            let mut seed_u = test_entry(
+                "opt-seed-u",
+                DownloadStatus::Seeding {
+                    path: seed_unprot_file.clone(),
+                    total_bytes: 8,
+                    uploaded_bytes: 0,
+                    upload_bps: 0,
+                    peers: None,
+                },
+                seed_unprot_folder.clone(),
+            );
+            seed_u.session.completed_path = Some(seed_unprot_file.clone());
+            view.downloads_ctl.insert_entry(seed_u);
+            let mut seed_p = test_entry(
+                "opt-seed-p",
+                DownloadStatus::Seeding {
+                    path: seed_prot_folder.join("Movie.mkv"),
+                    total_bytes: 8,
+                    uploaded_bytes: 0,
+                    upload_bps: 0,
+                    peers: None,
+                },
+                seed_prot_folder.clone(),
+            );
+            seed_p.session.completed_path = Some(seed_prot_folder.join("Movie.mkv"));
+            view.downloads_ctl.insert_entry(seed_p);
+            unprot_active.set_vpn_protection(Some(VpnProtection::Unprotected));
+            view.test_attach_active_download("opt-act-u", unprot_active.clone(), true);
+            view.test_attach_active_download("opt-act-p", prot_active.clone(), true);
+            view.test_attach_active_seed_with_protection(
+                "opt-seed-u",
+                unprot_seed.clone(),
+                VpnProtection::Unprotected,
+            );
+            view.test_attach_active_seed("opt-seed-p", prot_seed.clone());
+            view.test_attach_share_with_protection(
+                "opt-share-u",
+                unprot_share.clone(),
+                "Unprotected Share",
+                VpnProtection::Unprotected,
+            );
+            view.test_attach_share("opt-share-p", prot_share.clone(), "Protected Share");
+            view.set_allow_torrents_without_vpn(true, cx);
+            assert_eq!(
+                view.downloads_ctl.unprotected_entries.len(),
+                2,
+                "unprotected entries are tracked"
+            );
+            assert!(
+                view.downloads_ctl
+                    .unprotected_shares
+                    .contains("opt-share-u"),
+                "unprotected share is tracked"
+            );
+        });
+    });
+    cx.run_until_parked();
+    let persisted_on = settings_service::load(&profile_ctx);
+    assert!(persisted_on.allow_torrents_without_vpn);
+
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.set_allow_torrents_without_vpn(false, cx);
+        });
+    });
+    for _ in 0..3 {
+        finish_download_jobs(&harness, cx);
+    }
+    cx.run_until_parked();
+
+    for probe in [&unprot_active, &unprot_seed, &unprot_share] {
+        assert_no_ui_violations(probe);
+        assert_events_off_ui(probe);
+        assert_eq!(
+            probe.events().len(),
+            1,
+            "unprotected handle stops once: {:?}",
+            probe.events()
+        );
+    }
+    assert_eq!(unprot_active.events()[0].op, FakeOp::StopPreservingFiles);
+    assert_eq!(unprot_seed.events()[0].op, FakeOp::Stop);
+    assert_eq!(unprot_share.events()[0].op, FakeOp::Stop);
+    for probe in [&prot_active, &prot_seed, &prot_share] {
+        assert!(
+            probe.events().is_empty(),
+            "protected handle must keep running: {:?}",
+            probe.events()
+        );
+    }
+    assert!(active_unprot_file.exists(), "partial files are preserved");
+    assert!(
+        seed_unprot_file.exists(),
+        "completed seed files are preserved"
+    );
+    assert!(
+        !stored_share.exists(),
+        "unprotected share torrent is removed"
+    );
+    let persisted_off = settings_service::load(&profile_ctx);
+    assert!(!persisted_off.allow_torrents_without_vpn);
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.downloads_runtime.has_active("opt-act-u"));
+        assert!(view.downloads_runtime.has_active("opt-act-p"));
+        assert!(!view.downloads_runtime.has_seed("opt-seed-u"));
+        assert!(view.downloads_runtime.has_seed("opt-seed-p"));
+        assert_eq!(
+            view.downloads_runtime.share_ids(),
+            vec!["opt-share-p".to_string()]
+        );
+        assert_eq!(
+            view.downloads_ctl
+                .entry("opt-act-u")
+                .map(|entry| &entry.status),
+            Some(&DownloadStatus::Failed {
+                message: STOPPED_TORRENTS_WITHOUT_VPN.to_string(),
+            })
+        );
+        assert_eq!(
+            view.downloads_ctl
+                .entry("opt-seed-u")
+                .map(|entry| &entry.status),
+            Some(&DownloadStatus::Completed {
+                path: seed_unprot_file.clone(),
+            })
+        );
+        assert!(view.downloads_ctl.share("opt-share-u").is_none());
+        assert!(view.downloads_ctl.share("opt-share-p").is_some());
+        assert!(view.downloads_ctl.unprotected_entries.is_empty());
+        assert!(view.downloads_ctl.unprotected_shares.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end profile-switch test covers A teardown, B isolation, and A restore"
+)]
+fn profile_switch_stops_unprotected_handles_and_isolates_opt_in(cx: &mut TestAppContext) {
+    let harness = open_shell_with(cx, |root| {
+        profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    });
+    let root = tempfile::tempdir().expect("download root");
+    let id = "swi-policy";
+    let folder = root.path().join("Switch-Policy");
+    std::fs::create_dir_all(&folder).expect("create folder");
+    let active_probe = HandleProbe::new("switch-unprotected-active");
+    active_probe.close_gate();
+    let seed_probe = HandleProbe::new("switch-unprotected-seed");
+    seed_probe.close_gate();
+    let share_probe = HandleProbe::new("switch-unprotected-share");
+    share_probe.close_gate();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.downloads_ctl.download_root = root.path().to_path_buf();
+            view.downloads_ctl.insert_entry(test_entry(
+                id,
+                DownloadStatus::Downloading {
+                    progress_bytes: 1,
+                    total_bytes: 2,
+                    download_bps: 0,
+                    upload_bps: 0,
+                    uploaded_bytes: 0,
+                    peers: None,
+                },
+                folder.clone(),
+            ));
+            view.test_attach_active_download_with_protection(
+                id,
+                active_probe.clone(),
+                Some(VpnProtection::Unprotected),
+            );
+
+            view.test_attach_active_seed_with_protection(
+                id,
+                seed_probe.clone(),
+                VpnProtection::Unprotected,
+            );
+            view.test_attach_share_with_protection(
+                "swi-share",
+                share_probe.clone(),
+                "Switch Share",
+                VpnProtection::Unprotected,
+            );
+            view.set_allow_torrents_without_vpn(true, cx);
+        });
+    });
+    cx.run_until_parked();
+    let profile_a_ctx = profile_ctx(harness.state_root());
+    assert!(
+        settings_service::load(&profile_a_ctx).allow_torrents_without_vpn,
+        "profile A opt-in is saved"
+    );
+    let runtime = cx.update(|cx| harness.view.read(cx).downloads_runtime.clone());
+    let mut restart = cx.expect_restart();
+    request_profile_switch(&harness, cx);
+    active_probe.wait_for_entered(FakeOp::StopPreservingFiles, 1);
+    assert!(
+        matches!(restart.try_recv(), Ok(None)),
+        "switch waits for A handles to stop"
+    );
+    active_probe.open_gate();
+    active_probe.wait_for_completed(FakeOp::StopPreservingFiles, 1);
+    seed_probe.wait_for_entered(FakeOp::Stop, 1);
+    seed_probe.open_gate();
+    seed_probe.wait_for_completed(FakeOp::Stop, 1);
+    share_probe.wait_for_entered(FakeOp::Stop, 1);
+    share_probe.open_gate();
+    share_probe.wait_for_completed(FakeOp::Stop, 1);
+    cx.update(|cx| harness.view.read(cx).test_wait_for_download_shutdown());
+    cx.update(|cx| harness.view.read(cx).test_wake_download_waiters());
+    cx.run_until_parked();
+    assert!(
+        matches!(restart.try_recv(), Ok(Some(_))),
+        "profile switch restarts after stopping handles"
+    );
+    assert!(runtime.is_shutting_down(), "old runtime shut down");
+    assert_eq!(runtime.active_ids(), Vec::<String>::new());
+    assert_eq!(runtime.seed_ids(), Vec::<String>::new());
+    assert_eq!(runtime.share_ids(), Vec::<String>::new());
+    assert_no_ui_violations(&active_probe);
+    assert_no_ui_violations(&seed_probe);
+    assert_no_ui_violations(&share_probe);
+    assert_events_off_ui(&active_probe);
+    assert_events_off_ui(&seed_probe);
+    assert_events_off_ui(&share_probe);
+
+    let closed = harness.close_view(cx);
+    let bob = closed.reopen(cx);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| {
+            bob.view
+                .read(cx)
+                .profile_ctx()
+                .and_then(|ctx| ctx.slug().map(ToOwned::to_owned))
+        }),
+        Some("bob".to_string()),
+        "reload boots into profile B"
+    );
+    cx.update(|cx| {
+        let view = bob.view.read(cx);
+        assert!(
+            !view.settings_ctl.settings.allow_torrents_without_vpn,
+            "profile B loads default-off policy"
+        );
+        assert!(view.downloads_ctl.unprotected_entries.is_empty());
+        assert!(view.downloads_ctl.unprotected_shares.is_empty());
+        assert_eq!(view.downloads_runtime.active_ids(), Vec::<String>::new());
+    });
+
+    let mut back_restart = cx.expect_restart();
+    cx.update_window(bob.handle.into(), |_, window, cx| {
+        bob.view.update(cx, |view, cx| {
+            view.handle_profile_action(ProfileAction::Switch(String::new()), window, cx);
+        });
+    })
+    .expect("switch back to default");
+    cx.run_until_parked();
+    cx.update(|cx| bob.view.read(cx).test_wake_download_waiters());
+    cx.run_until_parked();
+    assert!(
+        matches!(back_restart.try_recv(), Ok(Some(_))),
+        "switch back to default restarts"
+    );
+    let closed_bob = bob.close_view(cx);
+    let default_again = closed_bob.reopen(cx);
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(
+            default_again
+                .view
+                .read(cx)
+                .settings_ctl
+                .settings
+                .allow_torrents_without_vpn,
+            "profile A keeps its opt-in setting after switching back"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn manual_share_submit_uses_profile_allow_no_vpn_policy(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let root = tempfile::tempdir().expect("share source");
+    let source = root.path().join("Share.mkv");
+    std::fs::write(&source, vec![b'x'; 32 * 1024]).expect("write source");
+    let probe = BlockingProbe::new(
+        "manual-share-policy",
+        BlockingOp::StartShare,
+        &source.display().to_string(),
+    );
+    probe.intercept_starts();
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            let input = view.downloads_ctl.share_input.clone();
+            input.update(cx, |state, cx| {
+                state.set_value(source.display().to_string(), window, cx);
+            });
+            view.downloads_ctl.share_dialog_open = true;
+            view.submit_share(window, cx);
+        });
+    })
+    .expect("submit share");
+    probe.wait_for_entered(BlockingOp::StartShare, 1);
+    assert_eq!(
+        probe.last_policy(),
+        Some(VpnPolicy::AllowNoVpn),
+        "manual share submit uses the profile opt-in"
+    );
+    finish_download_jobs(&harness, cx);
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.downloads_ctl.share_busy);
+        assert!(view.downloads_ctl.shares.is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn manual_seed_prompt_accept_uses_profile_allow_no_vpn_policy(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let root = tempfile::tempdir().expect("download root");
+    let id = "manseed01";
+    let folder = root.path().join("Seed-Prompt");
+    std::fs::create_dir_all(&folder).expect("create folder");
+    let video = folder.join("Movie.mkv");
+    std::fs::write(&video, vec![b'x'; 32 * 1024]).expect("write video");
+    let profile_ctx = profile_ctx(harness.state_root());
+    let stored = write_valid_stored_torrent(&profile_ctx, id, &video);
+    let probe = BlockingProbe::new(
+        "manual-seed-policy",
+        BlockingOp::StartStoredSeed,
+        &folder.display().to_string(),
+    );
+    probe.intercept_starts();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            let mut entry = test_entry(
+                id,
+                DownloadStatus::Completed {
+                    path: video.clone(),
+                },
+                folder.clone(),
+            );
+            entry.session.torrent_path = Some(stored);
+            entry.session.completed_path = Some(video);
+            entry.seeding_prompt = true;
+            view.downloads_ctl.insert_entry(entry);
+            view.accept_seeding_prompt(id, cx);
+        });
+    });
+    probe.wait_for_entered(BlockingOp::StartStoredSeed, 1);
+    assert_eq!(
+        probe.last_policy(),
+        Some(VpnPolicy::AllowNoVpn),
+        "manual seed prompt acceptance uses the profile opt-in"
+    );
+    finish_download_jobs(&harness, cx);
+}
+
+#[gpui_kit::test]
+fn seeding_policy_seed_auto_start_requires_vpn(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let root = tempfile::tempdir().expect("download root");
+    let id = "autopol01";
+    let folder = root.path().join("Auto-Policy-Seed");
+    std::fs::create_dir_all(&folder).expect("create folder");
+    let video = folder.join("Movie.mkv");
+    std::fs::write(&video, vec![b'x'; 32 * 1024]).expect("write video");
+    let profile_ctx = profile_ctx(harness.state_root());
+    let stored = write_valid_stored_torrent(&profile_ctx, id, &video);
+    let probe = BlockingProbe::new(
+        "auto-policy-seed",
+        BlockingOp::StartStoredSeed,
+        &folder.display().to_string(),
+    );
+    probe.intercept_starts();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            view.settings_ctl.settings.seeding_policy = SeedingPolicy::Seed;
+            let mut entry = test_entry(
+                id,
+                DownloadStatus::Completed {
+                    path: video.clone(),
+                },
+                folder.clone(),
+            );
+            entry.session.torrent_path = Some(stored);
+            entry.session.completed_path = Some(video);
+            view.downloads_ctl.insert_entry(entry);
+            view.apply_seeding_policy(cx);
+        });
+    });
+    probe.wait_for_entered(BlockingOp::StartStoredSeed, 1);
+    assert_eq!(
+        probe.last_policy(),
+        Some(VpnPolicy::Required),
+        "seeding policy Always loop must require VPN even with profile opt-in"
+    );
+    finish_download_jobs(&harness, cx);
+}
+
+#[gpui_kit::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one test seeds active, seed, and share failure fixtures to assert no auto-restart"
+)]
+fn vpn_loss_failures_surface_and_do_not_restart_unprotected(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let root = tempfile::tempdir().expect("download root");
+    let active_id = "vpnloss-a";
+    let seed_id = "vpnloss-s";
+    let active_folder = root.path().join("VPN-Loss-Active");
+    let seed_folder = root.path().join("VPN-Loss-Seed");
+    std::fs::create_dir_all(&active_folder).expect("create active folder");
+    std::fs::create_dir_all(&seed_folder).expect("create seed folder");
+    let seed_file = seed_folder.join("Movie.mkv");
+    std::fs::write(&seed_file, vec![b'x'; 32 * 1024]).expect("write seed file");
+
+    let active_probe = HandleProbe::new("vpn-loss-active");
+    active_probe.set_vpn_protection(Some(VpnProtection::Unprotected));
+    active_probe.set_download_progress(DownloadProgress {
+        state: EngineDownloadState::Failed,
+        progress_bytes: 4,
+        total_bytes: 10,
+        download_bps: 0,
+        upload_bps: 0,
+        uploaded_bytes: 0,
+        peers: None,
+        file_index: None,
+        file_len: None,
+        file_path: None,
+        error: Some("VPN interface went away".to_string()),
+    });
+    let seed_probe = HandleProbe::new("vpn-loss-seed");
+    seed_probe.set_vpn_protection(Some(VpnProtection::Unprotected));
+    seed_probe.set_share_progress(ShareProgress {
+        state: ShareState::Failed,
+        total_bytes: 10,
+        verified_bytes: 10,
+        uploaded_bytes: 0,
+        upload_bps: 0,
+        peers: None,
+        error: Some("VPN interface went away".to_string()),
+    });
+    let share_probe = HandleProbe::new("vpn-loss-share");
+    share_probe.set_vpn_protection(Some(VpnProtection::Unprotected));
+    share_probe.set_share_progress(ShareProgress {
+        state: ShareState::Failed,
+        total_bytes: 10,
+        verified_bytes: 10,
+        uploaded_bytes: 0,
+        upload_bps: 0,
+        peers: None,
+        error: Some("VPN interface went away".to_string()),
+    });
+    let start_probe = BlockingProbe::new(
+        "vpn-loss-restart-guard",
+        BlockingOp::StartTorrent,
+        &active_folder.display().to_string(),
+    );
+    start_probe.intercept_starts();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            let mut active = test_entry(
+                active_id,
+                DownloadStatus::Downloading {
+                    progress_bytes: 4,
+                    total_bytes: 10,
+                    download_bps: 0,
+                    upload_bps: 0,
+                    uploaded_bytes: 0,
+                    peers: None,
+                },
+                active_folder,
+            );
+            active.origin = DownloadOrigin::Magnet {
+                magnet: TEST_MAGNET_BAD.to_string(),
+            };
+            view.downloads_ctl.insert_entry(active);
+            let mut seed = test_entry(
+                seed_id,
+                DownloadStatus::Seeding {
+                    path: seed_file.clone(),
+                    total_bytes: 10,
+                    uploaded_bytes: 0,
+                    upload_bps: 0,
+                    peers: None,
+                },
+                seed_folder,
+            );
+            seed.session.completed_path = Some(seed_file);
+            view.downloads_ctl.insert_entry(seed);
+            view.test_attach_active_download(active_id, active_probe.clone(), true);
+            view.test_attach_active_seed(seed_id, seed_probe.clone());
+            view.test_attach_share_with_protection(
+                "vpnloss-share",
+                share_probe.clone(),
+                "VPN Loss Share",
+                VpnProtection::Unprotected,
+            );
+            view.test_poll_downloads_once(cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        start_probe.events().is_empty(),
+        "VPN loss must not auto-restart unprotected downloads"
+    );
+    assert_eq!(
+        active_probe.events().len(),
+        1,
+        "failed active handle is released off UI"
+    );
+    assert_eq!(active_probe.events()[0].op, FakeOp::Drop);
+    assert_eq!(seed_probe.events().len(), 1);
+    assert_eq!(seed_probe.events()[0].op, FakeOp::Drop);
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(matches!(
+            view.downloads_ctl.entry(active_id).map(|entry| &entry.status),
+            Some(DownloadStatus::Failed { message }) if message.contains("VPN interface went away")
+        ));
+        assert!(matches!(
+            view.downloads_ctl.entry(seed_id).map(|entry| &entry.status),
+            Some(DownloadStatus::Failed { message }) if message.contains("VPN interface went away")
+        ));
+        assert_eq!(
+            view.downloads_ctl
+                .share("vpnloss-share")
+                .map(|share| &share.progress.state),
+            Some(&ShareState::Failed)
+        );
+        assert!(view.downloads_ctl.unprotected_entries.is_empty());
+        assert!(view.downloads_ctl.unprotected_shares.is_empty());
+        assert!(!view.downloads_runtime.has_active(active_id));
+        assert!(!view.downloads_runtime.has_seed(seed_id));
+    });
+}
+
+#[gpui_kit::test]
+fn allow_no_vpn_toggle_respects_writes_block_and_save_settings_preserves_it(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_shell(cx);
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.profiles_ctl.storage_operation_in_progress = true;
+            view.set_allow_torrents_without_vpn(true, cx);
+            assert!(
+                !view.settings_ctl.settings.allow_torrents_without_vpn,
+                "blocked writes leave the setting unchanged"
+            );
+            view.profiles_ctl.storage_operation_in_progress = false;
+            view.set_allow_torrents_without_vpn(true, cx);
+            assert!(view.settings_ctl.settings.allow_torrents_without_vpn);
+            view.save_settings(cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.run_until_parked();
+    let persisted = settings_service::load(&profile_ctx(harness.state_root()));
+    assert!(
+        persisted.allow_torrents_without_vpn,
+        "save_settings preserves the immediate-save opt-in"
+    );
 }
 
 #[gpui_kit::test]

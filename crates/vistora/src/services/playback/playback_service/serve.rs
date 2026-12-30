@@ -327,6 +327,7 @@ fn emit_accepted(
             subtitle_path: None,
             subtitle_lang: None,
             subtitle_error: None,
+            vpn_protection: None,
             close: ServeCloseHandle::none(),
             live_stats: None,
         }),

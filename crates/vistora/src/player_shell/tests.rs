@@ -66,6 +66,8 @@ pub(crate) fn player_shell_state_fixture() -> PlayerShellState {
         last_mouse_pos: None,
         served_player: None,
         served_live_stats: None,
+        served_vpn_protection: None,
+        pending_serve_policy: None,
         source_proxy: None,
         serve_cancel: None,
         serve_pending_task: None,

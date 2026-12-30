@@ -169,6 +169,7 @@ fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppCo
         ..super::CatalogFilters::default()
     };
     state.settings.hash_duplicates = true;
+    state.settings.allow_torrents_without_vpn = true;
     let filters_before = state.settings.catalog_filters.clone();
 
     let (settings, cap_invalid) = state.collect_form(&SettingsFormFields {
@@ -283,6 +284,17 @@ fn settings_collect_form_preserves_in_memory_fields(cx: &mut gpui_kit::TestAppCo
         "the in-memory filter presets are preserved"
     );
     assert!(settings.hash_duplicates, "the hashing opt-in is preserved");
+    assert!(
+        settings.allow_torrents_without_vpn,
+        "the no-VPN torrent opt-in is preserved through form collection"
+    );
+    let policy =
+        state.torrent_vpn_policy(crate::services::settings_service::TorrentStartIntent::Manual);
+    assert_eq!(
+        policy,
+        crate::services::settings_service::VpnPolicy::AllowNoVpn,
+        "the settings helper maps an opted-in manual start to AllowNoVpn"
+    );
 }
 
 #[cfg(feature = "vistora-tests")]

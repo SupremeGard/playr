@@ -333,10 +333,9 @@ impl VistoraView {
         let message = format!("Couldn’t prepare embedded player: {error}");
         self.player_ctl.cancel_pending_serve();
         self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
-        if let Some(handle) = self.player_ctl.served_player.take() {
+        if let Some(handle) = self.player_ctl.take_served_session() {
             handle.close();
         }
-        self.player_ctl.served_live_stats = None;
         self.player_ctl.terminate_embedded_session();
         self.player_ctl.clear_sleep_timer();
         self.player_ctl.cleanup_tracked_remux();
@@ -384,11 +383,10 @@ impl VistoraView {
             }
             SurfaceOpenOutcome::Failed { error } => {
                 let mode = self.settings_ctl.settings.playback_mode;
-                if mode != PlaybackMode::AlwaysExternal {
-                    if let Some(handle) = self.player_ctl.served_player.take() {
-                        handle.close();
-                    }
-                    self.player_ctl.served_live_stats = None;
+                if mode != PlaybackMode::AlwaysExternal
+                    && let Some(handle) = self.player_ctl.take_served_session()
+                {
+                    handle.close();
                 }
                 if mode == PlaybackMode::AlwaysExternal {
                     self.play_external(media, cx);
@@ -468,9 +466,8 @@ impl VistoraView {
         if belongs_to_current_pending_serve {
             return;
         }
-        if let Some(handle) = self.player_ctl.served_player.take() {
+        if let Some(handle) = self.player_ctl.take_served_session() {
             handle.close();
-            self.player_ctl.served_live_stats = None;
         }
     }
 

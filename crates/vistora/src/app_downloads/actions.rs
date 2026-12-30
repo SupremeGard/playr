@@ -5,14 +5,15 @@ use gpui_kit::{Context, Window};
 use crate::pages::downloads::DownloadAction;
 use crate::services::downloads_service::{
     self, ActiveHandle, ActiveStartOutcome, ActiveStartSubmission, DeletionPlan, DownloadKind,
-    EntryCleanup, LinkStartRequest, SeedingDecision, TorrentStartRequest,
+    EntryCleanup, LinkStartRequest, SeedingDecision, TorrentStartRequest, VpnProtection,
 };
-use crate::services::settings_service;
+use crate::services::settings_service::{self, TorrentStartIntent};
 use crate::services::{ExternalIds, MediaKind, MediaRef, ProfileContext};
 use crate::state::downloads_state::{
     DownloadEntry, DownloadOrigin, DownloadStatus, ExportTarget, RemoveConfirm, can_cancel_entry,
     can_pause_status, can_remove_status, can_resume_status, can_retry_status,
 };
+use crate::state::ui_copy::STOPPED_TORRENTS_WITHOUT_VPN;
 
 use super::seeding::SeedStartIntent;
 use super::{AddNotice, VistoraView};
@@ -146,14 +147,25 @@ impl VistoraView {
         }
     }
 
+    #[cfg(all(test, feature = "vistora-tests"))]
     pub(super) fn start_download_engine(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
-        self.start_download_engine_with_notice(id, None, cx)
+        self.start_download_engine_with_notice(id, None, TorrentStartIntent::Manual, cx)
+    }
+
+    pub(super) fn start_download_engine_with_intent(
+        &mut self,
+        id: &str,
+        intent: TorrentStartIntent,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.start_download_engine_with_notice(id, None, intent, cx)
     }
 
     pub(super) fn start_download_engine_with_notice(
         &mut self,
         id: &str,
         notice: Option<AddNotice>,
+        intent: TorrentStartIntent,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.downloads_runtime.has_active(id) {
@@ -162,7 +174,7 @@ impl VistoraView {
         let Some(entry) = self.downloads_ctl.entry(id).cloned() else {
             return false;
         };
-        let Some((kind, job)) = self.build_engine_start_job(&entry) else {
+        let Some((kind, job)) = self.build_engine_start_job(&entry, intent) else {
             self.fail_download_entry(id, "No download source resolved yet".to_string());
             self.report_failed_start_immediate(id, notice, cx);
             return false;
@@ -196,10 +208,12 @@ impl VistoraView {
     pub(super) fn build_engine_start_job(
         &self,
         entry: &DownloadEntry,
+        intent: TorrentStartIntent,
     ) -> Option<(DownloadKind, EngineStartJob)> {
         let quality_cap = self.settings_ctl.settings.quality_cap;
         let ytdlp_bin = self.settings_ctl.settings.ytdlp_bin.clone();
         let vpn_iface = self.settings_ctl.settings.vpn_iface.clone();
+        let vpn_policy = self.torrent_vpn_policy(intent);
         let allow_adult = self.profiles_ctl.visibility.allow_adult();
         let discovery = settings_service::effective_torrent_discovery_config(
             self.profile_ctx(),
@@ -222,6 +236,7 @@ impl VistoraView {
                         episode,
                         file_hint: None,
                         vpn_iface: vpn_iface.as_deref(),
+                        vpn_policy,
                         discovery,
                         download_limit_bps: downloads_service::limit_option(download_limit_bps),
                         upload_limit_bps: downloads_service::limit_option(upload_limit_bps),
@@ -264,11 +279,42 @@ impl VistoraView {
             return;
         }
         match outcome {
-            ActiveStartOutcome::Started => self.finish_engine_started(context, cx),
+            ActiveStartOutcome::Started => self.finish_engine_started_checked(context, cx),
             ActiveStartOutcome::Failed(message) => {
                 self.finish_engine_failed(context, message, cx);
             }
             ActiveStartOutcome::Discarded => {}
+        }
+    }
+
+    fn finish_engine_started_checked(
+        &mut self,
+        context: EngineStartContext,
+        cx: &mut Context<Self>,
+    ) {
+        let id = context.id.clone();
+        let protection = self.downloads_runtime.active_vpn_protection(&id);
+        let unprotected = matches!(protection, Some(VpnProtection::Unprotected));
+        if super::policy::must_stop_unprotected(
+            protection.as_ref(),
+            self.settings_ctl.settings.allow_torrents_without_vpn,
+        ) {
+            self.downloads_runtime.stop_active_preserving(&id);
+            self.downloads_ctl.unprotected_entries.remove(&id);
+            if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
+                entry.status = DownloadStatus::Failed {
+                    message: STOPPED_TORRENTS_WITHOUT_VPN.to_string(),
+                };
+            }
+            self.persist_downloads(cx);
+            cx.notify();
+            return;
+        }
+        self.finish_engine_started(context, cx);
+        if self.downloads_runtime.has_active(&id) && unprotected {
+            self.downloads_ctl.unprotected_entries.insert(id);
+        } else {
+            self.downloads_ctl.unprotected_entries.remove(&id);
         }
     }
 
@@ -346,6 +392,15 @@ impl VistoraView {
     }
 
     pub(super) fn restart_download(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        self.restart_download_with_intent(id, TorrentStartIntent::Manual, cx)
+    }
+
+    pub(super) fn restart_download_with_intent(
+        &mut self,
+        id: &str,
+        intent: TorrentStartIntent,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(is_title) = self
             .downloads_ctl
             .entry(id)
@@ -354,12 +409,12 @@ impl VistoraView {
             return false;
         };
         if is_title {
-            self.start_title_resolution(id, cx)
+            self.start_title_resolution(id, intent, cx)
         } else {
             if let Some(entry) = self.downloads_ctl.entry_mut(id) {
                 entry.status = DownloadStatus::Resolving;
             }
-            self.start_download_engine(id, cx)
+            self.start_download_engine_with_intent(id, intent, cx)
         }
     }
 

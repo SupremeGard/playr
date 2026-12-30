@@ -69,6 +69,8 @@ pub(crate) struct DownloadsState {
     pub(crate) pending_completion_checks: HashSet<String>,
     pub(crate) pending_torrent_stores: HashSet<String>,
     pub(crate) pending_completed_seed_checks: HashSet<String>,
+    pub(crate) unprotected_entries: HashSet<String>,
+    pub(crate) unprotected_shares: HashSet<String>,
     pub(crate) add_error: Option<String>,
     pub(crate) applied_seeding_policy: SeedingPolicy,
     pub(crate) download_dir_label: String,
@@ -103,6 +105,8 @@ impl DownloadsState {
             pending_completion_checks: HashSet::new(),
             pending_torrent_stores: HashSet::new(),
             pending_completed_seed_checks: HashSet::new(),
+            unprotected_entries: HashSet::new(),
+            unprotected_shares: HashSet::new(),
             add_error: None,
             applied_seeding_policy: SeedingPolicy::Ask,
             download_dir_label,
@@ -120,6 +124,7 @@ impl DownloadsState {
     }
 
     pub(crate) fn remove_share(&mut self, id: &str) -> Option<ShareEntry> {
+        self.unprotected_shares.remove(id);
         let index = self.shares.iter().position(|share| share.id == id)?;
         Some(self.shares.remove(index))
     }
@@ -137,6 +142,7 @@ impl DownloadsState {
     }
 
     pub(crate) fn remove_entry(&mut self, id: &str) -> Option<DownloadEntry> {
+        self.unprotected_entries.remove(id);
         let index = self.entry_index(id)?;
         Some(self.entries.remove(index))
     }

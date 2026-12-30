@@ -5,10 +5,11 @@ use gpui_kit::{ClipboardItem, Context, Window};
 use crate::services::ProfileContext;
 use crate::services::downloads_service::{
     self, PreparedShare, ShareHandle, SharePlan, ShareStartOutcome, ShareStartRequest,
-    ShareStartSubmission, StartedShare, TorrentDiscoveryConfig,
+    ShareStartSubmission, StartedShare, TorrentDiscoveryConfig, VpnProtection,
 };
-use crate::services::settings_service;
+use crate::services::settings_service::{self, TorrentStartIntent, VpnPolicy};
 use crate::state::downloads_state::{DownloadEntry, ExportDialog, ExportTarget, ShareEntry};
+use crate::state::ui_copy::STOPPED_TORRENTS_WITHOUT_VPN;
 
 use super::VistoraView;
 #[cfg(all(test, feature = "vistora-tests"))]
@@ -18,6 +19,7 @@ struct ShareStartJob {
     source: PathBuf,
     discovery: TorrentDiscoveryConfig,
     vpn_iface: Option<String>,
+    vpn_policy: VpnPolicy,
     download_limit_bps: u32,
     upload_limit_bps: u32,
     profile_ctx: ProfileContext,
@@ -58,6 +60,7 @@ impl ShareStartJob {
             plan,
             discovery: self.discovery.clone(),
             vpn_iface: self.vpn_iface.as_deref(),
+            vpn_policy: self.vpn_policy,
             download_limit_bps: self.download_limit_bps,
             upload_limit_bps: self.upload_limit_bps,
         })
@@ -156,6 +159,7 @@ impl VistoraView {
             self.settings_ctl.settings.torrent_discovery,
         );
         let vpn_iface = self.settings_ctl.settings.vpn_iface.clone();
+        let vpn_policy = self.torrent_vpn_policy(TorrentStartIntent::Manual);
         let (download_limit_bps, upload_limit_bps) = self.limit_options();
         let share_id = downloads_service::new_download_id();
         let id_for_state = share_id.clone();
@@ -168,6 +172,7 @@ impl VistoraView {
             source,
             discovery,
             vpn_iface,
+            vpn_policy,
             download_limit_bps,
             upload_limit_bps,
             profile_ctx: profile_ctx.clone(),
@@ -215,11 +220,29 @@ impl VistoraView {
     ) {
         match outcome {
             ShareStartOutcome::Started(started) => {
+                let protection = self.downloads_runtime.share_vpn_protection(id);
+                let unprotected = matches!(protection, Some(VpnProtection::Unprotected));
+                if super::policy::must_stop_share_start(
+                    protection.as_ref(),
+                    self.settings_ctl.settings.allow_torrents_without_vpn,
+                ) {
+                    let _ = self.downloads_runtime.discard_pending_share(id);
+                    self.downloads_ctl.unprotected_shares.remove(id);
+                    self.fail_share_start(STOPPED_TORRENTS_WITHOUT_VPN.to_string(), cx);
+                    return;
+                }
                 if !self.downloads_runtime.confirm_share(id) {
+                    self.downloads_runtime.discard_pending_share(id);
+                    self.downloads_ctl.unprotected_shares.remove(id);
                     self.fail_share_start("Could not start sharing".to_string(), cx);
                     return;
                 }
                 self.downloads_ctl.share_busy = false;
+                if unprotected {
+                    self.downloads_ctl.unprotected_shares.insert(id.to_string());
+                } else {
+                    self.downloads_ctl.unprotected_shares.remove(id);
+                }
                 let StartedShare {
                     name,
                     source,

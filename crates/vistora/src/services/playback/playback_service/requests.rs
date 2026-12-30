@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::services::{MediaKind, MediaRef, settings_service};
-use playr::backend::embedded::{DiscoveryMode, TorrentDiscoveryConfig, VpnPolicy};
+use playr::backend::embedded::{DiscoveryMode, TorrentDiscoveryConfig, VpnPolicy, VpnProtection};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PlayRequest {
@@ -13,6 +13,7 @@ pub(crate) struct PlayRequest {
     pub subtitle_lang: Option<String>,
     pub ytdlp_bin: Option<String>,
     pub vpn_iface: Option<String>,
+    pub vpn_policy: VpnPolicy,
     pub start_position_secs: Option<f64>,
     pub profile: Option<String>,
 }
@@ -28,6 +29,7 @@ impl PlayRequest {
             subtitle_lang: None,
             ytdlp_bin: None,
             vpn_iface: None,
+            vpn_policy: VpnPolicy::Required,
             start_position_secs: None,
             profile: None,
         }
@@ -328,6 +330,7 @@ pub(crate) enum ServeOutcome {
         subtitle_path: Option<std::path::PathBuf>,
         subtitle_lang: Option<String>,
         subtitle_error: Option<String>,
+        vpn_protection: Option<VpnProtection>,
         close: ServeCloseHandle,
         live_stats: Option<LiveStatsCell>,
     },

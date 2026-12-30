@@ -82,6 +82,7 @@ pub(super) fn hold_served<F: FnOnce(ServeOutcome) + Send>(
 ) {
     let url = served.url().to_owned();
     let (subtitle_path, subtitle_lang, subtitle_error) = served_subtitle_outcome(&served);
+    let vpn_protection = Some(served.vpn_protection());
     let live_stats: LiveStatsCell = std::sync::Arc::new(std::sync::Mutex::new(served.live_stats()));
     let (close_tx, close_rx) = std::sync::mpsc::channel();
     on_done(ServeOutcome::Serving {
@@ -90,6 +91,7 @@ pub(super) fn hold_served<F: FnOnce(ServeOutcome) + Send>(
         subtitle_path,
         subtitle_lang,
         subtitle_error,
+        vpn_protection,
         close: ServeCloseHandle { tx: Some(close_tx) },
         live_stats: Some(std::sync::Arc::clone(&live_stats)),
     });

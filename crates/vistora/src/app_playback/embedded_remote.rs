@@ -13,13 +13,19 @@ use super::embedded_html::EmbeddedOpenSeed;
 pub(super) struct PendingServedSession {
     close: Option<ServeCloseHandle>,
     live_stats: Option<LiveStatsCell>,
+    vpn_protection: Option<super::super::services::settings_service::VpnProtection>,
 }
 
 impl PendingServedSession {
-    pub(super) const fn new(close: ServeCloseHandle, live_stats: Option<LiveStatsCell>) -> Self {
+    pub(super) const fn new(
+        close: ServeCloseHandle,
+        live_stats: Option<LiveStatsCell>,
+        vpn_protection: Option<super::super::services::settings_service::VpnProtection>,
+    ) -> Self {
         Self {
             close: Some(close),
             live_stats,
+            vpn_protection,
         }
     }
 
@@ -28,12 +34,20 @@ impl PendingServedSession {
             close.close();
         }
         self.live_stats = None;
+        self.vpn_protection = None;
     }
 
-    fn into_installed(mut self) -> Option<(ServeCloseHandle, Option<LiveStatsCell>)> {
+    fn into_installed(
+        mut self,
+    ) -> Option<(
+        ServeCloseHandle,
+        Option<LiveStatsCell>,
+        Option<super::super::services::settings_service::VpnProtection>,
+    )> {
         let close = self.close.take()?;
         let live_stats = self.live_stats.take();
-        Some((close, live_stats))
+        let vpn_protection = self.vpn_protection.take();
+        Some((close, live_stats, vpn_protection))
     }
 }
 
@@ -163,9 +177,10 @@ impl VistoraView {
             Ok((session, proxy_url)) => {
                 self.player_ctl.install_source_proxy(session);
                 if let Some(served) = served
-                    && let Some((close, live_stats)) = served.into_installed()
+                    && let Some((close, live_stats, vpn_protection)) = served.into_installed()
                 {
-                    self.player_ctl.install_served_session(close, live_stats);
+                    self.player_ctl
+                        .install_served_session(close, live_stats, vpn_protection);
                 }
                 let args = spec.open_args(&proxy_url);
                 self.spawn_open_embedded_player_url_after_seed(args, seed, cx);

@@ -21,6 +21,7 @@ fn populated() -> UserSettings {
         tmdb_api_key: None,
         opensubtitles_api_key: None,
         vpn_iface: None,
+        allow_torrents_without_vpn: true,
         playback_mode: PlaybackMode::IntegratedOnly,
         embedded_player: true,
         safe_filter: false,
@@ -485,6 +486,35 @@ fn issue62_hash_duplicates_defaults_off_and_loads_legacy_as_off() {
     assert_eq!(from_json_value(&to_json_value(&on)), on);
     assert!(on.normalized().hash_duplicates);
     assert!(!UserSettings::default().normalized().hash_duplicates);
+}
+
+#[test]
+fn allow_torrents_without_vpn_defaults_off_roundtrips_and_rejects_bad_types() {
+    assert!(!UserSettings::default().allow_torrents_without_vpn);
+    assert!(!from_json_value(&json!({})).allow_torrents_without_vpn);
+    for bad in [json!("true"), json!(1), json!(null), json!([])] {
+        assert!(
+            !from_json_value(&json!({ "allow_torrents_without_vpn": bad }))
+                .allow_torrents_without_vpn,
+            "bad value {bad} must load as false"
+        );
+    }
+    assert!(
+        from_json_value(&json!({ "allow_torrents_without_vpn": true })).allow_torrents_without_vpn
+    );
+    let on = UserSettings {
+        allow_torrents_without_vpn: true,
+        ..UserSettings::default()
+    };
+    let stored = to_json_value(&on);
+    assert_eq!(stored["allow_torrents_without_vpn"], json!(true));
+    assert_eq!(from_json_value(&stored), on.normalized());
+    assert!(on.normalized().allow_torrents_without_vpn);
+    assert!(
+        !UserSettings::default()
+            .normalized()
+            .allow_torrents_without_vpn
+    );
 }
 
 #[test]

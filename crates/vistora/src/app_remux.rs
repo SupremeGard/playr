@@ -56,6 +56,7 @@ pub(crate) struct ServedRemuxOpen {
     pub(crate) subtitle_path: Option<std::path::PathBuf>,
     pub(crate) subtitle_lang: Option<String>,
     pub(crate) subtitle_error: Option<String>,
+    pub(crate) vpn_protection: Option<super::services::settings_service::VpnProtection>,
     pub(crate) close: ServeCloseHandle,
     pub(crate) live_stats: Option<LiveStatsCell>,
 }
@@ -121,10 +122,9 @@ impl VistoraView {
     }
 
     fn close_served_player(&mut self) {
-        if let Some(handle) = self.player_ctl.served_player.take() {
+        if let Some(handle) = self.player_ctl.take_served_session() {
             handle.close();
         }
-        self.player_ctl.served_live_stats = None;
     }
 
     fn install_remuxed_player_path(&mut self, mp4_path: &std::path::Path) -> String {

@@ -25,6 +25,7 @@ fn populated() -> UserSettings {
         tmdb_api_key: None,
         opensubtitles_api_key: Some("subtitle-key".to_string()),
         vpn_iface: None,
+        allow_torrents_without_vpn: true,
         playback_mode: PlaybackMode::IntegratedOnly,
         embedded_player: true,
         safe_filter: false,
@@ -158,6 +159,7 @@ fn issue55_two_profiles_keep_independent_new_values_via_save_to() {
         subtitle_size: 125,
         subtitle_delay_secs: 2.0,
         autoplay_next_episode: true,
+        allow_torrents_without_vpn: true,
         ..UserSettings::default()
     };
     let bob = UserSettings {
@@ -166,6 +168,7 @@ fn issue55_two_profiles_keep_independent_new_values_via_save_to() {
         subtitle_size: 75,
         subtitle_delay_secs: -3.5,
         autoplay_next_episode: false,
+        allow_torrents_without_vpn: false,
         ..UserSettings::default()
     };
     save_to(&alice_path, &alice).expect("save alice");
@@ -182,6 +185,8 @@ fn issue55_two_profiles_keep_independent_new_values_via_save_to() {
     );
     assert!(loaded_alice.autoplay_next_episode);
     assert!(!loaded_bob.autoplay_next_episode);
+    assert!(loaded_alice.allow_torrents_without_vpn);
+    assert!(!loaded_bob.allow_torrents_without_vpn);
     let alice_changed = UserSettings {
         audio_track: Some(0),
         subtitle_size: 200,

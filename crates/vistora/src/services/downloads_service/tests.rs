@@ -1023,6 +1023,80 @@ fn apply_loaded_seeding_action_updates_entry_and_reports_changes() {
 }
 
 #[test]
+fn start_options_carry_explicit_vpn_policy() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let video = dir.path().join("Film.mkv");
+    fs::write(&video, vec![b'x'; 32 * 1024]).expect("write source");
+    let discovery = TorrentDiscoveryConfig::local();
+    let plan = plan_share_source(&video, &discovery).expect("share plan");
+    let download_request = TorrentStartRequest {
+        magnet: &magnet_link("Film"),
+        output_dir: dir.path(),
+        season: None,
+        episode: None,
+        file_hint: None,
+        vpn_iface: Some("wg0"),
+        vpn_policy: VpnPolicy::AllowNoVpn,
+        discovery: discovery.clone(),
+        download_limit_bps: None,
+        upload_limit_bps: None,
+        seed_after_complete: false,
+    };
+    assert_eq!(
+        torrent_download_options(&download_request).vpn_policy,
+        VpnPolicy::AllowNoVpn
+    );
+    assert_eq!(
+        torrent_download_options(&download_request).vpn_iface,
+        Some("wg0")
+    );
+
+    let share_request = ShareStartRequest {
+        plan: &plan,
+        discovery: discovery.clone(),
+        vpn_iface: None,
+        vpn_policy: VpnPolicy::Required,
+        download_limit_bps: 0,
+        upload_limit_bps: 0,
+    };
+    assert_eq!(
+        share_start_options(&share_request).vpn_policy,
+        VpnPolicy::Required
+    );
+
+    let seed_request = SeedStartRequest {
+        torrent_bytes: plan.torrent_bytes(),
+        output_dir: dir.path(),
+        discovery,
+        vpn_iface: None,
+        vpn_policy: VpnPolicy::AllowNoVpn,
+        download_limit_bps: 0,
+        upload_limit_bps: 0,
+    };
+    assert_eq!(
+        seed_start_options(&seed_request).vpn_policy,
+        VpnPolicy::AllowNoVpn
+    );
+}
+
+#[test]
+fn seed_after_complete_requires_protected_handle() {
+    let protected = VpnProtection::Protected {
+        interface: "tun0".to_string(),
+    };
+    assert!(seed_after_complete_allowed(true, &protected));
+    assert!(!seed_after_complete_allowed(false, &protected));
+    assert!(!seed_after_complete_allowed(
+        true,
+        &VpnProtection::Unprotected
+    ));
+    assert!(!seed_after_complete_allowed(
+        false,
+        &VpnProtection::Unprotected
+    ));
+}
+
+#[test]
 fn limit_option_treats_zero_as_unlimited() {
     assert_eq!(limit_option(0), None);
     assert_eq!(limit_option(1), Some(1));

@@ -411,6 +411,9 @@ fn attempt_config_maps_magnet_options_and_malformed_magnet_retries_before_vpn() 
     assert_eq!(options.vpn_iface, Some("definitely-absent0"));
     assert_eq!(options.vpn_policy, VpnPolicy::Required);
 
+    config.vpn_policy = VpnPolicy::AllowNoVpn;
+    assert_eq!(config.magnet_options().vpn_policy, VpnPolicy::AllowNoVpn);
+
     let result = attempt_magnet("not a magnet", &mut config);
     assert!(
         matches!(result, AttemptOutcome::Retry(_)),

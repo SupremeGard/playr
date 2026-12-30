@@ -10,6 +10,7 @@ use super::super::services::playback_decision::{
     Decision, FallbackReason, PlaybackMode, SourceAssessment, assess, decide,
 };
 use super::super::services::playback_service::{self, ServeFailure, ServeFailureKind};
+use super::super::services::settings_service::{TorrentStartIntent, VpnPolicy};
 use super::super::state::player_ui_state::PlayerUiState;
 use super::super::state::ui_copy::EXTERNAL_PLAYER_SUFFIX;
 
@@ -133,6 +134,16 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.play_media_with_torrent_intent(media, window, cx, TorrentStartIntent::Manual);
+    }
+
+    pub(crate) fn play_media_with_torrent_intent(
+        &mut self,
+        media: &MediaRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        intent: TorrentStartIntent,
+    ) {
         if self.profiles_ctl.pin_locked() {
             cx.notify();
             return;
@@ -173,16 +184,20 @@ impl VistoraView {
         }
         self.clear_up_next();
         self.player_ctl.capture_return_page(self.page);
-        self.play_resolved_target(media, &target, window, cx);
+        let vpn_policy = self.torrent_vpn_policy(intent);
+        self.play_resolved_target(media, window, cx, vpn_policy);
     }
 
     fn play_resolved_target(
         &mut self,
         media: &MediaRef,
-        target: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
+        vpn_policy: VpnPolicy,
     ) {
+        let Some(target) = media.play_target.as_deref() else {
+            return;
+        };
         let mode = self.settings_ctl.settings.playback_mode;
         let assessment = assess(target, None);
         tracing::debug!(
@@ -194,7 +209,7 @@ impl VistoraView {
             assessment.plan,
         );
         if mode == PlaybackMode::AlwaysExternal {
-            self.play_external(media, cx);
+            self.play_external_with_policy(media, cx, vpn_policy);
             return;
         }
         let kind = library_service::classify(target);
@@ -202,15 +217,15 @@ impl VistoraView {
             self.focus.focus(window, cx);
         }
         if kind == TargetKind::Magnet {
-            self.start_serve_play(media, cx);
+            self.start_serve_play(media, cx, vpn_policy);
             return;
         }
         if kind == TargetKind::Title {
-            self.start_serve_title_play(media, cx);
+            self.start_serve_title_play(media, cx, vpn_policy);
             return;
         }
         if kind == TargetKind::WebPage {
-            self.play_external(media, cx);
+            self.play_external_with_policy(media, cx, vpn_policy);
             return;
         }
         let decision = assessment.refine_decision_reason(decide(mode, assessment.plan, None, None));
@@ -228,7 +243,7 @@ impl VistoraView {
             decision @ (Decision::OfferFallback { .. } | Decision::IntegratedFailed { .. }) => {
                 self.apply_decision(media, decision, cx);
             }
-            Decision::ExternalNow => self.play_external(media, cx),
+            Decision::ExternalNow => self.play_external_with_policy(media, cx, vpn_policy),
             Decision::TemporaryFailure => {
                 self.set_status_error(
                     format!(

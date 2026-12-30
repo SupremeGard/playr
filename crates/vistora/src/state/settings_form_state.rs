@@ -59,6 +59,14 @@ impl SettingsFormState {
         metadata_service::has_api_key_in_settings(self.settings.tmdb_api_key.as_deref())
     }
 
+    #[must_use]
+    pub(crate) const fn torrent_vpn_policy(
+        &self,
+        intent: settings_service::TorrentStartIntent,
+    ) -> settings_service::VpnPolicy {
+        settings_service::torrent_vpn_policy(self.settings.allow_torrents_without_vpn, intent)
+    }
+
     pub(crate) fn collect_form(&self, fields: &SettingsFormFields<'_>) -> (UserSettings, bool) {
         let player = fields.player;
         let subtitle = fields.subtitle;
@@ -105,6 +113,7 @@ impl SettingsFormState {
             } else {
                 Some(vpn.to_string())
             },
+            allow_torrents_without_vpn: self.settings.allow_torrents_without_vpn,
             playback_mode: self.settings.playback_mode,
             embedded_player: self.settings.embedded_player,
             safe_filter: true,

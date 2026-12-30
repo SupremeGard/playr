@@ -12,11 +12,11 @@ pub(crate) use playr::backend::download::{
 };
 pub(crate) use playr::backend::download::{
     LinkDownloadHandle, LinkDownloadOptions, TorrentDownloadHandle, TorrentDownloadOptions,
+    VpnPolicy, VpnProtection,
 };
 use playr::backend::download::{
-    ShareOptions, ShareStartOptions, TorrentSummary, VpnPolicy, build_share_plan,
-    inspect_seedable_torrent, share_trackers_for_mode, start_share, start_torrent_seed,
-    verified_file_len,
+    ShareOptions, TorrentSummary, build_share_plan, inspect_seedable_torrent,
+    share_trackers_for_mode, verified_file_len,
 };
 #[cfg(all(test, feature = "vistora-tests"))]
 use test_support::{BlockingOp, observe};
@@ -28,15 +28,25 @@ mod deletion;
 mod handles;
 mod paths;
 mod runtime;
+mod start_requests;
 mod storage;
 #[cfg(all(test, feature = "vistora-tests"))]
 pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 mod torrent_state;
+
 pub(crate) use playr::backend::download::DeletionPlan;
 #[cfg(test)]
 pub(crate) use playr::backend::download::{DeleteError, ExportError};
+pub(crate) use start_requests::{
+    LinkStartRequest, SeedStartRequest, ShareStartRequest, TorrentStartRequest, start_link,
+    start_share_plan, start_stored_seed, start_torrent,
+};
+#[cfg(test)]
+pub(crate) use start_requests::{
+    seed_after_complete_allowed, seed_start_options, share_start_options, torrent_download_options,
+};
 
 pub(crate) use deletion::{
     deletion_candidates, execute_entry_deletion, plan_entry_deletion, plan_listed_deletion,
@@ -532,104 +542,6 @@ pub(crate) struct MediaDownloadPlan {
     pub(crate) episode_label: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct TorrentStartRequest<'a> {
-    pub(crate) magnet: &'a str,
-    pub(crate) output_dir: &'a Path,
-    pub(crate) season: Option<u32>,
-    pub(crate) episode: Option<u32>,
-    pub(crate) file_hint: Option<&'a str>,
-    pub(crate) vpn_iface: Option<&'a str>,
-    pub(crate) discovery: TorrentDiscoveryConfig,
-    pub(crate) download_limit_bps: Option<u32>,
-    pub(crate) upload_limit_bps: Option<u32>,
-    pub(crate) seed_after_complete: bool,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct LinkStartRequest<'a> {
-    pub(crate) url: &'a str,
-    pub(crate) output_dir: &'a Path,
-    pub(crate) quality_cap: Option<u32>,
-    pub(crate) audio_only: bool,
-    pub(crate) ytdlp_bin: Option<&'a str>,
-    pub(crate) allow_adult: bool,
-}
-
-pub(crate) fn start_torrent(
-    request: &TorrentStartRequest<'_>,
-) -> std::result::Result<TorrentDownloadHandle, String> {
-    #[cfg(all(test, feature = "vistora-tests"))]
-    observe(
-        BlockingOp::StartTorrent,
-        &request.output_dir.to_string_lossy(),
-    );
-    ensure_download_folder(request.output_dir)?;
-    let options = TorrentDownloadOptions {
-        output_dir: request.output_dir,
-        season: request.season,
-        episode: request.episode,
-        file_hint: request.file_hint,
-        initial_peers: None,
-        discovery: request.discovery.clone(),
-        vpn_iface: request.vpn_iface,
-        vpn_policy: VpnPolicy::Required,
-        download_limit_bps: request.download_limit_bps,
-        upload_limit_bps: request.upload_limit_bps,
-    };
-    match playr::backend::download::start_torrent_download(request.magnet, &options) {
-        Ok(handle) => {
-            handle.set_seed_after_complete(request.seed_after_complete);
-            Ok(handle)
-        }
-        Err(error) => {
-            cleanup_empty_folder(request.output_dir);
-            Err(error.to_string())
-        }
-    }
-}
-
-pub(crate) fn start_link(
-    request: &LinkStartRequest<'_>,
-) -> std::result::Result<LinkDownloadHandle, String> {
-    #[cfg(all(test, feature = "vistora-tests"))]
-    observe(BlockingOp::StartLink, &request.output_dir.to_string_lossy());
-    ensure_download_folder(request.output_dir)?;
-    let options = LinkDownloadOptions {
-        output_dir: request.output_dir,
-        quality_cap: request.quality_cap,
-        audio_only: request.audio_only,
-        ytdlp_bin: request.ytdlp_bin,
-        allow_adult: request.allow_adult,
-    };
-    match playr::backend::download::start_link_download(request.url, &options) {
-        Ok(handle) => Ok(handle),
-        Err(error) => {
-            cleanup_empty_folder(request.output_dir);
-            Err(error.to_string())
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct ShareStartRequest<'a> {
-    pub(crate) plan: &'a SharePlan,
-    pub(crate) discovery: TorrentDiscoveryConfig,
-    pub(crate) vpn_iface: Option<&'a str>,
-    pub(crate) download_limit_bps: u32,
-    pub(crate) upload_limit_bps: u32,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct SeedStartRequest<'a> {
-    pub(crate) torrent_bytes: &'a [u8],
-    pub(crate) output_dir: &'a Path,
-    pub(crate) discovery: TorrentDiscoveryConfig,
-    pub(crate) vpn_iface: Option<&'a str>,
-    pub(crate) download_limit_bps: u32,
-    pub(crate) upload_limit_bps: u32,
-}
-
 pub(crate) const fn limit_option(bps: u32) -> Option<u32> {
     if bps == 0 { None } else { Some(bps) }
 }
@@ -647,48 +559,6 @@ pub(crate) fn plan_share_source(
     discovery: &TorrentDiscoveryConfig,
 ) -> std::result::Result<SharePlan, String> {
     build_share_plan(source, &share_options_for_discovery(discovery))
-        .map_err(|error| error.to_string())
-}
-
-const fn share_vpn_policy() -> VpnPolicy {
-    if cfg!(any(test, feature = "vistora-tests")) {
-        VpnPolicy::AllowNoVpn
-    } else {
-        VpnPolicy::Required
-    }
-}
-
-pub(crate) fn start_share_plan(
-    request: &ShareStartRequest<'_>,
-) -> std::result::Result<TorrentShareHandle, String> {
-    let options = ShareStartOptions {
-        discovery: request.discovery.clone(),
-        vpn_iface: request.vpn_iface,
-        vpn_policy: share_vpn_policy(),
-        initial_peers: None,
-        download_limit_bps: limit_option(request.download_limit_bps),
-        upload_limit_bps: limit_option(request.upload_limit_bps),
-    };
-    start_share(request.plan, &options).map_err(|error| error.to_string())
-}
-
-pub(crate) fn start_stored_seed(
-    request: &SeedStartRequest<'_>,
-) -> std::result::Result<TorrentShareHandle, String> {
-    #[cfg(all(test, feature = "vistora-tests"))]
-    observe(
-        BlockingOp::StartStoredSeed,
-        &request.output_dir.to_string_lossy(),
-    );
-    let options = ShareStartOptions {
-        discovery: request.discovery.clone(),
-        vpn_iface: request.vpn_iface,
-        vpn_policy: share_vpn_policy(),
-        initial_peers: None,
-        download_limit_bps: limit_option(request.download_limit_bps),
-        upload_limit_bps: limit_option(request.upload_limit_bps),
-    };
-    start_torrent_seed(request.torrent_bytes, request.output_dir, &options)
         .map_err(|error| error.to_string())
 }
 

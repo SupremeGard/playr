@@ -12,14 +12,16 @@ use crate::pages::downloads::DownloadAction;
 use crate::services::ProfileContext;
 use crate::services::downloads_service::test_support::{
     BlockingOp, BlockingProbe, FakeOp, HandleProbe, fake_share_handle,
+    fake_share_handle_with_protection,
 };
 use crate::services::downloads_service::{
     self, DownloadKind, DownloadOrigin, DownloadRuntime, DownloadStatus, EngineDownloadState,
-    ShareProgress, ShareState, TorrentSessionMeta,
+    ShareProgress, ShareState, TorrentSessionMeta, VpnProtection,
 };
 use crate::services::visibility_service::{Visibility, VisibilityPolicy};
 use crate::services::{MediaKind, MediaRef};
 use crate::state::downloads_state::{ExportDialog, ExportTarget, RemoveConfirm};
+use crate::state::ui_copy::STOPPED_TORRENTS_WITHOUT_VPN;
 
 use super::{create_download_folder, open_window_action, test_entry, write_stored_torrent};
 
@@ -763,9 +765,12 @@ fn link_download_forwards_visibility_allow_adult(cx: &mut TestAppContext) {
             url: "https://example.com/watch?v=1".to_string(),
         };
         entry.kind = DownloadKind::Link;
-        view.build_engine_start_job(&entry)
-            .expect("link start job")
-            .1
+        view.build_engine_start_job(
+            &entry,
+            crate::services::settings_service::TorrentStartIntent::Manual,
+        )
+        .expect("link start job")
+        .1
     });
     let handle = job().expect("start link download");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1130,6 +1135,68 @@ fn open_view_share_start_populates_row_and_stored_torrent(cx: &mut TestAppContex
         probe.violations().is_empty(),
         "share shutdown stops off UI: {:?}",
         probe.violations()
+    );
+}
+
+#[gpui_kit::test]
+fn pending_unprotected_share_completing_after_opt_out_is_stopped(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let (_source_dir, source) = write_share_source("Pending Share.mkv");
+    let profile_ctx = cx
+        .update(|cx| harness.view.read(cx).profile_ctx().cloned())
+        .expect("profile ctx");
+    let runtime = cx.update(|cx| harness.view.read(cx).downloads_runtime.clone());
+    let probe = HandleProbe::new("pending-share-opt-out");
+    probe.set_share_progress(test_share_progress());
+    let gate = ShareStartGate::new();
+    let hook_gate = Arc::clone(&gate);
+    let hook_probe = probe.clone();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            view.test_set_share_start(Box::new(move || {
+                let handle =
+                    fake_share_handle_with_protection(hook_probe, VpnProtection::Unprotected);
+                hook_gate.block_until_released();
+                handle
+            }));
+        });
+    });
+    submit_share_source(&harness, &source, cx);
+    gate.wait_entered();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.set_allow_torrents_without_vpn(false, cx);
+        });
+    });
+    gate.release();
+    for _ in 0..4 {
+        finish_one_job(cx, &harness);
+    }
+    assert!(
+        probe.violations().is_empty(),
+        "pending share stop runs off UI: {:?}",
+        probe.violations()
+    );
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            runtime.share_ids().is_empty(),
+            "pending share handle is stopped"
+        );
+        assert!(
+            view.downloads_ctl.shares.is_empty(),
+            "stopped pending share is not added to the list"
+        );
+        assert_eq!(
+            view.downloads_ctl.share_error.as_deref(),
+            Some(STOPPED_TORRENTS_WITHOUT_VPN)
+        );
+        assert!(view.downloads_ctl.unprotected_shares.is_empty());
+    });
+    assert!(
+        stored_share_torrents(&profile_ctx).is_empty(),
+        "pending share torrent state is cleaned up"
     );
 }
 

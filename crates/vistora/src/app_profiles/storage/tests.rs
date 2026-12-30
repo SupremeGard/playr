@@ -123,7 +123,11 @@ fn import_into_default_profile_normalizes_profile_selector_and_snapshot(cx: &mut
     let backup = root.join("alice-backup.json");
     write_backup(
         &backup,
-        json!({"profile": "alice", "player": "imported-player"}),
+        json!({
+            "profile": "alice",
+            "player": "imported-player",
+            "allow_torrents_without_vpn": true,
+        }),
     );
 
     cx.update_window(harness.handle.into(), |_, window, cx| {
@@ -157,10 +161,12 @@ fn import_into_default_profile_normalizes_profile_selector_and_snapshot(cx: &mut
         "next boot must select the default profile"
     );
     assert_eq!(boot.player, "imported-player");
+    assert!(boot.allow_torrents_without_vpn);
     cx.update(|cx| {
         let view = harness.view.read(cx);
         assert_eq!(view.settings_ctl.settings.profile, "");
         assert_eq!(view.settings_ctl.settings.player, "imported-player");
+        assert!(view.settings_ctl.settings.allow_torrents_without_vpn);
         assert!(
             view.settings_ctl
                 .storage_message

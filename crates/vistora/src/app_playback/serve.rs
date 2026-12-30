@@ -10,9 +10,10 @@ use super::super::services::playback_decision::{PlaybackMode, SourceAssessment, 
 use super::super::services::playback_service;
 use super::super::services::range_proxy;
 use super::super::services::remux_service;
-use super::super::services::settings_service;
+use super::super::services::settings_service::{self, VpnPolicy, VpnProtection};
 use super::super::services::stream_format_service::{self, EmbedPlan};
 use super::super::state::player_ui_state::PlayerUiState;
+use super::super::state::ui_copy::STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN;
 use super::embedded_remote::PendingServedSession;
 use super::routing::{serve_failure_message, too_large_serve_message, unplayed_reason};
 #[cfg(feature = "vistora-tests")]
@@ -21,6 +22,22 @@ use super::test_serve;
 struct ServeLaunch {
     media: MediaRef,
     mode: PlaybackMode,
+}
+
+struct ServeStart {
+    status: String,
+    vpn_policy: VpnPolicy,
+}
+
+struct ServingParts {
+    url: String,
+    route: playback_service::ServeRoute,
+    subtitle_path: Option<std::path::PathBuf>,
+    subtitle_lang: Option<String>,
+    subtitle_error: Option<String>,
+    vpn_protection: Option<VpnProtection>,
+    close: playback_service::ServeCloseHandle,
+    live_stats: Option<playback_service::LiveStatsCell>,
 }
 
 const fn serve_plan(
@@ -53,6 +70,7 @@ impl VistoraView {
         media: &MediaRef,
         cx: &mut Context<Self>,
         status: String,
+        vpn_policy: VpnPolicy,
     ) {
         if media.play_target.is_none() {
             self.set_status_error(
@@ -67,6 +85,7 @@ impl VistoraView {
         request
             .vpn_iface
             .clone_from(&self.settings_ctl.settings.vpn_iface);
+        request.vpn_policy = vpn_policy;
         request.allow_adult = self.profiles_ctl.visibility.allow_adult();
         request.include_subtitles = true;
         request
@@ -76,7 +95,10 @@ impl VistoraView {
             self.profile_ctx(),
             self.settings_ctl.settings.torrent_discovery,
         );
-        self.begin_serve(media, cx, status, move |cancel, tx| {
+        #[cfg(feature = "vistora-tests")]
+        test_serve::record_serve_policy(vpn_policy);
+        let setup = ServeStart { status, vpn_policy };
+        self.begin_serve(media, cx, setup, move |cancel, tx| {
             let callback_cancel = cancel.clone();
             playback_service::serve_title(request, cancel, move |outcome| {
                 forward_serve_outcome(&callback_cancel, &tx, outcome);
@@ -84,24 +106,37 @@ impl VistoraView {
         });
     }
 
-    pub(super) fn start_serve_play(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
+    pub(super) fn start_serve_play(
+        &mut self,
+        media: &MediaRef,
+        cx: &mut Context<Self>,
+        vpn_policy: VpnPolicy,
+    ) {
         self.start_serve_title_play_with_status(
             media,
             cx,
             format!("Starting “{}” over the torrent engine…", media.title),
+            vpn_policy,
         );
     }
 
-    pub(super) fn start_serve_title_play(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
+    pub(super) fn start_serve_title_play(
+        &mut self,
+        media: &MediaRef,
+        cx: &mut Context<Self>,
+        vpn_policy: VpnPolicy,
+    ) {
         self.start_serve_title_play_with_status(
             media,
             cx,
             format!("Looking for a playable source for “{}”…", media.title),
+            vpn_policy,
         );
     }
 
     fn present_serve_pending(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
         self.player_ctl.terminate_embedded_session();
+        self.player_ctl.served_vpn_protection = None;
         self.player_ctl.player_media = Some(media.clone());
         self.player_ctl.player_completed = false;
         self.player_ctl.player_session_started_at = None;
@@ -135,6 +170,7 @@ impl VistoraView {
 
     fn present_serve_failure(&mut self, media: &MediaRef, message: String, cx: &mut Context<Self>) {
         self.player_ctl.terminate_embedded_session();
+        self.player_ctl.served_vpn_protection = None;
         self.player_ctl.clear_sleep_timer();
         self.player_ctl.player_media = Some(media.clone());
         self.player_ctl.player_completed = false;
@@ -158,7 +194,7 @@ impl VistoraView {
         &mut self,
         media: &MediaRef,
         cx: &mut Context<Self>,
-        status: String,
+        setup: ServeStart,
         start: impl FnOnce(
             playback_service::ServeCancel,
             gpui_kit::base::async_util::Sender<playback_service::ServeOutcome>,
@@ -172,10 +208,11 @@ impl VistoraView {
         }
         self.player_ctl.cleanup_tracked_remux();
         self.present_serve_pending(media, cx);
-        self.set_status(status, cx);
+        self.set_status(setup.status, cx);
         cx.notify();
         let cancel = playback_service::ServeCancel::new();
         self.player_ctl.serve_cancel = Some(cancel.clone());
+        self.player_ctl.pending_serve_policy = Some(setup.vpn_policy);
         let (tx, rx) = gpui_kit::base::async_util::unbounded::<playback_service::ServeOutcome>();
         #[cfg(feature = "vistora-tests")]
         {
@@ -257,71 +294,23 @@ impl VistoraView {
                 subtitle_path,
                 subtitle_lang,
                 subtitle_error,
+                vpn_protection,
                 live_stats,
-            }) => {
-                let assessment = assess(&url, None);
-                let plan = serve_plan(route, &assessment);
-                tracing::debug!(
-                    "serving compat={:?} container={:?} plan={plan:?} route={route:?} for “{}”",
-                    assessment.compat,
-                    assessment.container,
-                    launch.media.title
-                );
-                match plan {
-                    EmbedPlan::Direct => {
-                        let subtitle_track = subtitle_path.as_ref().map(|path| {
-                            stream_format_service::SubtitleTrack::from_path(
-                                path,
-                                subtitle_lang.clone(),
-                                self.settings_ctl.settings.subtitle_size,
-                            )
-                        });
-                        let args = EmbeddedOpenArgs {
-                            media: &launch.media,
-                            source_url: &url,
-                            subtitle_track,
-                            subtitle_lang,
-                            subtitle_error,
-                            subtitle_temp_path: None,
-                        };
-                        if range_proxy::should_proxy(&url) {
-                            self.prepare_remote_embedded_open(
-                                args,
-                                Some(PendingServedSession::new(close, live_stats)),
-                                cx,
-                            );
-                        } else {
-                            self.player_ctl.install_served_session(close, live_stats);
-                            self.spawn_open_embedded_player_url(args, window, cx);
-                        }
-                        self.start_served_direct_crop_probe(&url, cx);
-                    }
-                    EmbedPlan::RemuxCandidate => {
-                        self.start_served_remux(
-                            launch.media.clone(),
-                            launch.mode,
-                            ServedRemuxOpen {
-                                url,
-                                subtitle_path,
-                                subtitle_lang,
-                                subtitle_error,
-                                close,
-                                live_stats,
-                            },
-                            cx,
-                        );
-                    }
-                    EmbedPlan::ExternalOnly | EmbedPlan::Unknown => {
-                        drop(close);
-                        self.show_reason(
-                            &launch.media,
-                            unplayed_reason(&assessment),
-                            launch.mode,
-                            cx,
-                        );
-                    }
-                }
-            }
+            }) => self.apply_serving_outcome(
+                ServingParts {
+                    url,
+                    route,
+                    subtitle_path,
+                    subtitle_lang,
+                    subtitle_error,
+                    vpn_protection,
+                    close,
+                    live_stats,
+                },
+                launch,
+                window,
+                cx,
+            ),
             Ok(playback_service::ServeOutcome::ExternalOnly { url }) => {
                 tracing::debug!("serve external-only for “{}”", launch.media.title);
                 let assessment = assess(&url, None);
@@ -343,6 +332,95 @@ impl VistoraView {
         }
     }
 
+    fn apply_serving_outcome(
+        &mut self,
+        serving: ServingParts,
+        launch: &ServeLaunch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(&serving.vpn_protection, Some(VpnProtection::Unprotected))
+            && !self.settings_ctl.settings.allow_torrents_without_vpn
+        {
+            serving.close.close();
+            self.present_serve_failure(
+                &launch.media,
+                STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN.to_string(),
+                cx,
+            );
+            return;
+        }
+        let ServingParts {
+            url,
+            route,
+            subtitle_path,
+            subtitle_lang,
+            subtitle_error,
+            vpn_protection,
+            close,
+            live_stats,
+        } = serving;
+        let assessment = assess(&url, None);
+        let plan = serve_plan(route, &assessment);
+        tracing::debug!(
+            "serving compat={:?} container={:?} plan={plan:?} route={route:?} for “{}”",
+            assessment.compat,
+            assessment.container,
+            launch.media.title
+        );
+        match plan {
+            EmbedPlan::Direct => {
+                let subtitle_track = subtitle_path.as_ref().map(|path| {
+                    stream_format_service::SubtitleTrack::from_path(
+                        path,
+                        subtitle_lang.clone(),
+                        self.settings_ctl.settings.subtitle_size,
+                    )
+                });
+                let args = EmbeddedOpenArgs {
+                    media: &launch.media,
+                    source_url: &url,
+                    subtitle_track,
+                    subtitle_lang,
+                    subtitle_error,
+                    subtitle_temp_path: None,
+                };
+                if range_proxy::should_proxy(&url) {
+                    self.prepare_remote_embedded_open(
+                        args,
+                        Some(PendingServedSession::new(close, live_stats, vpn_protection)),
+                        cx,
+                    );
+                } else {
+                    self.player_ctl
+                        .install_served_session(close, live_stats, vpn_protection);
+                    self.spawn_open_embedded_player_url(args, window, cx);
+                }
+                self.start_served_direct_crop_probe(&url, cx);
+            }
+            EmbedPlan::RemuxCandidate => {
+                self.start_served_remux(
+                    launch.media.clone(),
+                    launch.mode,
+                    ServedRemuxOpen {
+                        url,
+                        subtitle_path,
+                        subtitle_lang,
+                        subtitle_error,
+                        vpn_protection,
+                        close,
+                        live_stats,
+                    },
+                    cx,
+                );
+            }
+            EmbedPlan::ExternalOnly | EmbedPlan::Unknown => {
+                drop(close);
+                self.show_reason(&launch.media, unplayed_reason(&assessment), launch.mode, cx);
+            }
+        }
+    }
+
     pub(crate) fn retry_player_playback(
         &mut self,
         window: &mut Window,
@@ -360,5 +438,48 @@ impl VistoraView {
         self.close_player(cx);
         self.play_media(&media, window, cx);
         true
+    }
+
+    #[cfg_attr(
+        not(all(test, feature = "vistora-tests")),
+        expect(
+            dead_code,
+            reason = "the follow-up settings UI wires the opt-out toggle; covered by unit tests"
+        )
+    )]
+    pub(crate) fn stop_unprotected_playback_if_needed(&mut self, cx: &mut Context<Self>) {
+        if self.settings_ctl.settings.allow_torrents_without_vpn {
+            return;
+        }
+        let message = STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN.to_string();
+        if matches!(
+            self.player_ctl.served_vpn_protection,
+            Some(VpnProtection::Unprotected)
+        ) {
+            let media = self.player_ctl.player_media.clone();
+            self.close_player(cx);
+            if let Some(media) = media {
+                self.present_serve_failure(&media, message, cx);
+            } else {
+                self.set_status_error(message, cx);
+                cx.notify();
+            }
+            return;
+        }
+        if matches!(
+            self.player_ctl.pending_serve_policy,
+            Some(VpnPolicy::AllowNoVpn)
+        ) && self.player_ctl.serve_cancel.is_some()
+        {
+            let media = self.player_ctl.player_media.clone();
+            self.player_ctl.cancel_pending_serve();
+            self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
+            if let Some(media) = media {
+                self.present_serve_failure(&media, message, cx);
+            } else {
+                self.set_status_error(message, cx);
+                cx.notify();
+            }
+        }
     }
 }

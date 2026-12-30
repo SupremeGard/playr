@@ -13,12 +13,14 @@ use super::services::downloads_service::{
     MediaDownloadSource, SeedingPolicy, TorrentSessionMeta,
 };
 use super::services::playback_service;
+use super::services::settings_service::TorrentStartIntent;
 use super::state::downloads_state::{
     DownloadEntry, DownloadKind, DownloadOrigin, DownloadStatus, ExportTarget,
 };
 
 mod actions;
 mod ops;
+mod policy;
 mod poll;
 mod seeding;
 mod share;
@@ -171,7 +173,7 @@ impl VistoraView {
         let had_auto_resume = !auto_resume.is_empty();
         let mut persist_after_load = folder_missing || seeding_changed;
         for id in auto_resume {
-            let started = self.restart_download(&id, cx);
+            let started = self.restart_download_with_intent(&id, TorrentStartIntent::Automatic, cx);
             if !started
                 && let Some(entry) = self.downloads_ctl.entry_mut(&id)
                 && !matches!(entry.status, DownloadStatus::Failed { .. })
@@ -490,7 +492,7 @@ impl VistoraView {
         };
         self.persist_downloads(cx);
         if is_title {
-            if self.start_title_resolution(&context.id, cx) {
+            if self.start_title_resolution(&context.id, TorrentStartIntent::Manual, cx) {
                 self.ensure_download_poll(cx);
                 self.report_add_started(context.notice, &context.title, cx);
             } else {
@@ -498,7 +500,12 @@ impl VistoraView {
             }
             return;
         }
-        let started = self.start_download_engine_with_notice(&context.id, Some(context.notice), cx);
+        let started = self.start_download_engine_with_notice(
+            &context.id,
+            Some(context.notice),
+            TorrentStartIntent::Manual,
+            cx,
+        );
         if started {
             self.ensure_download_poll(cx);
         }
@@ -532,7 +539,12 @@ impl VistoraView {
         cx.notify();
     }
 
-    fn start_title_resolution(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+    fn start_title_resolution(
+        &mut self,
+        id: &str,
+        intent: TorrentStartIntent,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.downloads_runtime.has_pending_title(id) {
             return true;
         }
@@ -562,7 +574,7 @@ impl VistoraView {
                 if view.profile_ctx() != expected_ctx.as_ref() {
                     return;
                 }
-                view.finish_title_resolution(&id_owned, result, cx);
+                view.finish_title_resolution(&id_owned, result, intent, cx);
             });
         if !scheduled {
             let _ = self.downloads_runtime.cancel_pending_title(id);
@@ -576,6 +588,7 @@ impl VistoraView {
         &mut self,
         id: &str,
         result: std::result::Result<String, String>,
+        intent: TorrentStartIntent,
         cx: &mut Context<Self>,
     ) {
         if self.downloads_runtime.finish_title_resolution(id) {
@@ -595,12 +608,18 @@ impl VistoraView {
             return;
         }
         match result {
-            Ok(source) => self.apply_resolved_title_source(id, source, cx),
+            Ok(source) => self.apply_resolved_title_source(id, source, intent, cx),
             Err(message) => self.fail_title_resolution(id, message, cx),
         }
     }
 
-    fn apply_resolved_title_source(&mut self, id: &str, source: String, cx: &mut Context<Self>) {
+    fn apply_resolved_title_source(
+        &mut self,
+        id: &str,
+        source: String,
+        intent: TorrentStartIntent,
+        cx: &mut Context<Self>,
+    ) {
         let Some((origin, kind)) = downloads_service::resolve_source_origin(&source) else {
             self.fail_title_resolution(id, format!("Unsupported download source: {source}"), cx);
             return;
@@ -616,7 +635,7 @@ impl VistoraView {
                 entry.session.infohash = infohash;
             }
         }
-        self.start_download_engine(id, cx);
+        self.start_download_engine_with_intent(id, intent, cx);
         self.ensure_download_poll(cx);
         self.persist_downloads(cx);
         cx.notify();

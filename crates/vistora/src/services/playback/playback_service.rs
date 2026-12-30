@@ -60,7 +60,7 @@ fn cli_for_request(request: &PlayRequest) -> Cli {
             .clone()
             .unwrap_or_else(|| "yt-dlp".to_string()),
         vpn_iface: request.vpn_iface.clone(),
-        allow_no_vpn: false,
+        allow_no_vpn: request.vpn_policy == playr::backend::embedded::VpnPolicy::AllowNoVpn,
         torrent_file: None,
         sub_lang: request.subtitle_lang.clone(),
         sub_pick: None,

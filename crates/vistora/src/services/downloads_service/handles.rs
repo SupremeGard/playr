@@ -2,6 +2,7 @@
 use super::test_support::{FakeDownloadHandle, FakeShareHandle};
 use super::{
     DownloadProgress, LinkDownloadHandle, ShareProgress, TorrentDownloadHandle, TorrentShareHandle,
+    VpnProtection,
 };
 
 pub(crate) enum ActiveHandle {
@@ -18,6 +19,15 @@ impl ActiveHandle {
             Self::Link(handle) => handle.progress(),
             #[cfg(all(test, feature = "vistora-tests"))]
             Self::Test(handle) => handle.progress(),
+        }
+    }
+
+    pub(crate) fn vpn_protection(&self) -> Option<VpnProtection> {
+        match self {
+            Self::Torrent(handle) => Some(handle.vpn_protection()),
+            Self::Link(_) => None,
+            #[cfg(all(test, feature = "vistora-tests"))]
+            Self::Test(handle) => handle.vpn_protection(),
         }
     }
 
@@ -63,7 +73,7 @@ impl ActiveHandle {
             Self::Torrent(handle) => handle.set_seed_after_complete(keep_seeding),
             Self::Link(_) => {}
             #[cfg(all(test, feature = "vistora-tests"))]
-            Self::Test(_) => {}
+            Self::Test(handle) => handle.set_seed_after_complete(keep_seeding),
         }
     }
 
@@ -119,6 +129,14 @@ impl ShareHandle {
             Self::Engine(handle) => handle.progress(),
             #[cfg(all(test, feature = "vistora-tests"))]
             Self::Test(handle) => handle.progress(),
+        }
+    }
+
+    pub(crate) fn vpn_protection(&self) -> VpnProtection {
+        match self {
+            Self::Engine(handle) => handle.vpn_protection(),
+            #[cfg(all(test, feature = "vistora-tests"))]
+            Self::Test(handle) => handle.vpn_protection(),
         }
     }
 

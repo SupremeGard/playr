@@ -8,6 +8,7 @@ use super::super::services::MediaRef;
 use super::super::services::history_service;
 use super::super::services::now_unix_secs;
 use super::super::services::playback_service::{self, PlayRequest, PlaybackEvent, PlaybackOutcome};
+use super::super::services::settings_service::{TorrentStartIntent, VpnPolicy};
 
 impl VistoraView {
     pub(super) fn record_session_facts(&mut self, cx: &mut Context<Self>) {
@@ -53,6 +54,16 @@ impl VistoraView {
     }
 
     pub(crate) fn play_external(&mut self, media: &MediaRef, cx: &mut Context<Self>) {
+        let policy = self.torrent_vpn_policy(TorrentStartIntent::Manual);
+        self.play_external_with_policy(media, cx, policy);
+    }
+
+    pub(crate) fn play_external_with_policy(
+        &mut self,
+        media: &MediaRef,
+        cx: &mut Context<Self>,
+        vpn_policy: VpnPolicy,
+    ) {
         if !self.player_ctl.begin_external_launch() {
             return;
         }
@@ -89,6 +100,7 @@ impl VistoraView {
         request
             .vpn_iface
             .clone_from(&self.settings_ctl.settings.vpn_iface);
+        request.vpn_policy = vpn_policy;
         request.profile = Some(
             self.profile_ctx()
                 .and_then(|ctx| ctx.slug())

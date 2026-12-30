@@ -324,7 +324,7 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) {
         self.player_ctl
-            .install_served_session(open.close, open.live_stats);
+            .install_served_session(open.close, open.live_stats, open.vpn_protection);
         self.set_status(preparing_for_player_label(&media.title), cx);
         cx.notify();
         let job = StreamRemuxJob {

@@ -75,6 +75,7 @@ impl DeferredWakers {
     }
 }
 
+mod protection;
 mod starts;
 
 pub(crate) use starts::{
@@ -757,13 +758,6 @@ impl DownloadRuntime {
         }
     }
 
-    pub(crate) fn set_seed_after_complete_all(&self, keep_seeding: bool) {
-        let state = self.lock();
-        for handle in state.active.values() {
-            handle.set_seed_after_complete(keep_seeding);
-        }
-    }
-
     pub(crate) fn stop_active_seeding(&self, id: &str) -> bool {
         let state = self.lock();
         state.active.get(id).is_some_and(ActiveHandle::stop_seeding)
@@ -1155,7 +1149,11 @@ fn run_shutdown_cleanup(shared: &RuntimeShared) {
 
 #[cfg(all(test, feature = "vistora-tests"))]
 mod tests {
-    use super::super::test_support::{FakeOp, HandleProbe, fake_active_handle, fake_share_handle};
+    use super::super::VpnProtection;
+    use super::super::test_support::{
+        FakeOp, HandleProbe, fake_active_handle, fake_active_handle_with_protection,
+        fake_share_handle, fake_share_handle_with_protection,
+    };
     use super::*;
 
     fn assert_off_ui_op(probe: &HandleProbe, op: FakeOp) {
@@ -1245,5 +1243,108 @@ mod tests {
         runtime.test_wait_for_jobs();
         assert_off_ui_op(&probe, FakeOp::Drop);
         runtime.shutdown().wait();
+    }
+
+    #[test]
+    fn protection_queries_and_unprotected_id_lists_track_each_handle_kind() {
+        let runtime = DownloadRuntime::new();
+        let protected = VpnProtection::Protected {
+            interface: "tun0".to_string(),
+        };
+        let protected_probe = HandleProbe::new("prot-active");
+        let unprotected_probe = HandleProbe::new("unprot-active");
+        let link_probe = HandleProbe::new("prot-link");
+        assert!(runtime.insert_active(
+            "active-protected".to_string(),
+            fake_active_handle_with_protection(protected_probe, Some(protected.clone())),
+        ));
+        assert!(runtime.insert_active(
+            "active-unprotected".to_string(),
+            fake_active_handle_with_protection(unprotected_probe, Some(VpnProtection::Unprotected)),
+        ));
+        assert!(runtime.insert_active(
+            "active-link".to_string(),
+            fake_active_handle(link_probe, false),
+        ));
+        assert!(runtime.insert_seed(
+            "seed-protected".to_string(),
+            fake_share_handle_with_protection(HandleProbe::new("prot-seed"), protected.clone()),
+        ));
+        assert!(runtime.insert_seed(
+            "seed-unprotected".to_string(),
+            fake_share_handle_with_protection(
+                HandleProbe::new("unprot-seed"),
+                VpnProtection::Unprotected
+            ),
+        ));
+        assert!(runtime.insert_share(
+            "share-protected".to_string(),
+            fake_share_handle_with_protection(HandleProbe::new("prot-share"), protected.clone()),
+        ));
+        assert!(runtime.insert_share(
+            "share-unprotected".to_string(),
+            fake_share_handle_with_protection(
+                HandleProbe::new("unprot-share"),
+                VpnProtection::Unprotected
+            ),
+        ));
+
+        assert_eq!(
+            runtime.active_vpn_protection("active-protected"),
+            Some(protected.clone())
+        );
+        assert_eq!(runtime.active_vpn_protection("active-link"), None);
+        assert_eq!(
+            runtime.seed_vpn_protection("seed-protected"),
+            Some(protected.clone())
+        );
+        assert_eq!(
+            runtime.share_vpn_protection("share-protected"),
+            Some(protected)
+        );
+        assert_eq!(
+            runtime.unprotected_active_ids(),
+            vec!["active-unprotected".to_string()]
+        );
+        assert_eq!(
+            runtime.unprotected_seed_ids(),
+            vec!["seed-unprotected".to_string()]
+        );
+        assert_eq!(
+            runtime.unprotected_share_ids(),
+            vec!["share-unprotected".to_string()]
+        );
+        runtime.shutdown().wait();
+        runtime.test_wait_for_shutdown();
+    }
+
+    #[test]
+    fn set_seed_after_complete_all_never_enables_unprotected_handles() {
+        let runtime = DownloadRuntime::new();
+        let protected_probe = HandleProbe::new("seed-policy-protected");
+        let unprotected_probe = HandleProbe::new("seed-policy-unprotected");
+        assert!(runtime.insert_active(
+            "protected".to_string(),
+            fake_active_handle(protected_probe.clone(), true),
+        ));
+        assert!(runtime.insert_active(
+            "unprotected".to_string(),
+            fake_active_handle_with_protection(
+                unprotected_probe.clone(),
+                Some(VpnProtection::Unprotected)
+            ),
+        ));
+        runtime.set_seed_after_complete_all(true);
+        assert_eq!(protected_probe.seed_after_complete(), Some(true));
+        assert_eq!(
+            unprotected_probe.seed_after_complete(),
+            Some(false),
+            "unprotected manual download must not be enabled for auto-seeding"
+        );
+        runtime.set_seed_after_complete_all(false);
+        assert_eq!(protected_probe.seed_after_complete(), Some(false));
+        assert_eq!(unprotected_probe.seed_after_complete(), Some(false));
+        runtime.shutdown().wait();
+        runtime.test_wait_for_shutdown();
     }
 }

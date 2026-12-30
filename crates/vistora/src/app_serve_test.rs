@@ -14,11 +14,12 @@ use crate::services::playback_service::{
     ServeRoute,
 };
 use crate::services::remux_service::progressive::{self, ProgressiveSession, ProgressiveTimeline};
+use crate::services::settings_service::{VpnPolicy, VpnProtection};
 use crate::state::player_ui_state::PlayerCommand;
 
 pub(super) enum Script {
     Pending,
-    Serving(String, ServeRoute),
+    Serving(String, ServeRoute, Option<VpnProtection>),
     ExternalOnly(String),
     Failed(ServeFailure),
     Drop,
@@ -46,6 +47,7 @@ pub(crate) enum StreamRemuxOutcome {
 struct State {
     queue: VecDeque<Script>,
     pending: Option<gpui_kit::base::async_util::Sender<ServeOutcome>>,
+    serve_policies: Vec<VpnPolicy>,
     stream_remux: VecDeque<StreamRemuxScript>,
     pending_stream_remux: Option<gpui_kit::base::async_util::Sender<Result<PathBuf, String>>>,
     external_queue: VecDeque<ExternalScript>,
@@ -61,14 +63,31 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     STATE.with(|state| f(&mut state.borrow_mut()))
 }
 
+fn protected_test() -> VpnProtection {
+    VpnProtection::Protected {
+        interface: "tun0".to_string(),
+    }
+}
+
 fn parse_script(kind: &str, payload: &str) -> Script {
+    let url = payload.to_string();
     match kind {
         "pending" => Script::Pending,
-        "serving" => Script::Serving(payload.to_string(), ServeRoute::Direct),
-        "serving_remux" => Script::Serving(payload.to_string(), ServeRoute::Remux),
-        "external_only" => Script::ExternalOnly(payload.to_string()),
-        "failed_no_match" => Script::Failed(ServeFailure::no_match(payload.to_string())),
-        "failed_vpn" => Script::Failed(ServeFailure::vpn_down(payload.to_string())),
+        "serving" => Script::Serving(url, ServeRoute::Direct, None),
+        "serving_remux" => Script::Serving(url, ServeRoute::Remux, None),
+        "serving_protected" => Script::Serving(url, ServeRoute::Direct, Some(protected_test())),
+        "serving_protected_remux" => {
+            Script::Serving(url, ServeRoute::Remux, Some(protected_test()))
+        }
+        "serving_unprotected" => {
+            Script::Serving(url, ServeRoute::Direct, Some(VpnProtection::Unprotected))
+        }
+        "serving_unprotected_remux" => {
+            Script::Serving(url, ServeRoute::Remux, Some(VpnProtection::Unprotected))
+        }
+        "external_only" => Script::ExternalOnly(url),
+        "failed_no_match" => Script::Failed(ServeFailure::no_match(url)),
+        "failed_vpn" => Script::Failed(ServeFailure::vpn_down(url)),
         "dropped" => Script::Drop,
         other => panic!("unknown scripted serve outcome kind {other:?}"),
     }
@@ -92,16 +111,30 @@ fn parse_stream_remux(kind: &str, payload: &str) -> StreamRemuxScript {
     }
 }
 
-const fn serving_outcome(url: String, route: ServeRoute) -> ServeOutcome {
+const fn serving_outcome(
+    url: String,
+    route: ServeRoute,
+    vpn_protection: Option<VpnProtection>,
+) -> ServeOutcome {
     ServeOutcome::Serving {
         url,
         route,
         subtitle_path: None,
         subtitle_lang: None,
         subtitle_error: None,
+        vpn_protection,
         close: ServeCloseHandle::none(),
         live_stats: None,
     }
+}
+
+pub(super) fn record_serve_policy(policy: VpnPolicy) {
+    with_state(|state| state.serve_policies.push(policy));
+}
+
+#[cfg(test)]
+pub(crate) fn serve_policies() -> Vec<VpnPolicy> {
+    with_state(|state| state.serve_policies.clone())
 }
 
 pub(super) fn take() -> Option<Script> {
@@ -111,8 +144,8 @@ pub(super) fn take() -> Option<Script> {
 pub(super) fn activate(script: Script, tx: gpui_kit::base::async_util::Sender<ServeOutcome>) {
     match script {
         Script::Pending => with_state(|state| state.pending = Some(tx)),
-        Script::Serving(url, route) => {
-            let _ = tx.try_send(serving_outcome(url, route));
+        Script::Serving(url, route, vpn_protection) => {
+            let _ = tx.try_send(serving_outcome(url, route, vpn_protection));
         }
         Script::ExternalOnly(url) => {
             let _ = tx.try_send(ServeOutcome::ExternalOnly { url });
@@ -183,7 +216,7 @@ fn reset_external_scripts() {
 }
 
 #[cfg(test)]
-pub(super) fn external_requests() -> Vec<PlayRequest> {
+pub(crate) fn external_requests() -> Vec<PlayRequest> {
     with_state(|state| state.external_requests.clone())
 }
 
@@ -310,6 +343,7 @@ impl VistoraView {
         with_state(|state| {
             state.queue.clear();
             state.pending = None;
+            state.serve_policies.clear();
             state.stream_remux.clear();
             state.pending_stream_remux = None;
         });

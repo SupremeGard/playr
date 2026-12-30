@@ -50,6 +50,7 @@ fn cancelled_serve_outcome_is_dropped_before_channel_delivery() {
             subtitle_path: None,
             subtitle_lang: None,
             subtitle_error: None,
+            vpn_protection: None,
             close: ServeCloseHandle::none(),
             live_stats: None,
         },
@@ -370,6 +371,287 @@ fn unplayed_reason_preserves_probed_codec_reasons() {
         unplayed_reason(&assess("/films/film.mkv", Some(&ac3))),
         FallbackReason::UnsupportedAudioCodec("ac3".to_string())
     );
+}
+
+#[cfg(feature = "vistora-tests")]
+fn policy_media() -> crate::services::MediaRef {
+    crate::services::MediaRef {
+        id: "policy-served".to_string(),
+        title: "Policy Served".to_string(),
+        kind: crate::services::MediaKind::ExternalRef,
+        play_target: Some(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_string(),
+        ),
+        ..crate::services::MediaRef::default()
+    }
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn vpn_failure_outcome_surfaces_error_without_retrying(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::AppContext as _;
+
+    use crate::app_profiles::test_support::open_shell;
+
+    let harness = open_shell(cx);
+    let media = policy_media();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome("failed_vpn", "no matching VPN interface is up");
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.play_media(&media, window, cx));
+    })
+    .expect("play with vpn failure");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.test_served_session_live());
+        assert!(
+            view.player_ctl.serve_cancel.is_none(),
+            "failed serve does not retry"
+        );
+        let status = view.status.as_ref().expect("failure status");
+        assert!(
+            status.text.contains("VPN is not connected"),
+            "{}",
+            status.text
+        );
+        let note = view.player_ctl.ui.error_note.as_deref().unwrap_or_default();
+        assert!(note.contains("VPN is not connected"), "{note}");
+        assert_eq!(note, status.text);
+        assert!(view.player_ctl.ui.error_note.is_some());
+    });
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn unprotected_served_playback_stops_on_opt_out_with_message(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::AppContext as _;
+
+    use crate::app_profiles::test_support::open_shell;
+    use crate::services::settings_service::VpnProtection;
+    use crate::state::ui_copy::STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN;
+
+    let harness = open_shell(cx);
+    let media = policy_media();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome(
+                "serving_unprotected_remux",
+                "http://127.0.0.1:3347/served.mp4",
+            );
+            view.test_queue_stream_remux_result("pending", "");
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.play_media(&media, window, cx));
+    })
+    .expect("play unprotected served remux");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(view.test_served_session_live(), "unprotected session live");
+        assert_eq!(
+            view.player_ctl.served_vpn_protection,
+            Some(VpnProtection::Unprotected)
+        );
+    });
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.set_allow_torrents_without_vpn(false, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            !view.test_served_session_live(),
+            "unprotected playback stops when opt-out is turned off"
+        );
+        assert_eq!(view.player_ctl.served_vpn_protection, None);
+        assert_eq!(
+            view.status_text(),
+            Some(STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN)
+        );
+        assert_eq!(
+            view.player_ctl.ui.error_note.as_deref(),
+            Some(STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN)
+        );
+    });
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn protected_served_playback_survives_opt_out(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::AppContext as _;
+
+    use crate::app_profiles::test_support::open_shell;
+    use crate::services::settings_service::VpnProtection;
+
+    let harness = open_shell(cx);
+    let media = policy_media();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome(
+                "serving_protected_remux",
+                "http://127.0.0.1:3347/served.mp4",
+            );
+            view.test_queue_stream_remux_result("pending", "");
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.play_media(&media, window, cx));
+    })
+    .expect("play protected served remux");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(view.test_served_session_live(), "protected session live");
+        assert!(matches!(
+            view.player_ctl.served_vpn_protection,
+            Some(VpnProtection::Protected { .. })
+        ));
+    });
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.set_allow_torrents_without_vpn(false, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            view.test_served_session_live(),
+            "protected playback continues after opt-out"
+        );
+        assert!(matches!(
+            view.player_ctl.served_vpn_protection,
+            Some(VpnProtection::Protected { .. })
+        ));
+    });
+    cx.update(|cx| {
+        harness
+            .view
+            .update(cx, crate::app::VistoraView::close_player);
+    });
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn unprotected_served_outcome_is_closed_after_opt_out(cx: &mut gpui_kit::TestAppContext) {
+    use gpui_kit::AppContext as _;
+
+    use crate::app_profiles::test_support::open_shell;
+    use crate::state::ui_copy::STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN;
+
+    let harness = open_shell(cx);
+    let media = policy_media();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = true;
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome("pending", "");
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.play_media(&media, window, cx));
+    })
+    .expect("pending serve play");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(
+            harness.view.read(cx).player_ctl.serve_cancel.is_some(),
+            "serve is pending before opt-out"
+        );
+        harness.view.update(cx, |view, cx| {
+            view.set_allow_torrents_without_vpn(false, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(view.player_ctl.serve_cancel.is_none());
+        assert_eq!(
+            view.status_text(),
+            Some(STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN)
+        );
+    });
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.test_deliver_pending_serve_outcome(
+                "serving_unprotected_remux",
+                "http://127.0.0.1:3347/late.mp4",
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            !view.player_ctl.backend.is_mounted() || !view.test_served_session_live(),
+            "late unprotected serving outcome must not open playback"
+        );
+        assert!(!view.test_served_session_live());
+        assert_eq!(
+            view.status_text(),
+            Some(STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN)
+        );
+    });
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn default_policy_serve_still_closes_scripted_unprotected_outcome(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::AppContext as _;
+
+    use crate::app_profiles::test_support::open_shell;
+    use crate::state::ui_copy::STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN;
+
+    let harness = open_shell(cx);
+    let media = policy_media();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.settings_ctl.settings.allow_torrents_without_vpn = false;
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome(
+                "serving_unprotected_remux",
+                "http://127.0.0.1:3347/served.mp4",
+            );
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.play_media(&media, window, cx));
+    })
+    .expect("play starts");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.test_served_session_live());
+        assert_eq!(
+            view.status_text(),
+            Some(STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN)
+        );
+    });
 }
 
 #[cfg(feature = "vistora-tests")]

@@ -9,6 +9,10 @@ pub(crate) const CONTINUE_WATCHING_LABEL: &str = "Continue watching";
 pub(crate) const EXTERNAL_PLAYER_SUFFIX: &str = "Open it in your external player instead.";
 pub(crate) const NOTHING_TO_CONTINUE_LABEL: &str = "Nothing to continue";
 pub(crate) const PLAY_TOOLTIP: &str = "Play";
+pub(crate) const STOPPED_TORRENTS_WITHOUT_VPN: &str =
+    "Stopped: torrents without VPN were turned off";
+pub(crate) const STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN: &str =
+    "Stopped torrent playback: torrents without VPN were turned off.";
 
 #[must_use]
 pub(crate) const fn watchlist_toggle_label(in_watchlist: bool) -> &'static str {
