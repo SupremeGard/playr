@@ -274,6 +274,7 @@ fn run_worker(shared: &DownloadShared, params: TorrentWorkerParams) {
             discovery: params.discovery.clone(),
             download_limit_bps: params.download_limit_bps,
             upload_limit_bps: params.upload_limit_bps,
+            vpn: &params.vpn,
         };
         handle.block_on(crate::embedded::prepare_download_with_progress(
             &session,

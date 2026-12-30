@@ -5,7 +5,7 @@ use crate::error::{Error, Result};
 
 use crate::embedded::{effective_trackers, filter_initial_peers};
 
-use super::helpers::await_metadata_cancellable;
+use super::helpers::await_metadata_cancellable_with_tick;
 use super::selection::TorrentDescription;
 use super::setup::{SetupInput, torrent_rate_limits};
 
@@ -35,7 +35,16 @@ pub(super) async fn probe_torrent_with_cancel(
     input: &SetupInput<'_>,
     is_cancelled: impl Fn() -> bool,
 ) -> Result<librqbit::ListOnlyResponse> {
-    let response = await_metadata_cancellable(
+    probe_torrent_with_cancel_and_tick(session, input, is_cancelled, || Ok(())).await
+}
+
+pub(super) async fn probe_torrent_with_cancel_and_tick(
+    session: &Arc<librqbit::Session>,
+    input: &SetupInput<'_>,
+    is_cancelled: impl Fn() -> bool,
+    on_tick: impl FnMut() -> Result<()>,
+) -> Result<librqbit::ListOnlyResponse> {
+    let response = await_metadata_cancellable_with_tick(
         input.metadata_deadline,
         session.add_torrent(
             librqbit::AddTorrent::from_url(input.probe_magnet.clone()),
@@ -48,6 +57,7 @@ pub(super) async fn probe_torrent_with_cancel(
             detail: format!("could not add torrent: {e:#}"),
         },
         is_cancelled,
+        on_tick,
     )
     .await?;
     match response {

@@ -1673,6 +1673,94 @@ mod torrent_tests {
         );
         seeder.stop();
     }
+
+    #[test]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the guard holds the serialized VPN gate override for the whole test"
+    )]
+    fn vpn_loss_during_download_setup_fails_before_monitor() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let source_dir = root.path().join("seed");
+        std::fs::create_dir_all(&source_dir).expect("seed dir");
+        let source_file = source_dir.join("VpnSetupDrop.mkv");
+        let video = vec![0x6d_u8; 128 * 1024];
+        std::fs::write(&source_file, &video).expect("write video");
+        let seeder = Seeder::start(root.path(), &source_file);
+        let infohash = crate::embedded::parse_magnet(&seeder.magnet)
+            .expect("parse magnet")
+            .infohash;
+        for dir in share_session_dirs(&infohash) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let vpn_gate = crate::embedded::TestVpnGate::connected();
+        for (policy, label) in [
+            (VpnPolicy::Required, "required"),
+            (VpnPolicy::AllowNoVpn, "allow-no-vpn"),
+        ] {
+            vpn_gate.set_connected();
+            let output_dir = root.path().join(format!("download-{label}"));
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            crate::embedded::download_test_hook::set(&output_dir, move || {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+            });
+            let options = TorrentDownloadOptions {
+                output_dir: &output_dir,
+                initial_peers: Some(std::slice::from_ref(&seeder.addr)),
+                vpn_iface: Some("tun0"),
+                vpn_policy: policy,
+                download_limit_bps: Some(16 * 1024),
+                ..download_options(&output_dir)
+            };
+            let handle = start_torrent_download(&seeder.magnet, &options).expect("start download");
+            entered_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("download must reach torrent initialization hook");
+            vpn_gate.set_disconnected();
+            release_tx.send(()).expect("release initialization hook");
+            let (progress, snapshots) = wait_for_progress(
+                || handle.progress(),
+                Duration::from_secs(10),
+                |progress| {
+                    matches!(
+                        progress.state,
+                        DownloadState::Failed | DownloadState::Completed | DownloadState::Cancelled
+                    )
+                },
+            );
+            drop(handle);
+            assert_eq!(progress.state, DownloadState::Failed, "{progress:?}");
+            assert!(
+                progress
+                    .error
+                    .as_deref()
+                    .is_some_and(|error| error.contains("VPN not detected")),
+                "VPN loss during setup must fail with a VPN error: {progress:?}"
+            );
+            assert!(
+                snapshots.iter().all(|snapshot| !matches!(
+                    snapshot.state,
+                    DownloadState::Downloading | DownloadState::Seeding | DownloadState::Completed
+                )),
+                "VPN loss during setup must fail before monitor states: {snapshots:?}"
+            );
+            assert!(
+                share_session_dirs(&infohash).is_empty(),
+                "VPN loss during setup must remove session dirs: {:?}",
+                share_session_dirs(&infohash)
+            );
+            let output = output_dir.join("VpnSetupDrop.mkv");
+            if let Ok(bytes) = std::fs::read(&output) {
+                assert_ne!(
+                    bytes, video,
+                    "VPN loss during setup must not leave a completed output file"
+                );
+            }
+        }
+        seeder.stop();
+    }
 }
 
 #[cfg(not(feature = "embedded-torrent"))]

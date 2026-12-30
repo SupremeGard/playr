@@ -1,12 +1,13 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
-use crate::embedded::TorrentDiscoveryConfig;
+use crate::embedded::{TorrentDiscoveryConfig, VpnWatch};
 use crate::error::{Error, Result};
 
-use super::helpers::{await_metadata_cancellable, await_metadata_cancellable_with_tick};
-use super::probe::{add_options, describe_probe, probe_torrent_with_cancel};
+use super::helpers::await_metadata_cancellable_with_tick;
+use super::probe::{add_options, describe_probe, probe_torrent_with_cancel_and_tick};
 use super::selection::select_media;
 use super::setup::{SetupInput, create_engine_session, create_runtime_and_dir, ensure_disk_space};
 
@@ -20,6 +21,7 @@ pub(crate) struct DownloadSetupOptions<'a> {
     pub(crate) discovery: TorrentDiscoveryConfig,
     pub(crate) download_limit_bps: Option<u32>,
     pub(crate) upload_limit_bps: Option<u32>,
+    pub(crate) vpn: &'a VpnWatch,
 }
 
 pub(crate) struct DownloadSetup {
@@ -51,6 +53,12 @@ struct AddTorrentRequest<'a, C, I, T> {
     is_cancelled: &'a C,
     is_interrupted: &'a I,
     on_checking: &'a mut T,
+    vpn: &'a VpnWatch,
+    last_vpn_recheck: &'a mut Instant,
+}
+
+fn vpn_check_due(vpn: &VpnWatch, last_recheck: &mut Instant) -> Result<()> {
+    vpn.recheck_due(last_recheck).map_or(Ok(()), Err)
 }
 
 pub(crate) async fn prepare_download_with_progress(
@@ -62,7 +70,13 @@ pub(crate) async fn prepare_download_with_progress(
 ) -> Result<DownloadSetup> {
     let input = SetupInput::new_download(opts);
     let interrupted = || is_cancelled() || is_stopped();
-    let probe = probe_torrent_with_cancel(session, &input, &interrupted).await?;
+    let mut last_vpn_recheck = Instant::now();
+    opts.vpn.recheck()?;
+    let probe = probe_torrent_with_cancel_and_tick(session, &input, &interrupted, || {
+        vpn_check_due(opts.vpn, &mut last_vpn_recheck)
+    })
+    .await?;
+    opts.vpn.recheck()?;
     let description = describe_probe(&input, &probe)?;
     let media = select_media(&input, description)?;
     ensure_disk_space(&input.setup_dir, &media)?;
@@ -72,6 +86,7 @@ pub(crate) async fn prepare_download_with_progress(
     })?;
     let file_len = media.chosen.len;
     let torrent_bytes = probe.torrent_bytes.to_vec();
+    opts.vpn.recheck()?;
     let torrent = add_selected_torrent(
         session,
         &input,
@@ -81,6 +96,8 @@ pub(crate) async fn prepare_download_with_progress(
             is_cancelled: &is_cancelled,
             is_interrupted: &interrupted,
             on_checking: &mut on_checking,
+            vpn: opts.vpn,
+            last_vpn_recheck: &mut last_vpn_recheck,
         },
     )
     .await?;
@@ -105,6 +122,7 @@ pub(crate) async fn prepare_download_with_progress(
     let file_path = file_path.ok_or_else(|| Error::TorrentFailed {
         detail: "selected torrent file is missing from metadata".to_string(),
     })?;
+    opts.vpn.recheck()?;
     Ok(DownloadSetup {
         torrent,
         file_path,
@@ -131,13 +149,15 @@ where
         is_cancelled,
         is_interrupted,
         on_checking,
+        vpn,
+        last_vpn_recheck,
     } = request;
     let mut options = add_options(input);
     options.only_files = Some(vec![chosen_id]);
     // Live limits are applied on the session so they can change while the
     // transfer runs; per-torrent limits are fixed when the torrent is added.
     options.ratelimits = librqbit::limits::LimitsConfig::default();
-    let added = await_metadata_cancellable(
+    let added = await_metadata_cancellable_with_tick(
         input.metadata_deadline,
         session.add_torrent(
             librqbit::AddTorrent::from_bytes(probe.torrent_bytes),
@@ -147,15 +167,18 @@ where
             detail: format!("could not add torrent: {e:#}"),
         },
         is_interrupted,
+        || vpn_check_due(vpn, last_vpn_recheck),
     )
     .await?;
     let torrent = added.into_handle().ok_or_else(|| Error::TorrentFailed {
         detail: "torrent was not added as a managed torrent".to_string(),
     })?;
+    vpn.recheck()?;
     #[cfg(test)]
     if let Some(hook) = test_hook::take(&input.setup_dir) {
         hook();
     }
+    vpn.recheck()?;
     if let Err(error) = await_metadata_cancellable_with_tick(
         input.metadata_deadline,
         torrent.wait_until_initialized(),
@@ -164,8 +187,10 @@ where
         },
         is_interrupted,
         || {
+            vpn_check_due(vpn, last_vpn_recheck)?;
             let stats = torrent.stats();
             on_checking(stats.progress_bytes, stats.total_bytes);
+            Ok(())
         },
     )
     .await
