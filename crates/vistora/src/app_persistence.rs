@@ -4,7 +4,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::{AppContext as _, Context, Entity, Subscription};
 
 use super::app::VistoraView;
-use super::app_downloads::flush_downloads_snapshot;
+use super::app_downloads::join_download_shutdown;
 use super::components::states::LoadState;
 use super::persistence::{
     FlushMode, PersistErrorReport, PersistKey, PersistPayload, PersistQueue, register_quit_flush,
@@ -172,13 +172,12 @@ impl VistoraView {
         } else {
             FlushMode::Write
         };
-        let entries = self.downloads_ctl.entries.clone();
-        let profile_ctx = self.profile_ctx().cloned();
         let runtime = self.downloads_runtime.clone();
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let flush_queue = queue.clone();
+            let pre_shutdown = cx
                 .background_spawn(async move {
-                    if let Some((report, message)) = queue.flush_pending(mode) {
+                    if let Some((report, message)) = flush_queue.flush_pending(mode) {
                         tracing::warn!(
                             ?report,
                             "profile switch aborted: pending save failed: {message}"
@@ -187,15 +186,24 @@ impl VistoraView {
                             "Could not save pending changes before switching profiles: {message}. The switch was cancelled; try again."
                         )));
                     }
-                    #[cfg(all(test, feature = "vistora-tests"))]
-                    runtime.shutdown().await;
-                    #[cfg(not(all(test, feature = "vistora-tests")))]
-                    runtime.shutdown().wait();
-                    if mode == FlushMode::Write
-                        && let Some(ctx) = profile_ctx.as_ref()
-                        && let Some((report, message)) =
-                            flush_downloads_snapshot(&queue, ctx, entries)
-                    {
+                    Ok(())
+                })
+                .await;
+            let result = if let Err(error) = pre_shutdown {
+                Err(error)
+            } else {
+                let shutdown = runtime.shutdown();
+                join_download_shutdown(shutdown, cx).await;
+                let snapshot = this
+                    .update(cx, |view, _cx| view.downloads_snapshot())
+                    .ok();
+                cx.background_spawn(async move {
+                    let save_failure = if mode == FlushMode::Write {
+                        snapshot.and_then(|snapshot| snapshot.flush(&queue))
+                    } else {
+                        None
+                    };
+                    if let Some((report, message)) = save_failure {
                         tracing::warn!(
                             ?report,
                             "profile switch aborted: downloads save failed: {message}"
@@ -206,7 +214,8 @@ impl VistoraView {
                     }
                     profile_service::set_default(root.as_deref(), &slug)
                 })
-                .await;
+                .await
+            };
             let updated = this.update(cx, |view, cx| {
                 view.profiles_ctl.finish_profile_mutation();
                 match result {

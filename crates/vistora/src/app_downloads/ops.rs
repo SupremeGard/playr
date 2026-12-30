@@ -1,12 +1,21 @@
-#[cfg(not(all(test, feature = "vistora-tests")))]
 use gpui_kit::AppContext as _;
 use gpui_kit::{AsyncApp, Context, Window};
 
 use crate::persistence::{FlushMode, PersistErrorReport, PersistPayload, PersistQueue};
 use crate::services::ProfileContext;
-use crate::services::downloads_service::{CompletionReceiver, DownloadEntry};
+use crate::services::downloads_service::{CompletionReceiver, DownloadEntry, ShutdownWaiter};
 
 use super::VistoraView;
+
+pub(crate) async fn join_download_shutdown(shutdown: ShutdownWaiter, cx: &mut AsyncApp) {
+    cx.background_spawn(async move {
+        #[cfg(all(test, feature = "vistora-tests"))]
+        shutdown.await;
+        #[cfg(not(all(test, feature = "vistora-tests")))]
+        shutdown.wait();
+    })
+    .await;
+}
 
 pub(super) async fn wait_completion<T>(done: CompletionReceiver<T>, cx: &mut AsyncApp) -> Option<T>
 where

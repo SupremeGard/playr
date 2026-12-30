@@ -5,7 +5,7 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::{AppContext as _, Context, Entity, Window};
 
 use super::app::VistoraView;
-use super::persistence::{PersistErrorReport, PersistPayload, PersistQueue};
+use super::persistence::{FlushMode, PersistErrorReport, PersistPayload, PersistQueue};
 use super::services::MediaRef;
 use super::services::ProfileContext;
 use super::services::downloads_service::{
@@ -22,7 +22,7 @@ mod ops;
 mod poll;
 mod seeding;
 mod share;
-pub(crate) use ops::flush_downloads_snapshot;
+pub(crate) use ops::{flush_downloads_snapshot, join_download_shutdown};
 #[cfg(all(test, feature = "vistora-tests"))]
 pub(crate) mod test_support;
 #[cfg(all(test, feature = "vistora-tests"))]
@@ -59,6 +59,22 @@ struct LoadedDownloads {
     root: PathBuf,
     label: String,
     entries: Vec<LoadedEntry>,
+}
+
+pub(crate) struct DownloadsSnapshot {
+    entries: Vec<DownloadEntry>,
+    profile_ctx: Option<ProfileContext>,
+    writes_blocked: bool,
+}
+
+impl DownloadsSnapshot {
+    pub(crate) fn flush(self, queue: &PersistQueue) -> Option<(PersistErrorReport, String)> {
+        if self.writes_blocked {
+            return None;
+        }
+        let ctx = self.profile_ctx?;
+        flush_downloads_snapshot(queue, &ctx, self.entries)
+    }
 }
 
 struct AddContext {
@@ -654,6 +670,14 @@ impl VistoraView {
         }
     }
 
+    pub(crate) fn downloads_snapshot(&self) -> DownloadsSnapshot {
+        DownloadsSnapshot {
+            entries: self.downloads_ctl.entries.clone(),
+            profile_ctx: self.profile_ctx().cloned(),
+            writes_blocked: self.profiles_ctl.writes_blocked(),
+        }
+    }
+
     pub(super) fn persist_downloads(&mut self, cx: &mut Context<Self>) {
         if self.profiles_ctl.writes_blocked() {
             return;
@@ -679,31 +703,20 @@ impl VistoraView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Subscription {
         cx.on_app_quit(move |view, cx| {
-            let entries = view.downloads_ctl.entries.clone();
-            let profile_ctx = view.profile_ctx().cloned();
-            let writes_blocked = view.profiles_ctl.writes_blocked();
             let queue: PersistQueue = view.persistence.clone();
             let shutdown = runtime.shutdown();
-            let flush = cx.background_spawn(async move {
-                #[cfg(all(test, feature = "vistora-tests"))]
-                shutdown.await;
-                #[cfg(not(all(test, feature = "vistora-tests")))]
-                shutdown.wait();
-                if writes_blocked {
-                    return;
-                }
-                let Some(ctx) = profile_ctx else {
-                    return;
-                };
-                if let Some((report, message)) = flush_downloads_snapshot(&queue, &ctx, entries) {
-                    tracing::warn!(
-                        ?report,
-                        "downloads: could not persist entries on quit: {message}"
-                    );
-                }
-            });
+            let mut app = cx.to_async();
             async move {
-                flush.await;
+                join_download_shutdown(shutdown, &mut app).await;
+                app.background_spawn(async move {
+                    if let Some((report, message)) = queue.flush_pending(FlushMode::Write) {
+                        tracing::warn!(
+                            ?report,
+                            "downloads: could not persist entries on quit: {message}"
+                        );
+                    }
+                })
+                .await;
             }
         })
     }

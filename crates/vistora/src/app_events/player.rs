@@ -5,7 +5,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::app_downloads::flush_downloads_snapshot;
+use super::super::app_downloads::join_download_shutdown;
 use super::super::app_helpers::player_chrome_desired;
 use super::super::navigation::{Page, Quit};
 use super::super::player_shell::{HoldInput, HoldRelease};
@@ -25,31 +25,22 @@ impl VistoraView {
         self.record_outgoing_session_facts(cx);
         self.teardown_player_session(cx);
         self.system_integration.shutdown();
-        let entries = self.downloads_ctl.entries.clone();
-        let profile_ctx = self.profile_ctx().cloned();
-        let writes_blocked = self.profiles_ctl.writes_blocked();
         let queue = self.persistence.clone();
         let shutdown = self.downloads_runtime.shutdown();
         let task = cx.spawn(async move |this, cx| {
-            let finish = cx.background_spawn(async move {
-                #[cfg(all(test, feature = "vistora-tests"))]
-                shutdown.await;
-                #[cfg(not(all(test, feature = "vistora-tests")))]
-                shutdown.wait();
-                if writes_blocked {
-                    return;
-                }
-                let Some(ctx) = profile_ctx else {
-                    return;
-                };
-                if let Some((report, message)) = flush_downloads_snapshot(&queue, &ctx, entries) {
-                    tracing::warn!(
-                        ?report,
-                        "downloads: could not persist entries on quit: {message}"
-                    );
-                }
-            });
-            finish.await;
+            join_download_shutdown(shutdown, cx).await;
+            let snapshot = this.update(cx, |view, _cx| view.downloads_snapshot());
+            if let Ok(snapshot) = snapshot {
+                cx.background_spawn(async move {
+                    if let Some((report, message)) = snapshot.flush(&queue) {
+                        tracing::warn!(
+                            ?report,
+                            "downloads: could not persist entries on quit: {message}"
+                        );
+                    }
+                })
+                .await;
+            }
             let _ = this.update(cx, |view, cx| {
                 #[cfg(not(all(test, feature = "vistora-tests")))]
                 let _ = view;
