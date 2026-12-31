@@ -1140,6 +1140,111 @@ fn pending_unprotected_share_completing_after_opt_out_is_stopped(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn unprotected_share_start_is_stopped_when_opt_out_is_off(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let (_source_dir, source) = write_share_source("Stopped Share.mkv");
+    let probe = HandleProbe::new("share-start-unprotected-off");
+    probe.set_share_progress(test_share_progress());
+    let hook_probe = probe.clone();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            assert!(!view.settings_ctl.settings.allow_torrents_without_vpn);
+            view.test_set_share_start(Box::new(move || {
+                fake_share_handle_with_protection(hook_probe, VpnProtection::Unprotected)
+            }));
+        });
+    });
+
+    submit_share_source(&harness, &source, cx);
+    finish_download_jobs(&harness, cx);
+
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.downloads_ctl.share_busy);
+        assert_eq!(
+            view.downloads_ctl.share_error.as_deref(),
+            Some(STOPPED_TORRENTS_WITHOUT_VPN)
+        );
+        assert!(view.downloads_ctl.shares.is_empty());
+        assert!(view.downloads_ctl.unprotected_shares.is_empty());
+        assert_eq!(view.downloads_runtime.share_ids(), Vec::<String>::new());
+    });
+    let ctx = cx.update(|cx| harness.view.read(cx).profile_ctx().cloned());
+    assert!(
+        stored_share_torrents(&ctx.expect("profile ctx")).is_empty(),
+        "stopped share start must not leave stored torrent state"
+    );
+}
+
+#[gpui_kit::test]
+fn unprotected_share_start_is_allowed_and_tracked_when_opt_out_is_on(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let (_source_dir, source) = write_share_source("Allowed Share.mkv");
+    let probe = HandleProbe::new("share-start-unprotected-on");
+    probe.set_share_progress(test_share_progress());
+    let hook_probe = probe.clone();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.set_allow_torrents_without_vpn(true, cx);
+            view.test_set_share_start(Box::new(move || {
+                fake_share_handle_with_protection(hook_probe, VpnProtection::Unprotected)
+            }));
+        });
+    });
+
+    submit_share_source(&harness, &source, cx);
+    finish_download_jobs(&harness, cx);
+
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.downloads_ctl.share_busy);
+        assert_eq!(view.downloads_ctl.share_error, None);
+        assert_eq!(view.downloads_ctl.shares.len(), 1);
+        let id = view.downloads_ctl.shares[0].id.clone();
+        assert!(view.downloads_ctl.unprotected_shares.contains(&id));
+        assert_eq!(view.downloads_runtime.share_ids(), vec![id]);
+    });
+}
+
+#[gpui_kit::test]
+fn protected_share_start_is_allowed_without_opt_in_and_not_tracked_as_unprotected(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_shell(cx);
+    let (_source_dir, source) = write_share_source("Protected Share.mkv");
+    let probe = HandleProbe::new("share-start-protected");
+    probe.set_share_progress(test_share_progress());
+    let hook_probe = probe.clone();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            assert!(!view.settings_ctl.settings.allow_torrents_without_vpn);
+            view.test_set_share_start(Box::new(move || {
+                fake_share_handle_with_protection(
+                    hook_probe,
+                    VpnProtection::Protected {
+                        interface: "tun0".to_string(),
+                    },
+                )
+            }));
+        });
+    });
+
+    submit_share_source(&harness, &source, cx);
+    finish_download_jobs(&harness, cx);
+
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.downloads_ctl.share_busy);
+        assert_eq!(view.downloads_ctl.share_error, None);
+        assert_eq!(view.downloads_ctl.shares.len(), 1);
+        let id = view.downloads_ctl.shares[0].id.clone();
+        assert!(!view.downloads_ctl.unprotected_shares.contains(&id));
+        assert!(view.downloads_ctl.unprotected_shares.is_empty());
+        assert_eq!(view.downloads_runtime.share_ids(), vec![id]);
+    });
+}
+
+#[gpui_kit::test]
 fn play_download_verifies_completion_off_ui(cx: &mut TestAppContext) {
     let harness = open_shell(cx);
     let root = tempfile::tempdir().expect("download root");

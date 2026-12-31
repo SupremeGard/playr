@@ -5,7 +5,7 @@ use gpui_kit::{Context, Window};
 use crate::pages::downloads::DownloadAction;
 use crate::services::downloads_service::{
     self, ActiveHandle, ActiveStartOutcome, ActiveStartSubmission, DeletionPlan, DownloadKind,
-    EntryCleanup, LinkStartRequest, SeedingDecision, TorrentStartRequest, VpnProtection,
+    EntryCleanup, LinkStartRequest, SeedingDecision, TorrentStartRequest,
 };
 use crate::services::settings_service::{self, TorrentStartIntent};
 use crate::services::{ExternalIds, MediaKind, MediaRef, ProfileContext};
@@ -294,13 +294,13 @@ impl VistoraView {
     ) {
         let id = context.id.clone();
         let protection = self.downloads_runtime.active_vpn_protection(&id);
-        let unprotected = matches!(protection, Some(VpnProtection::Unprotected));
-        if super::policy::must_stop_unprotected(
+        let unprotected = settings_service::is_unprotected(protection.as_ref());
+        if settings_service::must_stop_unprotected(
             protection.as_ref(),
             self.settings_ctl.settings.allow_torrents_without_vpn,
         ) {
             self.downloads_runtime.stop_active_preserving(&id);
-            self.downloads_ctl.unprotected_entries.remove(&id);
+            self.downloads_ctl.set_entry_unprotected(&id, false);
             if let Some(entry) = self.downloads_ctl.entry_mut(&id) {
                 entry.status = DownloadStatus::Failed {
                     message: STOPPED_TORRENTS_WITHOUT_VPN.to_string(),
@@ -312,9 +312,9 @@ impl VistoraView {
         }
         self.finish_engine_started(context, cx);
         if self.downloads_runtime.has_active(&id) && unprotected {
-            self.downloads_ctl.unprotected_entries.insert(id);
+            self.downloads_ctl.set_entry_unprotected(&id, true);
         } else {
-            self.downloads_ctl.unprotected_entries.remove(&id);
+            self.downloads_ctl.set_entry_unprotected(&id, false);
         }
     }
 

@@ -13,7 +13,10 @@ pub(crate) use model::UserSettings;
 pub(crate) use paths::canonical_settings_path;
 pub(crate) use playr::backend::download::DiscoveryMode;
 pub(crate) use playr::backend::download::{VpnPolicy, VpnProtection};
-pub(crate) use policy::{TorrentStartIntent, next_seeding_policy, torrent_vpn_policy};
+pub(crate) use policy::{
+    TorrentStartIntent, is_unprotected, must_stop_share_start, must_stop_unprotected,
+    next_seeding_policy, torrent_vpn_policy,
+};
 pub(crate) use sanitize::{
     next_autoplay_countdown_secs, sanitize_artwork_cache_cap_mib, sanitize_autoplay_countdown_secs,
     sanitize_playback_speed, sanitize_player_volume, sanitize_subtitle_delay_secs,

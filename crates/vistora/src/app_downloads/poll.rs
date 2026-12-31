@@ -329,7 +329,7 @@ impl VistoraView {
 
     fn handle_cancelled_active_download(&mut self, id: &str, poll: &mut PollUpdate) {
         self.downloads_runtime.release_active(id);
-        self.downloads_ctl.unprotected_entries.remove(id);
+        self.downloads_ctl.set_entry_unprotected(id, false);
         if let Some(removed) = self.downloads_ctl.remove_entry(id) {
             self.cleanup_entry_torrent_state(&removed);
             poll.cancelled_folders.push(removed.folder);
@@ -344,7 +344,7 @@ impl VistoraView {
         poll: &mut PollUpdate,
     ) {
         self.downloads_runtime.release_active(id);
-        self.downloads_ctl.unprotected_entries.remove(id);
+        self.downloads_ctl.set_entry_unprotected(id, false);
         if let Some(entry) = self.downloads_ctl.entry_mut(id) {
             entry.status = DownloadStatus::Paused {
                 progress_bytes: progress.progress_bytes,
@@ -368,12 +368,12 @@ impl VistoraView {
     fn poll_active_seed(&mut self, id: &str, share_progress: ShareProgress, poll: &mut PollUpdate) {
         let Some(entry_snapshot) = self.downloads_ctl.entry(id).cloned() else {
             self.stop_active_seed(id);
-            self.downloads_ctl.unprotected_entries.remove(id);
+            self.downloads_ctl.set_entry_unprotected(id, false);
             return;
         };
         let Some(path) = entry_snapshot.session.completed_path.clone() else {
             self.stop_active_seed(id);
-            self.downloads_ctl.unprotected_entries.remove(id);
+            self.downloads_ctl.set_entry_unprotected(id, false);
             return;
         };
         let new_status = DownloadStatus::from_share_progress(&share_progress, &path);
@@ -393,7 +393,7 @@ impl VistoraView {
         }
         if terminal_seed {
             self.downloads_runtime.release_seed(id);
-            self.downloads_ctl.unprotected_entries.remove(id);
+            self.downloads_ctl.set_entry_unprotected(id, false);
             poll.persist = true;
             if share_progress.state == ShareState::Failed
                 && let Some(error) = share_progress.error
@@ -427,7 +427,7 @@ impl VistoraView {
             }
         }
         for id in terminal_ids {
-            self.downloads_ctl.unprotected_shares.remove(&id);
+            self.downloads_ctl.set_share_unprotected(&id, false);
         }
     }
 

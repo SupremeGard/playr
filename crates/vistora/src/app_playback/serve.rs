@@ -348,9 +348,10 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(&serving.vpn_protection, Some(VpnProtection::Unprotected))
-            && !self.settings_ctl.settings.allow_torrents_without_vpn
-        {
+        if settings_service::must_stop_unprotected(
+            serving.vpn_protection.as_ref(),
+            self.settings_ctl.settings.allow_torrents_without_vpn,
+        ) {
             serving.close.close();
             self.present_serve_failure(
                 &launch.media,
@@ -451,13 +452,14 @@ impl VistoraView {
     }
 
     pub(crate) fn stop_unprotected_playback_if_needed(&mut self, cx: &mut Context<Self>) {
-        if self.settings_ctl.settings.allow_torrents_without_vpn {
+        let allow = self.settings_ctl.settings.allow_torrents_without_vpn;
+        if allow {
             return;
         }
         let message = STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN.to_string();
-        if matches!(
-            self.player_ctl.served_vpn_protection,
-            Some(VpnProtection::Unprotected)
+        if settings_service::must_stop_unprotected(
+            self.player_ctl.served_vpn_protection.as_ref(),
+            allow,
         ) {
             let media = self.player_ctl.player_media.clone();
             self.close_player(cx);

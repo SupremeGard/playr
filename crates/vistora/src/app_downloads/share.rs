@@ -5,7 +5,7 @@ use gpui_kit::{ClipboardItem, Context, Window};
 use crate::services::ProfileContext;
 use crate::services::downloads_service::{
     self, PreparedShare, ShareHandle, SharePlan, ShareStartOutcome, ShareStartRequest,
-    ShareStartSubmission, StartedShare, TorrentDiscoveryConfig, VpnProtection,
+    ShareStartSubmission, StartedShare, TorrentDiscoveryConfig,
 };
 use crate::services::settings_service::{self, TorrentStartIntent, VpnPolicy};
 use crate::state::downloads_state::{DownloadEntry, ExportDialog, ExportTarget, ShareEntry};
@@ -221,28 +221,24 @@ impl VistoraView {
         match outcome {
             ShareStartOutcome::Started(started) => {
                 let protection = self.downloads_runtime.share_vpn_protection(id);
-                let unprotected = matches!(protection, Some(VpnProtection::Unprotected));
-                if super::policy::must_stop_share_start(
+                let unprotected = settings_service::is_unprotected(protection.as_ref());
+                if settings_service::must_stop_share_start(
                     protection.as_ref(),
                     self.settings_ctl.settings.allow_torrents_without_vpn,
                 ) {
                     let _ = self.downloads_runtime.discard_pending_share(id);
-                    self.downloads_ctl.unprotected_shares.remove(id);
+                    self.downloads_ctl.set_share_unprotected(id, false);
                     self.fail_share_start(STOPPED_TORRENTS_WITHOUT_VPN.to_string(), cx);
                     return;
                 }
                 if !self.downloads_runtime.confirm_share(id) {
                     self.downloads_runtime.discard_pending_share(id);
-                    self.downloads_ctl.unprotected_shares.remove(id);
+                    self.downloads_ctl.set_share_unprotected(id, false);
                     self.fail_share_start("Could not start sharing".to_string(), cx);
                     return;
                 }
                 self.downloads_ctl.share_busy = false;
-                if unprotected {
-                    self.downloads_ctl.unprotected_shares.insert(id.to_string());
-                } else {
-                    self.downloads_ctl.unprotected_shares.remove(id);
-                }
+                self.downloads_ctl.set_share_unprotected(id, unprotected);
                 let StartedShare {
                     name,
                     source,

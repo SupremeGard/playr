@@ -11,7 +11,7 @@ use super::super::app_helpers::grid_columns;
 use super::super::components::states::LoadState;
 use super::super::navigation::Page;
 use super::super::pages;
-use super::super::services::settings_service::{self, VpnProtection};
+use super::super::services::settings_service::{self, is_unprotected};
 
 impl VistoraView {
     fn render_settings_page(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
@@ -207,10 +207,7 @@ impl VistoraView {
                 video_slot,
                 on_command: handlers.player.clone(),
                 backdrop,
-                no_vpn: matches!(
-                    self.player_ctl.served_vpn_protection,
-                    Some(VpnProtection::Unprotected)
-                ),
+                no_vpn: is_unprotected(self.player_ctl.served_vpn_protection.as_ref()),
             },
             cx,
         )

@@ -143,8 +143,16 @@ impl DownloadsState {
         self.shares.iter_mut().find(|share| share.id == id)
     }
 
+    pub(crate) fn set_share_unprotected(&mut self, id: &str, unprotected: bool) {
+        if unprotected {
+            self.unprotected_shares.insert(id.to_string());
+        } else {
+            self.unprotected_shares.remove(id);
+        }
+    }
+
     pub(crate) fn remove_share(&mut self, id: &str) -> Option<ShareEntry> {
-        self.unprotected_shares.remove(id);
+        self.set_share_unprotected(id, false);
         let index = self.shares.iter().position(|share| share.id == id)?;
         Some(self.shares.remove(index))
     }
@@ -161,8 +169,16 @@ impl DownloadsState {
         self.entries.insert(0, entry);
     }
 
+    pub(crate) fn set_entry_unprotected(&mut self, id: &str, unprotected: bool) {
+        if unprotected {
+            self.unprotected_entries.insert(id.to_string());
+        } else {
+            self.unprotected_entries.remove(id);
+        }
+    }
+
     pub(crate) fn remove_entry(&mut self, id: &str) -> Option<DownloadEntry> {
-        self.unprotected_entries.remove(id);
+        self.set_entry_unprotected(id, false);
         let index = self.entry_index(id)?;
         Some(self.entries.remove(index))
     }
@@ -210,7 +226,7 @@ impl DownloadsState {
         }
         let terminal = new_status.is_terminal();
         if terminal {
-            self.unprotected_entries.remove(id);
+            self.set_entry_unprotected(id, false);
         }
         EntryStatusOutcome::Updated(EntryStatusUpdate {
             old_status,
@@ -631,5 +647,63 @@ mod tests {
             panic!("missing entry must not derive status")
         });
         assert_eq!(missing, EntryStatusOutcome::MissingEntry);
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    fn share_entry(id: &str) -> ShareEntry {
+        ShareEntry {
+            id: id.to_string(),
+            name: format!("Share {id}"),
+            source: PathBuf::from(format!("/tmp/downloads/{id}")),
+            infohash: "a".repeat(40),
+            magnet: format!("magnet:?xt=urn:btih:{}", "a".repeat(40)),
+            progress: ShareProgress {
+                state: ShareState::Seeding,
+                total_bytes: 1,
+                verified_bytes: 1,
+                uploaded_bytes: 0,
+                upload_bps: 0,
+                peers: None,
+                error: None,
+            },
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn removal_clears_unprotected_registry_entries_for_only_the_removed_id(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = downloads_state_fixture(cx);
+        for id in ["entry-a", "entry-b"] {
+            state.insert_entry(entry(
+                id,
+                DownloadStatus::Completed {
+                    path: PathBuf::from(format!("/tmp/downloads/{id}/Movie.mkv")),
+                },
+            ));
+            state.unprotected_entries.insert(id.to_string());
+        }
+        state.unprotected_entries.insert("orphan".to_string());
+
+        let removed = state.remove_entry("entry-a").expect("entry removed");
+        assert_eq!(removed.id, "entry-a");
+        assert!(!state.unprotected_entries.contains("entry-a"));
+        assert!(state.unprotected_entries.contains("entry-b"));
+        assert!(state.unprotected_entries.contains("orphan"));
+
+        for id in ["share-a", "share-b"] {
+            state.shares.push(share_entry(id));
+            state.unprotected_shares.insert(id.to_string());
+        }
+        state.unprotected_shares.insert("share-orphan".to_string());
+
+        let removed = state.remove_share("share-a").expect("share removed");
+        assert_eq!(removed.id, "share-a");
+        assert!(!state.unprotected_shares.contains("share-a"));
+        assert!(state.unprotected_shares.contains("share-b"));
+        assert!(state.unprotected_shares.contains("share-orphan"));
+        assert!(state.remove_share("missing").is_none());
+        assert!(state.unprotected_shares.contains("share-orphan"));
     }
 }

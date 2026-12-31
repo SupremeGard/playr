@@ -1,26 +1,10 @@
 use gpui_kit::Context;
 
-use crate::services::settings_service::{TorrentStartIntent, VpnPolicy, VpnProtection};
+use crate::services::settings_service::{TorrentStartIntent, VpnPolicy};
 use crate::state::downloads_state::{DownloadStatus, ExportTarget};
 use crate::state::ui_copy::STOPPED_TORRENTS_WITHOUT_VPN;
 
 use super::VistoraView;
-
-#[must_use]
-pub(super) const fn must_stop_unprotected(
-    protection: Option<&VpnProtection>,
-    allow_torrents_without_vpn: bool,
-) -> bool {
-    !allow_torrents_without_vpn && matches!(protection, Some(VpnProtection::Unprotected))
-}
-
-#[must_use]
-pub(super) const fn must_stop_share_start(
-    protection: Option<&VpnProtection>,
-    allow_torrents_without_vpn: bool,
-) -> bool {
-    !allow_torrents_without_vpn && !matches!(protection, Some(VpnProtection::Protected { .. }))
-}
 
 impl VistoraView {
     #[must_use]
@@ -71,7 +55,7 @@ impl VistoraView {
                 };
                 changed = true;
             }
-            self.downloads_ctl.unprotected_entries.remove(&id);
+            self.downloads_ctl.set_entry_unprotected(&id, false);
         }
         changed
     }
@@ -92,7 +76,7 @@ impl VistoraView {
                 }
                 changed = true;
             }
-            self.downloads_ctl.unprotected_entries.remove(&id);
+            self.downloads_ctl.set_entry_unprotected(&id, false);
         }
         changed
     }
@@ -116,42 +100,8 @@ impl VistoraView {
                 ));
                 changed = true;
             }
-            self.downloads_ctl.unprotected_shares.remove(&id);
+            self.downloads_ctl.set_share_unprotected(&id, false);
         }
         changed
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn must_stop_unprotected_only_stops_unprotected_when_opt_out_off() {
-        let protected = VpnProtection::Protected {
-            interface: "tun0".to_string(),
-        };
-        assert!(!must_stop_unprotected(Some(&protected), false));
-        assert!(!must_stop_unprotected(Some(&protected), true));
-        assert!(must_stop_unprotected(
-            Some(&VpnProtection::Unprotected),
-            false
-        ));
-        assert!(!must_stop_unprotected(None, false));
-        assert!(!must_stop_unprotected(
-            Some(&VpnProtection::Unprotected),
-            true
-        ));
-        assert!(!must_stop_unprotected(None, true));
-        assert!(must_stop_share_start(
-            Some(&VpnProtection::Unprotected),
-            false
-        ));
-        assert!(must_stop_share_start(None, false));
-        assert!(!must_stop_share_start(Some(&protected), false));
-        assert!(!must_stop_share_start(
-            Some(&VpnProtection::Unprotected),
-            true
-        ));
     }
 }
