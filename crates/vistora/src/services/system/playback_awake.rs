@@ -216,7 +216,6 @@ mod platform {
     #[expect(unsafe_code, reason = "IOKit display-sleep assertion FFI")]
     #[link(name = "IOKit", kind = "framework")]
     unsafe extern "C" {
-        static kIOPMAssertionTypeNoDisplaySleep: *const c_void;
         fn IOPMAssertionCreateWithName(
             assertion_type: *const c_void,
             assertion_level: u32,
@@ -255,21 +254,35 @@ mod platform {
         let Ok(text) = std::ffi::CString::new(reason) else {
             return None;
         };
+        let assertion_type = unsafe {
+            CFStringCreateWithCString(
+                std::ptr::null(),
+                c"NoDisplaySleepAssertion".as_ptr(),
+                UTF8_ENCODING,
+            )
+        };
+        if assertion_type.is_null() {
+            return None;
+        }
         let name =
             unsafe { CFStringCreateWithCString(std::ptr::null(), text.as_ptr(), UTF8_ENCODING) };
         if name.is_null() {
+            unsafe { CFRelease(assertion_type) };
             return None;
         }
         let mut assertion_id = 0_u32;
         let status = unsafe {
             IOPMAssertionCreateWithName(
-                kIOPMAssertionTypeNoDisplaySleep,
+                assertion_type,
                 ASSERTION_LEVEL_ON,
                 name,
                 &raw mut assertion_id,
             )
         };
-        unsafe { CFRelease(name) };
+        unsafe {
+            CFRelease(name);
+            CFRelease(assertion_type);
+        }
         (status == 0).then_some(assertion_id)
     }
 
