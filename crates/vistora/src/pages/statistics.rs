@@ -2,7 +2,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, div};
+use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, div, rems};
 
 use crate::components::controls::{compact_panel, panel_surface};
 use crate::components::page_chrome::{heading_block, stat_card, stat_panel, tracked_entries_sub};
@@ -10,6 +10,7 @@ use crate::components::states::{LoadState, empty_state_with_icon, loading_state}
 use crate::services::stats_service::{ActivityBucket, StatsSnapshot, format_tracked_duration};
 use crate::services::text::plural;
 use crate::state::ui_copy::{TRACKED_PLAYS_LABEL, UNIQUE_TITLES_PLAYED_LABEL};
+use crate::theme::PAGE_PADDING_FIXED_REMS;
 
 fn coverage_note(stats: &StatsSnapshot) -> String {
     if stats.tracked_entries == 0 && stats.untracked_entries > 0 {
@@ -371,7 +372,7 @@ fn yearly_section(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
 }
 
 pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> impl IntoElement {
-    let mut page = v_flex().gap_4().p_6();
+    let mut page = v_flex().gap_4().p(rems(PAGE_PADDING_FIXED_REMS));
     page = page.child(heading_block(
         "YOUR ACTIVITY",
         "Statistics",

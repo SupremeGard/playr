@@ -5,19 +5,40 @@ use super::super::services::playback_decision::{
 use super::super::services::remux_service;
 use super::super::services::stream_format_service;
 use super::super::services::{MediaKind, MediaRef};
-use super::super::theme;
-use super::GRID_CARD_PITCH_PX;
+use super::POSTER_GRID_GAP_REMS;
 
-pub(crate) fn grid_columns(viewport_width: gpui_kit::Pixels) -> usize {
-    let viewport_px = viewport_width.as_f32();
-    let content_width = theme::page_content_width_px(viewport_px);
-    let mut columns = 0;
-    let mut used = 0.0;
-    while columns < 8 && used + GRID_CARD_PITCH_PX <= content_width {
-        columns += 1;
-        used += GRID_CARD_PITCH_PX;
+const MIN_GRID_COLUMNS: usize = 1;
+const MAX_GRID_COLUMNS: usize = 8;
+
+pub(crate) fn grid_columns(
+    viewport_width: gpui_kit::Pixels,
+    rem_size: gpui_kit::Pixels,
+    padding_rems: f32,
+    card_width_rems: f32,
+) -> usize {
+    let rem_px = rem_size.as_f32();
+    if rem_px <= 0.0 {
+        return MIN_GRID_COLUMNS;
     }
-    columns.clamp(2, 8)
+    let content_width = (viewport_width.as_f32() - padding_rems * 2.0 * rem_px).max(0.0);
+    let card_width_px = card_width_rems * rem_px;
+    let gap_px = POSTER_GRID_GAP_REMS * rem_px;
+    let pitch_px = card_width_px + gap_px;
+    let mut columns = 0usize;
+    let mut row_width = 0.0;
+    while columns < MAX_GRID_COLUMNS {
+        let next_width = if columns == 0 {
+            card_width_px
+        } else {
+            row_width + pitch_px
+        };
+        if next_width > content_width {
+            break;
+        }
+        row_width = next_width;
+        columns += 1;
+    }
+    columns.clamp(MIN_GRID_COLUMNS, MAX_GRID_COLUMNS)
 }
 
 pub(crate) fn mark_unavailable_by_id(items: &mut [MediaRef], id: &str) {

@@ -6,7 +6,7 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, div};
+use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, div, rems};
 
 use crate::components::collections::{
     CollectionAction, CollectionActionHandler, member_count_label,
@@ -16,6 +16,7 @@ use crate::components::poster_card::{OpenHandler, WatchlistHandler, poster_card}
 use crate::components::states::empty_state;
 use crate::services::MediaRef;
 use crate::services::collections_service::{Collection, MoveDirection};
+use crate::theme::PAGE_PADDING_FIXED_REMS;
 
 fn delete_panel(
     collection: &Collection,
@@ -333,7 +334,7 @@ pub(crate) fn render(inputs: &CollectionRenderInputs<'_>, cx: &mut App) -> impl 
     let on_toggle_watchlist = &inputs.on_toggle_watchlist;
     let on_action = inputs.on_action;
     let back_label = inputs.back_label;
-    let mut page = v_flex().gap_4().p_6();
+    let mut page = v_flex().gap_4().p(rems(PAGE_PADDING_FIXED_REMS));
     page = page.child(back_row(on_action, back_label));
     page = page.child(header_block(collection, members.len(), cx));
     let Some(collection) = collection else {

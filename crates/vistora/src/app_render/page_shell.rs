@@ -8,10 +8,12 @@ use gpui_kit::{
 
 use super::super::app::{PageHandlers, VistoraView};
 use super::super::app_helpers::grid_columns;
+use super::super::components::poster_card::{POSTER_WIDTH_COMPACT_REMS, POSTER_WIDTH_REMS};
 use super::super::components::states::LoadState;
 use super::super::navigation::Page;
 use super::super::pages;
 use super::super::services::settings_service::{self, is_unprotected};
+use super::super::theme;
 
 impl VistoraView {
     fn render_settings_page(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
@@ -328,7 +330,33 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let columns = grid_columns(window.viewport_size().width);
+        let viewport_width = window.viewport_size().width;
+        let rem_size = window.rem_size();
+        let poster_columns = grid_columns(
+            viewport_width,
+            rem_size,
+            theme::PAGE_PADDING_FIXED_REMS,
+            POSTER_WIDTH_REMS,
+        );
+        let search_columns = grid_columns(
+            viewport_width,
+            rem_size,
+            theme::PAGE_PADDING_FIXED_REMS,
+            POSTER_WIDTH_COMPACT_REMS,
+        );
+        let viewport_width_px = viewport_width.as_f32();
+        let tv_shows_padding_rems = theme::page_padding_rems(viewport_width_px);
+        let tv_shows_card_width_rems = if theme::is_narrow(viewport_width_px) {
+            POSTER_WIDTH_COMPACT_REMS
+        } else {
+            POSTER_WIDTH_REMS
+        };
+        let tv_shows_columns = grid_columns(
+            viewport_width,
+            rem_size,
+            tv_shows_padding_rems,
+            tv_shows_card_width_rems,
+        );
         let watchlisted = |id: &str| {
             self.watchlist_ctl
                 .watchlist
@@ -343,20 +371,22 @@ impl VistoraView {
                 &watchlisted,
                 cx,
             ),
-            Page::TvShows => self.render_tv_shows_page(handlers, columns, window, cx),
-            Page::Search => self.render_search_page(handlers, columns, &watchlisted, cx),
+            Page::TvShows => self.render_tv_shows_page(handlers, tv_shows_columns, window, cx),
+            Page::Search => self.render_search_page(handlers, search_columns, &watchlisted, cx),
             Page::Details => {
                 self.render_details_page(handlers, window.viewport_size().width.as_f32(), cx)
             }
             Page::Collection => self.render_collection_page(handlers, &watchlisted, cx),
-            Page::Watchlist => self.render_watchlist_page(handlers, columns, &watchlisted, cx),
+            Page::Watchlist => {
+                self.render_watchlist_page(handlers, poster_columns, &watchlisted, cx)
+            }
             Page::ContinueWatching => {
                 self.render_continue_watching_page(handlers, &watchlisted, cx)
             }
             Page::History => self.render_history_page(handlers, &watchlisted, cx),
-            Page::Downloads => self.render_downloads_page(handlers, columns, cx),
+            Page::Downloads => self.render_downloads_page(handlers, poster_columns, cx),
             Page::Statistics => self.render_statistics_page(cx),
-            Page::Library => self.render_library_page(handlers, columns, &watchlisted, cx),
+            Page::Library => self.render_library_page(handlers, poster_columns, &watchlisted, cx),
             Page::Player => self.render_player_page(handlers, window, cx),
             Page::Settings => self.render_settings_page(handlers, cx),
         }

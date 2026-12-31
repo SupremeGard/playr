@@ -14,7 +14,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
-    AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, Window, div,
+    AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, Window, div, rems,
 };
 
 use crate::components::collections::{
@@ -31,6 +31,7 @@ use crate::services::history_service::HistoryItem;
 use crate::services::library_service::{ScanProgress, ScanReport};
 use crate::services::stats_service::StatsSnapshot;
 use crate::services::text::plural;
+use crate::theme::PAGE_PADDING_FIXED_REMS;
 
 use duplicates::duplicates_section;
 use highlights::{highlights_and_sources_row, summary_cards_row};
@@ -149,7 +150,7 @@ fn library_header_sections(
     loading: bool,
     cx: &mut App,
 ) -> gpui_kit::Div {
-    let mut page = v_flex().gap_4().p_6();
+    let mut page = v_flex().gap_4().p(rems(PAGE_PADDING_FIXED_REMS));
     page = page.child(heading_block(
         "YOUR MEDIA",
         "Local library",

@@ -23,6 +23,7 @@ use crate::services::text::plural;
 use crate::state::ui_copy::{
     CONTINUE_WATCHING_LABEL, NOTHING_TO_CONTINUE_LABEL, TRACKED_PLAYS_LABEL, play_aria_label,
 };
+use crate::theme::PAGE_PADDING_FIXED_REMS;
 
 mod featured;
 
@@ -338,7 +339,12 @@ pub(crate) fn render(inputs: &HistoryRenderInputs<'_>, cx: &mut App) -> impl Int
     let on_open = &inputs.on_open;
     let on_toggle_watchlist = &inputs.on_toggle_watchlist;
     let on_play = &inputs.on_play;
-    let mut page = v_flex().w_full().min_w_0().gap_4().p_6().pb(rems(4.0));
+    let mut page = v_flex()
+        .w_full()
+        .min_w_0()
+        .gap_4()
+        .p(rems(PAGE_PADDING_FIXED_REMS))
+        .pb(rems(4.0));
     page = page.child(if continue_only {
         heading_block(
             "IN PROGRESS",

@@ -7,7 +7,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div, rems};
 
 use crate::components::controls::panel_surface;
 use crate::components::grid_row::grid_row;
@@ -17,6 +17,7 @@ use crate::components::states::empty_state_with_icon;
 use crate::services::MediaRef;
 use crate::services::text::plural;
 use crate::state::watchlist_state::WatchlistTab;
+use crate::theme::PAGE_PADDING_FIXED_REMS;
 
 pub(crate) type SetTabHandler = Rc<dyn Fn(WatchlistTab, &mut Window, &mut App)>;
 
@@ -120,7 +121,7 @@ pub(crate) fn render(inputs: &WatchlistRenderInputs<'_>, cx: &mut App) -> impl I
     let on_open = inputs.on_open.clone();
     let on_toggle_watchlist = inputs.on_toggle_watchlist.clone();
     let on_play = inputs.on_play.clone();
-    let mut page = v_flex().gap_4().p_6();
+    let mut page = v_flex().gap_4().p(rems(PAGE_PADDING_FIXED_REMS));
     page = page.child(heading_block(
         "YOUR COLLECTION",
         "Watchlist",

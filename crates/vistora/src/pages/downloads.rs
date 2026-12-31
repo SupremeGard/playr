@@ -19,6 +19,7 @@ use crate::components::no_vpn::no_vpn_badge;
 use crate::components::states::empty_state_with_icon;
 use crate::services::downloads_service::{SeedingPolicy, ShareState};
 use crate::state::downloads_state::{DownloadEntry, ExportDialog, RemoveConfirm, ShareEntry};
+use crate::theme::PAGE_PADDING_FIXED_REMS;
 
 mod cards;
 mod formatting;
@@ -86,7 +87,11 @@ pub(crate) struct DownloadsRenderInputs<'a> {
 }
 
 pub(crate) fn render(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
-    let mut page = v_flex().gap_3().p_6().pb(rems(4.0)).min_w_0();
+    let mut page = v_flex()
+        .gap_3()
+        .p(rems(PAGE_PADDING_FIXED_REMS))
+        .pb(rems(4.0))
+        .min_w_0();
     page = page.child(header(inputs, cx));
     if let Some(dialog) = share_dialog(inputs, cx) {
         page = page.child(dialog);

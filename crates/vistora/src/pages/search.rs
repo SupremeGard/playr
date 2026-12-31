@@ -7,7 +7,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon};
-use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, div};
+use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, div, rems};
 
 use crate::components::controls::panel_surface;
 use crate::components::filter_bar::SetFiltersHandler;
@@ -18,6 +18,7 @@ use crate::components::states::{error_state, loading_state};
 use crate::services::MediaRef;
 use crate::services::catalog_service::CatalogFilters;
 use crate::state::search_state::SearchState;
+use crate::theme::PAGE_PADDING_FIXED_REMS;
 
 mod ready;
 
@@ -248,7 +249,7 @@ pub(crate) fn render(inputs: &SearchRenderInputs<'_>, cx: &mut App) -> impl Into
     let on_recent_search = &inputs.on_recent_search;
     let on_clear_recents = &inputs.on_clear_recents;
     let search_input = inputs.search_input;
-    let mut page = v_flex().gap_4().p_6();
+    let mut page = v_flex().gap_4().p(rems(PAGE_PADDING_FIXED_REMS));
     let subtitle = matches!(state, SearchState::Idle)
         .then_some("Titles, streams, links, and local files — all in one place.");
     page = page.child(heading_with_optional_subtitle(

@@ -4,6 +4,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
     App, Entity, IntoElement, ParentElement as _, ScrollAnchor, ScrollHandle, Styled as _, Window,
+    rems,
 };
 
 use crate::components::page_chrome::heading_block;
@@ -12,6 +13,7 @@ use crate::services::diagnostics_service::Diagnostics;
 use crate::services::settings_service::{DiscoveryMode, UserSettings};
 use crate::state::player_shortcuts::ShortcutEditingState;
 use crate::state::settings_form_state::{SettingsNavigationState, SettingsTab};
+use crate::theme::PAGE_PADDING_FIXED_REMS;
 mod accessibility;
 mod confirmations;
 mod general;
@@ -111,7 +113,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
 
     v_flex()
         .gap_4()
-        .p_6()
+        .p(rems(PAGE_PADDING_FIXED_REMS))
         .child(header)
         .child(tabs::render_tabs(
             active_tab,
