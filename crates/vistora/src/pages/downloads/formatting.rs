@@ -3,6 +3,7 @@ use std::path::Path;
 use crate::services::downloads_service::{
     SeedingPolicy, ShareProgress, ShareState, rate_limit_from_step, rate_limit_step,
 };
+use crate::services::text::{collapse_and_truncate, plural};
 use crate::state::downloads_state::DownloadStatus;
 
 #[must_use]
@@ -64,18 +65,6 @@ pub(crate) const fn seeding_policy_label(policy: SeedingPolicy) -> &'static str 
     }
 }
 
-#[must_use]
-pub(super) fn bounded_display(text: &str, max_chars: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= max_chars {
-        return flat;
-    }
-    let keep = max_chars.saturating_sub(1);
-    let mut out: String = flat.chars().take(keep).collect();
-    out.push('…');
-    out
-}
-
 fn display_file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -101,7 +90,7 @@ fn upload_summary(uploaded_bytes: u64, upload_bps: u64, total_bytes: u64) -> Str
 }
 
 fn peer_count_label(peers: usize) -> String {
-    let noun = if peers == 1 { "peer" } else { "peers" };
+    let noun = plural(peers == 1, "peer", "peers");
     format!("{peers} {noun}")
 }
 
@@ -181,7 +170,7 @@ pub(super) fn status_text(status: &DownloadStatus) -> String {
             format!("Completed · {}", display_file_name(path))
         }
         DownloadStatus::Failed { message } => {
-            format!("Failed · {}", bounded_display(message, 140))
+            format!("Failed · {}", collapse_and_truncate(message, 140))
         }
         DownloadStatus::Cancelling => "Stopping…".to_string(),
     }
@@ -237,7 +226,7 @@ pub(super) fn share_status_text(progress: &ShareProgress) -> String {
         ),
         ShareState::Failed => format!(
             "Failed · {}",
-            bounded_display(progress.error.as_deref().unwrap_or("Sharing failed"), 140)
+            collapse_and_truncate(progress.error.as_deref().unwrap_or("Sharing failed"), 140)
         ),
         ShareState::Stopped => "Stopped".to_string(),
     }

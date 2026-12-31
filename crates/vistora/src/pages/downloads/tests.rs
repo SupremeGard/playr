@@ -2,11 +2,11 @@ use std::path::PathBuf;
 
 use super::cards::{below_card_actions, play_action, status_actions};
 use super::formatting::{
-    bounded_display, clamp_percent, format_download_bytes, format_speed, share_status_text,
-    status_text,
+    clamp_percent, format_download_bytes, format_speed, share_status_text, status_text,
 };
 use super::*;
 use crate::services::downloads_service::ShareProgress;
+use crate::services::text::collapse_and_truncate;
 use crate::state::downloads_state::{DownloadKind, DownloadOrigin, DownloadStatus};
 
 #[test]
@@ -383,9 +383,9 @@ fn card_play_overlay_owns_play_action_and_leaves_secondary_actions_below() {
 
 #[test]
 fn bounded_display_collapses_whitespace_and_truncates() {
-    assert_eq!(bounded_display("  a\n b  ", 10), "a b");
-    assert_eq!(bounded_display("0123456789abcdef", 8), "0123456…");
-    assert_eq!(bounded_display("short", 10), "short");
+    assert_eq!(collapse_and_truncate("  a\n b  ", 10), "a b");
+    assert_eq!(collapse_and_truncate("0123456789abcdef", 8), "0123456…");
+    assert_eq!(collapse_and_truncate("short", 10), "short");
 }
 
 #[cfg(feature = "vistora-tests")]

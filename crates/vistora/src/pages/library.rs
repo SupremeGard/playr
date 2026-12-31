@@ -30,6 +30,7 @@ use crate::services::catalog_service::{CatalogFilters, FilterPreset};
 use crate::services::history_service::HistoryItem;
 use crate::services::library_service::{ScanProgress, ScanReport};
 use crate::services::stats_service::StatsSnapshot;
+use crate::services::text::plural;
 
 use duplicates::duplicates_section;
 use highlights::{highlights_and_sources_row, summary_cards_row};
@@ -47,11 +48,7 @@ fn scan_progress_line(progress: &ScanProgress) -> String {
     if progress.files_seen == 0 && progress.dirs_seen == 0 {
         return "Scanning library folders…".to_string();
     }
-    let folder_noun = if progress.dirs_seen == 1 {
-        "folder"
-    } else {
-        "folders"
-    };
+    let folder_noun = plural(progress.dirs_seen == 1, "folder", "folders");
     format!(
         "Scanning library folders… {} files seen in {} {folder_noun}.",
         progress.files_seen, progress.dirs_seen

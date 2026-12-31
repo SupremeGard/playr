@@ -10,15 +10,12 @@ use super::inputs::{TvCardHandlers, TvShowsRenderInputs};
 use super::local::{group_local_tv, local_library_section};
 use super::rails::{RemoteSectionInputs, recent_episodes_rail, remote_section};
 use crate::components::states::LoadState;
+use crate::services::text::plural;
 use crate::theme::{FONT_DISPLAY, is_narrow, page_padding_rems};
 
 fn page_header(series_count: usize, episode_count: usize, cx: &mut App) -> AnyElement {
     let subtitle = if series_count > 0 || episode_count > 0 {
-        let episode_noun = if episode_count == 1 {
-            "episode"
-        } else {
-            "episodes"
-        };
+        let episode_noun = plural(episode_count == 1, "episode", "episodes");
         format!("{series_count} series, {episode_count} {episode_noun} in your library.")
     } else {
         "Series in your library and trending shows from TMDB.".to_string()

@@ -6,6 +6,7 @@ use gpui_kit::{
 };
 
 use crate::services::MediaRef;
+use crate::services::text::plural;
 
 pub(crate) fn heading_block(
     eyebrow: &str,
@@ -88,7 +89,7 @@ pub(crate) fn stat_card(label: &str, value: String, sub: String, cx: &mut App) -
 pub(crate) fn tracked_entries_sub(tracked: usize) -> String {
     format!(
         "Across {tracked} tracked entr{}",
-        if tracked == 1 { "y" } else { "ies" }
+        plural(tracked == 1, "y", "ies")
     )
 }
 

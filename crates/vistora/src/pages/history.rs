@@ -19,6 +19,7 @@ use crate::components::states::{LoadState, empty_state_with_icon, loading_state}
 use crate::services::MediaRef;
 use crate::services::history_service::{HistoryItem, is_in_progress};
 use crate::services::stats_service::{StatsSnapshot, format_tracked_duration};
+use crate::services::text::plural;
 use crate::state::ui_copy::{
     CONTINUE_WATCHING_LABEL, NOTHING_TO_CONTINUE_LABEL, TRACKED_PLAYS_LABEL, play_aria_label,
 };
@@ -30,8 +31,7 @@ use featured::{enriched_media, featured_panel};
 fn history_card_facts(item: &HistoryItem) -> Vec<String> {
     let plays = match item.play_count {
         0 => "Not tracked".to_string(),
-        1 => "1 play".to_string(),
-        count => format!("{count} plays"),
+        count => format!("{count} {}", plural(count == 1, "play", "plays")),
     };
     vec![item.kind_text().to_string(), plays]
 }

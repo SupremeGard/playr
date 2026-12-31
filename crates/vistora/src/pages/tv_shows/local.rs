@@ -22,6 +22,7 @@ use crate::services::episode_service::season_label;
 use crate::services::library_service::{
     LocalLibraryEntry, LocalSeasonGroup, LocalSeriesGroup, group_local_library,
 };
+use crate::services::text::plural;
 use crate::theme::{FONT_DISPLAY, RADIUS_PANEL_REMS, is_narrow};
 
 pub(super) fn group_local_tv(
@@ -172,11 +173,7 @@ fn local_series_section(
     cx: &mut App,
 ) -> AnyElement {
     let slug = series_slug(&series.title);
-    let episode_noun = if series.episode_count == 1 {
-        "episode"
-    } else {
-        "episodes"
-    };
+    let episode_noun = plural(series.episode_count == 1, "episode", "episodes");
     let mut section = v_flex()
         .id(format!("tv-shows-series-{slug}"))
         .test_support()

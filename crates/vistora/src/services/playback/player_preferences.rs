@@ -3,6 +3,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use super::capture::CapturePreferences;
+use crate::services::text::sanitize_control_text;
 
 pub(crate) const EQ_BAND_COUNT: usize = 10;
 pub(crate) const EQ_BAND_MIN_DB: f32 = -12.0;
@@ -43,7 +44,7 @@ pub(crate) enum AudioOutputDeviceSelection {
 impl AudioOutputDeviceSelection {
     #[must_use]
     pub(crate) fn from_raw(value: &str) -> Self {
-        let cleaned = sanitize_text(value, MAX_DEVICE_NAME_CHARS);
+        let cleaned = sanitize_control_text(value, MAX_DEVICE_NAME_CHARS);
         if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("auto") {
             Self::Auto
         } else {
@@ -538,7 +539,7 @@ impl Default for SubtitleStyle {
 impl SubtitleStyle {
     pub(crate) fn sanitized(&self) -> Self {
         Self {
-            font_family: sanitize_text(&self.font_family, MAX_TEXT_CHARS),
+            font_family: sanitize_control_text(&self.font_family, MAX_TEXT_CHARS),
             size_percent: self
                 .size_percent
                 .clamp(SUBTITLE_SIZE_MIN_PERCENT, SUBTITLE_SIZE_MAX_PERCENT),
@@ -551,7 +552,7 @@ impl SubtitleStyle {
             codepage: self
                 .codepage
                 .as_deref()
-                .map(|value| sanitize_text(value, MAX_CODEPAGE_CHARS))
+                .map(|value| sanitize_control_text(value, MAX_CODEPAGE_CHARS))
                 .filter(|value| !value.is_empty()),
             embedded_fonts: self.embedded_fonts,
         }
@@ -738,7 +739,7 @@ impl EqualizerPreset {
     #[must_use]
     pub(crate) fn sanitized(&self) -> Self {
         Self {
-            name: sanitize_text(&self.name, EQ_PRESET_NAME_MAX_CHARS),
+            name: sanitize_control_text(&self.name, EQ_PRESET_NAME_MAX_CHARS),
             preamp_db: sanitize_equalizer_db(self.preamp_db),
             bands_db: sanitize_equalizer_bands(self.bands_db),
         }
@@ -780,7 +781,7 @@ fn same_preset_name(left: &str, right: &str) -> bool {
 
 #[must_use]
 pub(crate) fn builtin_equalizer_preset_by_name(name: &str) -> Option<EqualizerPreset> {
-    let name = sanitize_text(name, EQ_PRESET_NAME_MAX_CHARS);
+    let name = sanitize_control_text(name, EQ_PRESET_NAME_MAX_CHARS);
     BUILTIN_EQUALIZER_PRESETS
         .iter()
         .find(|preset| same_preset_name(preset.name, &name))
@@ -811,7 +812,7 @@ fn sanitize_saved_equalizer_presets(presets: &[EqualizerPreset]) -> Vec<Equalize
 }
 
 fn sanitize_preset_name_input(name: &str) -> Result<String, EqualizerPresetError> {
-    let cleaned = sanitize_text(name, usize::MAX);
+    let cleaned = sanitize_control_text(name, usize::MAX);
     if cleaned.is_empty() {
         return Err(EqualizerPresetError::EmptyName);
     }
@@ -1039,16 +1040,6 @@ const fn clamp_finite(value: f32, default: f32, min: f32, max: f32) -> f32 {
     } else {
         default
     }
-}
-
-fn sanitize_text(value: &str, max_chars: usize) -> String {
-    value
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(max_chars)
-        .collect::<String>()
-        .trim()
-        .to_string()
 }
 
 pub(crate) fn sanitize_filter_text(value: &str) -> String {

@@ -13,6 +13,7 @@ use crate::components::page_chrome::heading_block;
 use crate::components::poster_card::{OpenHandler, PlayHandler, WatchlistHandler, poster_card};
 use crate::components::states::empty_state_with_icon;
 use crate::services::MediaRef;
+use crate::services::text::plural;
 use crate::state::watchlist_state::WatchlistTab;
 
 pub(crate) type SetTabHandler = Rc<dyn Fn(WatchlistTab, &mut Window, &mut App)>;
@@ -111,11 +112,7 @@ fn saved_header(count: usize, cx: &mut App) -> impl IntoElement {
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(format!(
-                    "{} title{}",
-                    count,
-                    if count == 1 { "" } else { "s" }
-                )),
+                .child(format!("{} title{}", count, plural(count == 1, "", "s"))),
         )
 }
 

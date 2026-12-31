@@ -7,6 +7,7 @@ use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, div};
 use crate::components::page_chrome::{heading_block, stat_card, stat_panel, tracked_entries_sub};
 use crate::components::states::{LoadState, empty_state_with_icon, loading_state};
 use crate::services::stats_service::{ActivityBucket, StatsSnapshot, format_tracked_duration};
+use crate::services::text::plural;
 use crate::state::ui_copy::{TRACKED_PLAYS_LABEL, UNIQUE_TITLES_PLAYED_LABEL};
 
 fn coverage_note(stats: &StatsSnapshot) -> String {
@@ -199,13 +200,9 @@ fn metric_cards(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
             format!(
                 "{} movie{} · {} episode{} completed",
                 stats.movies_completed,
-                if stats.movies_completed == 1 { "" } else { "s" },
+                plural(stats.movies_completed == 1, "", "s"),
                 stats.episodes_completed,
-                if stats.episodes_completed == 1 {
-                    ""
-                } else {
-                    "s"
-                },
+                plural(stats.episodes_completed == 1, "", "s"),
             ),
             cx,
         )
@@ -257,7 +254,7 @@ fn metric_cards(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
             format!(
                 "From {} history entr{}",
                 stats.total_entries,
-                if stats.total_entries == 1 { "y" } else { "ies" }
+                plural(stats.total_entries == 1, "y", "ies")
             ),
             cx,
         ))
@@ -281,11 +278,11 @@ fn breakdown_pair(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
         ));
     } else {
         for entry in &stats.most_watched {
-            let plays = if entry.play_count == 1 {
-                "1 play".to_string()
-            } else {
-                format!("{} plays", entry.play_count)
-            };
+            let plays = format!(
+                "{} {}",
+                entry.play_count,
+                plural(entry.play_count == 1, "play", "plays")
+            );
             watched_panel = watched_panel.child(plain_row(entry.title.clone(), plays, cx));
         }
     }

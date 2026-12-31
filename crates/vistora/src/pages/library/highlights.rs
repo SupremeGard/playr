@@ -15,6 +15,7 @@ use crate::navigation::Page;
 use crate::services::MediaRef;
 use crate::services::history_service::{HistoryItem, progress_fraction, resumable_position_secs};
 use crate::services::stats_service::StatsSnapshot;
+use crate::services::text::plural;
 use crate::state::ui_copy::{TRACKED_PLAYS_LABEL, UNIQUE_TITLES_PLAYED_LABEL, progress_caption};
 
 pub(super) fn library_highlights(
@@ -66,7 +67,7 @@ fn highlight_meta(media: &MediaRef, play_count: u32, progress: Option<f32>) -> V
     } else if play_count > 0 {
         meta.push(format!(
             "{play_count} tracked play{}",
-            if play_count == 1 { "" } else { "s" }
+            plural(play_count == 1, "", "s")
         ));
     }
     meta

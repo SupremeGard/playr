@@ -12,6 +12,7 @@ mod string_recents;
 pub(crate) mod system;
 #[cfg(test)]
 mod test_support;
+pub(crate) mod text;
 
 pub(crate) use catalog::catalog_service;
 pub(crate) use catalog::display_title;

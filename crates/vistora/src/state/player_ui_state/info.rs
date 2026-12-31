@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::services::text::plural;
+
 const MAX_TRACK_TEXT_CHARS: usize = 512;
 const MAX_SHORT_TEXT_CHARS: usize = 64;
 const MAX_DIMENSION: u32 = 65_535;
@@ -470,11 +472,10 @@ pub(crate) fn format_sample_rate(hertz: u32) -> String {
 }
 
 pub(crate) fn format_channel_count(channels: u32) -> String {
-    if channels == 1 {
-        "1 channel".to_string()
-    } else {
-        format!("{channels} channels")
-    }
+    format!(
+        "{channels} {}",
+        plural(channels == 1, "channel", "channels")
+    )
 }
 
 pub(crate) fn format_dropped_frames(

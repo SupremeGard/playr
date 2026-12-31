@@ -7,6 +7,7 @@ use gpui_kit::{
 };
 
 use crate::pages::player::PlayerHandler;
+use crate::services::text::plural;
 use crate::state::player_ui_state::{PlayerCommand, PlayerMenuBookmark, PlayerMenuModel};
 
 use super::style;
@@ -22,7 +23,7 @@ pub(super) fn bookmarks_panel(
     cx: &App,
 ) -> AnyElement {
     let count = model.bookmarks.len();
-    let suffix = if count == 1 { "bookmark" } else { "bookmarks" };
+    let suffix = plural(count == 1, "bookmark", "bookmarks");
     let meta = format!("{count} {suffix}");
     let mut children = vec![
         panel_header(

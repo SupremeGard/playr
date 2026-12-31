@@ -5,6 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div, rems};
 
 use crate::pages::player::PlayerHandler;
+use crate::services::text::plural;
 use crate::state::player_ui_state::{
     PlayerCommand, PlayerMenuChapter, PlayerMenuModel, format_clock,
 };
@@ -22,7 +23,7 @@ pub(super) fn chapters_panel(
     cx: &App,
 ) -> AnyElement {
     let count = model.chapters.len();
-    let suffix = if count == 1 { "chapter" } else { "chapters" };
+    let suffix = plural(count == 1, "chapter", "chapters");
     let meta = format!("{count} {suffix}");
     let mut children = vec![panel_header(
         HeaderSpec {

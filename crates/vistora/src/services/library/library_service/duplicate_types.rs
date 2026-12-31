@@ -1,3 +1,4 @@
+use crate::services::text::plural;
 use crate::services::{MediaKind, MediaRef};
 
 use super::duplicates::local_path;
@@ -103,23 +104,24 @@ pub(crate) struct DuplicateSummary {
 impl DuplicateSummary {
     #[must_use]
     pub fn line(&self) -> String {
-        const fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
-            if count == 1 { one } else { many }
-        }
         let likely_total = self.likely_duplicates + self.exact_duplicates;
         let mut parts = vec![
-            format!("{} {}", self.groups, plural(self.groups, "group", "groups")),
+            format!(
+                "{} {}",
+                self.groups,
+                plural(self.groups == 1, "group", "groups")
+            ),
             format!(
                 "{} likely {}",
                 likely_total,
-                plural(likely_total, "duplicate", "duplicates")
+                plural(likely_total == 1, "duplicate", "duplicates")
             ),
         ];
         if self.variants > 0 {
             parts.push(format!(
                 "{} {}",
                 self.variants,
-                plural(self.variants, "variant", "variants")
+                plural(self.variants == 1, "variant", "variants")
             ));
         }
         if self.exact_duplicates > 0 {

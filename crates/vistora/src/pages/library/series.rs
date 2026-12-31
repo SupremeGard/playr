@@ -14,6 +14,7 @@ use crate::services::MediaRef;
 use crate::services::catalog_service::{CatalogFilters, FilterPreset, available_genres};
 use crate::services::episode_service::season_label;
 use crate::services::library_service::{LocalLibraryEntry, LocalSeriesGroup, group_local_library};
+use crate::services::text::plural;
 
 fn single_rows(
     singles: &[&MediaRef],
@@ -61,11 +62,7 @@ fn local_series_section(inputs: &LocalSeriesInputs<'_>, cx: &mut App) -> impl In
     let columns = *columns;
     let on_open = *on_open;
     let on_toggle_watchlist = *on_toggle_watchlist;
-    let episode_noun = if series.episode_count == 1 {
-        "episode"
-    } else {
-        "episodes"
-    };
+    let episode_noun = plural(series.episode_count == 1, "episode", "episodes");
     let mut section = v_flex()
         .gap_2()
         .p_3()
