@@ -44,6 +44,33 @@ pub(crate) fn resolve_slug(slug: &str) -> Result<String> {
         .map_err(|bad| ServiceError::Validation(format!("invalid profile slug {bad:?}")))
 }
 
+pub(crate) fn checked_named_profile_dir(
+    profiles_root: &Path,
+    slug: &str,
+) -> Result<Option<PathBuf>> {
+    if slug.is_empty() {
+        return Ok(None);
+    }
+    history::check_profile_dir(profiles_root, slug)
+        .map(Some)
+        .map_err(ServiceError::Containment)
+}
+
+pub(crate) fn existing_named_profile_dir(
+    profiles_root: &Path,
+    slug: &str,
+) -> Result<Option<PathBuf>> {
+    let Some(profile_dir) = checked_named_profile_dir(profiles_root, slug)? else {
+        return Ok(None);
+    };
+    if !profile_dir.is_dir() {
+        return Err(ServiceError::NotFound(format!(
+            "profile {slug:?} does not exist"
+        )));
+    }
+    Ok(Some(profile_dir))
+}
+
 /// Metadata path for `slug`: beside the canonical settings for the default
 /// profile, `profiles/<slug>/profile.json` for a named one. Pure path
 /// arithmetic; rejects invalid slugs (never a traversal).
@@ -141,9 +168,7 @@ pub(crate) fn load_in(
     slug: &str,
 ) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
-    if !slug.is_empty() {
-        history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
-    }
+    let _ = checked_named_profile_dir(profiles_root, &slug)?;
     let path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     let metadata = read_metadata(&path);
     Ok(metadata.profile_for(&slug))
@@ -281,13 +306,11 @@ pub(crate) fn create_in(
     avatar: Avatar,
 ) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
-    if slug.is_empty() {
+    let Some(profile_dir) = checked_named_profile_dir(profiles_root, &slug)? else {
         return Err(ServiceError::Validation(
             "the default profile always exists and cannot be created".to_string(),
         ));
-    }
-    let profile_dir =
-        history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
+    };
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     if profile_dir.exists() || metadata_path.exists() {
         return Err(ServiceError::Validation(format!(
@@ -314,15 +337,7 @@ pub(crate) fn rename_in(
     display_name: &str,
 ) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
-    if !slug.is_empty() {
-        let profile_dir =
-            history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
-        if !profile_dir.is_dir() {
-            return Err(ServiceError::NotFound(format!(
-                "profile {slug:?} does not exist"
-            )));
-        }
-    }
+    let _ = existing_named_profile_dir(profiles_root, &slug)?;
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     let mut metadata = read_metadata(&metadata_path);
     metadata.display_name = sanitize_display_name(display_name);
@@ -338,15 +353,7 @@ pub(crate) fn set_avatar_in(
     avatar: Avatar,
 ) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
-    if !slug.is_empty() {
-        let profile_dir =
-            history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
-        if !profile_dir.is_dir() {
-            return Err(ServiceError::NotFound(format!(
-                "profile {slug:?} does not exist"
-            )));
-        }
-    }
+    let _ = existing_named_profile_dir(profiles_root, &slug)?;
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     let mut metadata = read_metadata(&metadata_path);
     metadata.avatar = avatar;
@@ -359,19 +366,12 @@ pub(crate) fn set_avatar_in(
 /// canonical pre-profile install's history/settings and are never touched.
 pub(crate) fn delete_in(profiles_root: &Path, slug: &str) -> Result<()> {
     let slug = resolve_slug(slug)?;
-    if slug.is_empty() {
+    let Some(profile_dir) = existing_named_profile_dir(profiles_root, &slug)? else {
         return Err(ServiceError::Validation(
             "refusing to delete the default profile: its files are the canonical install"
                 .to_string(),
         ));
-    }
-    let profile_dir =
-        history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
-    if !profile_dir.is_dir() {
-        return Err(ServiceError::NotFound(format!(
-            "profile {slug:?} does not exist"
-        )));
-    }
+    };
     let canonical_root = fs::canonicalize(profiles_root).map_err(|error| {
         ServiceError::io_with_context(
             format!("cannot resolve {}: {error}", profiles_root.display()),
@@ -408,15 +408,7 @@ pub(crate) fn set_default_in(
     slug: &str,
 ) -> Result<()> {
     let slug = resolve_slug(slug)?;
-    if !slug.is_empty() {
-        let profile_dir =
-            history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
-        if !profile_dir.is_dir() {
-            return Err(ServiceError::NotFound(format!(
-                "profile {slug:?} does not exist"
-            )));
-        }
-    }
+    let _ = existing_named_profile_dir(profiles_root, &slug)?;
     let mut object = read_settings_object(canonical_settings)?;
     object.insert("profile".to_string(), Value::String(slug));
     if let Some(parent) = canonical_settings.parent()
