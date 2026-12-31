@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::time::Instant;
 
 use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
@@ -10,7 +9,7 @@ use super::super::app::VistoraView;
 use super::super::app_helpers::{ProfileInputs, SettingsInputs};
 use super::super::components::states::LoadState;
 use super::super::player_backend::{PresentationMode, select_player_backend};
-use super::super::player_shell::{ChromePhase, PlayerShellState, SeekRun, SpeedHold};
+use super::super::player_shell::{PlayerShellInputs, PlayerShellState};
 use super::super::services::ProfileContext;
 use super::super::services::catalog_service::{CatalogFilters, ExploreSource, PagedCatalog};
 use super::super::services::command_palette::PaletteState;
@@ -24,7 +23,6 @@ use super::super::state::downloads_state::DownloadsState;
 use super::super::state::explore_state::ExploreState;
 use super::super::state::library_state::LibraryState;
 use super::super::state::palette_state::PaletteShellState;
-use super::super::state::player_ui_state::PlayerUiState;
 use super::super::state::profiles_state::{PinGateState, ProfilesState};
 use super::super::state::search_state::{SearchState, ShellSearchState};
 use super::super::state::settings_form_state::SettingsFormState;
@@ -234,87 +232,16 @@ impl VistoraView {
         presentation: PresentationMode,
         inputs: PlayerCtlInputs,
     ) -> PlayerShellState {
-        PlayerShellState {
-            ui: PlayerUiState::default(),
-            player_completed: false,
-            player_session_started_at: None,
-            autoplay_consumed_generation: None,
-            up_next_pending: None,
-            player_rate: 1.0,
-            player_prefs_apply_stage: 0,
-            player_audio_track_seed_pending: false,
-            player_return_page: None,
-            external_launch_in_progress: false,
-            pending_fallback_position: None,
-            pending_resume_secs: None,
-            player_media: None,
-            backend: select_player_backend(native_player_requested, presentation),
-            player_poll_task: None,
-            player_polling: false,
-            player_ipc_task: None,
-            embedded_session_generation: 0,
-            last_esc_seq: 0,
-            last_fs_seq: 0,
-            last_spd_seq: 0,
-            last_nxt_seq: 0,
-            last_prv_seq: 0,
-            last_menu_event_id: 0,
-            last_ipc_at: None,
-            last_back_at: None,
-            last_fullscreen_at: None,
-            last_cycle_speed_at: None,
-            last_episode_nav_at: None,
-            player_fullscreen: false,
-            fullscreen_set_at: None,
-            chrome_phase: ChromePhase::Visible,
-            seek_run: SeekRun::default(),
-            seek_hover: None,
-            last_seek_preview: None,
-            preview: crate::services::player_preview::TimelinePreviewState::new(),
-            preview_source: None,
-            preview_image: None,
-            preview_debounce_task: None,
-            preview_scale_factor: 1.0,
-            #[cfg(feature = "native-player")]
-            preview_results_task: None,
-            #[cfg(feature = "native-player")]
-            preview_worker: None,
-            speed_hold: SpeedHold::default(),
-            player_wheel: crate::state::player_ui_state::WheelAccumulator::default(),
-            sleep_timer_active: None,
-            sleep_timer_task: None,
-            sleep_timer_generation: 0,
-            sleep_timer_continue_for_autoplay: false,
-            player_feedback_generation: 0,
-            player_feedback_task: None,
-            last_pointer_activity: Instant::now(),
-            last_page_key: String::new(),
-            last_mouse_pos: None,
-            served_player: None,
-            served_live_stats: None,
-            served_vpn_protection: None,
-            pending_serve_policy: None,
-            source_proxy: None,
-            serve_cancel: None,
-            serve_pending_task: None,
-            remuxed_player_path: None,
-            remux_cancel: None,
-            progressive_monitor_task: None,
-            tracked_player_html_path: None,
-            tracked_player_subtitle_path: None,
-            player_subtitle_lang: None,
-            player_subtitle_explicit: false,
-            serve_generation: 0,
-            subtitle_search_title_input: Some(inputs.subtitle_search_title),
-            subtitle_search_language_input: Some(inputs.subtitle_search_language),
-            video_filter_input: Some(inputs.video_filter),
-            audio_filter_input: Some(inputs.audio_filter),
-            audio_preset_name_input: Some(inputs.audio_preset_name),
-            goto_time_input: Some(inputs.goto_time),
-            subtitle_search_cancel: None,
-            subtitle_search_task: None,
-            subtitle_search_generation: 0,
-            subtitle_search_base_url_override: None,
-        }
+        PlayerShellState::idle(
+            select_player_backend(native_player_requested, presentation),
+            PlayerShellInputs {
+                subtitle_search_title: Some(inputs.subtitle_search_title),
+                subtitle_search_language: Some(inputs.subtitle_search_language),
+                video_filter: Some(inputs.video_filter),
+                audio_filter: Some(inputs.audio_filter),
+                audio_preset_name: Some(inputs.audio_preset_name),
+                goto_time: Some(inputs.goto_time),
+            },
+        )
     }
 }

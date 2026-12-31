@@ -57,6 +57,16 @@ pub(crate) struct SeekPreviewImage {
     pub(crate) image: std::sync::Arc<gpui_kit::RenderImage>,
 }
 
+#[derive(Default)]
+pub(crate) struct PlayerShellInputs {
+    pub(crate) subtitle_search_title: Option<Entity<InputState>>,
+    pub(crate) subtitle_search_language: Option<Entity<InputState>>,
+    pub(crate) video_filter: Option<Entity<InputState>>,
+    pub(crate) audio_filter: Option<Entity<InputState>>,
+    pub(crate) audio_preset_name: Option<Entity<InputState>>,
+    pub(crate) goto_time: Option<Entity<InputState>>,
+}
+
 #[derive(Debug)]
 #[expect(
     clippy::struct_excessive_bools,

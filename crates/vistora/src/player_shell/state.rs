@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::super::app::{close_player_should_record_history, should_record_outgoing_facts};
 use super::super::navigation::Page;
+use super::super::player_backend::PlayerBackend;
 use super::super::player_snapshot::{
     IPC_KIND_BACK, IPC_KIND_FULLSCREEN, IPC_KIND_NEXT_EPISODE, IPC_KIND_PREV_EPISODE,
     IPC_KIND_SPEED_CYCLE, debounce_allows, ipc_recent,
@@ -10,13 +11,102 @@ use super::super::services::MediaRef;
 use super::super::services::history_service;
 use super::super::services::playback_service;
 use super::super::services::player_html;
+use super::super::services::player_preview::TimelinePreviewState;
 use super::super::services::player_subtitle;
 use super::super::services::remux_service;
 use super::super::services::subtitle_service;
-use super::super::state::player_ui_state::{PlayerCommand, PlayerUiState};
-use super::{PlayerShellState, SessionFacts, known_duration_secs, watched_secs_since};
+use super::super::state::player_ui_state::{PlayerCommand, PlayerUiState, WheelAccumulator};
+use super::{
+    ChromePhase, PlayerShellInputs, PlayerShellState, SeekRun, SessionFacts, SpeedHold,
+    known_duration_secs, watched_secs_since,
+};
 
 impl PlayerShellState {
+    pub(crate) fn idle(backend: Box<dyn PlayerBackend>, inputs: PlayerShellInputs) -> Self {
+        Self {
+            player_completed: false,
+            player_session_started_at: None,
+            autoplay_consumed_generation: None,
+            up_next_pending: None,
+            player_rate: 1.0,
+            player_prefs_apply_stage: 0,
+            player_audio_track_seed_pending: false,
+            player_return_page: None,
+            external_launch_in_progress: false,
+            pending_fallback_position: None,
+            pending_resume_secs: None,
+            player_media: None,
+            backend,
+            player_poll_task: None,
+            player_polling: false,
+            player_ipc_task: None,
+            embedded_session_generation: 0,
+            last_esc_seq: 0,
+            last_fs_seq: 0,
+            last_spd_seq: 0,
+            last_nxt_seq: 0,
+            last_prv_seq: 0,
+            last_menu_event_id: 0,
+            last_ipc_at: None,
+            last_back_at: None,
+            last_fullscreen_at: None,
+            last_cycle_speed_at: None,
+            last_episode_nav_at: None,
+            player_fullscreen: false,
+            fullscreen_set_at: None,
+            chrome_phase: ChromePhase::Visible,
+            seek_run: SeekRun::default(),
+            seek_hover: None,
+            last_seek_preview: None,
+            preview: TimelinePreviewState::new(),
+            preview_source: None,
+            preview_image: None,
+            preview_debounce_task: None,
+            preview_scale_factor: 1.0,
+            #[cfg(feature = "native-player")]
+            preview_results_task: None,
+            #[cfg(feature = "native-player")]
+            preview_worker: None,
+            speed_hold: SpeedHold::default(),
+            player_wheel: WheelAccumulator::default(),
+            sleep_timer_active: None,
+            sleep_timer_task: None,
+            sleep_timer_generation: 0,
+            sleep_timer_continue_for_autoplay: false,
+            player_feedback_generation: 0,
+            player_feedback_task: None,
+            last_pointer_activity: Instant::now(),
+            last_page_key: String::new(),
+            last_mouse_pos: None,
+            served_player: None,
+            served_live_stats: None,
+            served_vpn_protection: None,
+            pending_serve_policy: None,
+            source_proxy: None,
+            serve_cancel: None,
+            serve_pending_task: None,
+            remuxed_player_path: None,
+            remux_cancel: None,
+            progressive_monitor_task: None,
+            tracked_player_html_path: None,
+            tracked_player_subtitle_path: None,
+            player_subtitle_lang: None,
+            player_subtitle_explicit: false,
+            serve_generation: 0,
+            subtitle_search_title_input: inputs.subtitle_search_title,
+            subtitle_search_language_input: inputs.subtitle_search_language,
+            video_filter_input: inputs.video_filter,
+            audio_filter_input: inputs.audio_filter,
+            audio_preset_name_input: inputs.audio_preset_name,
+            goto_time_input: inputs.goto_time,
+            subtitle_search_cancel: None,
+            subtitle_search_task: None,
+            subtitle_search_generation: 0,
+            subtitle_search_base_url_override: None,
+            ui: PlayerUiState::default(),
+        }
+    }
+
     pub(crate) fn cancel_pending_serve(&mut self) {
         if let Some(cancel) = self.serve_cancel.take() {
             cancel.cancel();
