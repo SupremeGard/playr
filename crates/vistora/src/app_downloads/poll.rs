@@ -473,3 +473,331 @@ impl VistoraView {
         }
     }
 }
+
+#[cfg(all(test, feature = "vistora-tests"))]
+mod tests {
+    use std::path::PathBuf;
+
+    use gpui_kit::TestAppContext;
+
+    use crate::app_profiles::test_support::open_shell;
+    use crate::services::downloads_service::test_support::{FakeOp, HandleProbe};
+    use crate::services::downloads_service::{
+        DownloadEntry, DownloadKind, DownloadOrigin, DownloadProgress, DownloadStatus,
+        EngineDownloadState, TorrentSessionMeta,
+    };
+
+    use super::PollUpdate;
+
+    fn test_entry(id: &str, status: DownloadStatus) -> DownloadEntry {
+        DownloadEntry {
+            id: id.to_string(),
+            title: format!("Title {id}"),
+            origin: DownloadOrigin::Title {
+                query: "Test query".to_string(),
+            },
+            kind: DownloadKind::Torrent,
+            season: None,
+            episode: None,
+            episode_label: None,
+            poster_path: None,
+            folder: PathBuf::from(format!("/tmp/opencode/vistora-poll-{id}")),
+            status,
+            session: TorrentSessionMeta::default(),
+            seeding_prompt: false,
+        }
+    }
+
+    const fn downloading_progress(file_index: u32, file_len: u64) -> DownloadProgress {
+        DownloadProgress {
+            state: EngineDownloadState::Downloading,
+            progress_bytes: 1024,
+            total_bytes: file_len,
+            download_bps: 128,
+            upload_bps: 4,
+            uploaded_bytes: 16,
+            peers: Some(3),
+            file_index: Some(file_index),
+            file_len: Some(file_len),
+            file_path: None,
+            error: None,
+        }
+    }
+
+    const fn downloading_status() -> DownloadStatus {
+        DownloadStatus::Downloading {
+            progress_bytes: 1024,
+            total_bytes: 4096,
+            download_bps: 128,
+            upload_bps: 4,
+            uploaded_bytes: 16,
+            peers: Some(3),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn active_progress_updates_session_and_repeated_progress_is_stable(cx: &mut TestAppContext) {
+        let harness = open_shell(cx);
+        let id = "poll-active";
+        let progress = downloading_progress(2, 4096);
+
+        cx.update(|cx| {
+            harness.view.update(cx, |view, _| {
+                view.downloads_ctl
+                    .insert_entry(test_entry(id, DownloadStatus::Resolving));
+                let mut poll = PollUpdate::default();
+                view.apply_active_download_progress(id, &progress, &mut poll);
+                assert!(poll.changed, "first progress marks poll changed");
+                assert!(poll.persist, "first progress marks poll persisted");
+
+                let current = view.downloads_ctl.entry(id).expect("entry exists");
+                assert_eq!(
+                    current.status,
+                    downloading_status(),
+                    "active progress updates status"
+                );
+                assert_eq!(current.session.file_index, Some(2), "file_index updates");
+                assert_eq!(current.session.file_len, Some(4096), "file_len updates");
+                let snapshot = current.clone();
+
+                let mut repeated = PollUpdate::default();
+                view.apply_active_download_progress(id, &progress, &mut repeated);
+                assert!(
+                    !repeated.changed,
+                    "repeated identical progress leaves changed false"
+                );
+                assert!(
+                    !repeated.persist,
+                    "repeated identical progress leaves persist false"
+                );
+                assert_eq!(
+                    view.downloads_ctl.entry(id),
+                    Some(&snapshot),
+                    "repeated identical progress leaves state unchanged"
+                );
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn active_seeding_progress_sets_completed_path(cx: &mut TestAppContext) {
+        let harness = open_shell(cx);
+        let id = "poll-seeding";
+        let completed_path = PathBuf::from("/tmp/opencode/vistora-poll-seeding/Movie.mkv");
+        let progress = DownloadProgress {
+            state: EngineDownloadState::Seeding,
+            progress_bytes: 4096,
+            total_bytes: 4096,
+            download_bps: 0,
+            upload_bps: 64,
+            uploaded_bytes: 256,
+            peers: Some(2),
+            file_index: Some(0),
+            file_len: Some(4096),
+            file_path: Some(completed_path.clone()),
+            error: None,
+        };
+
+        cx.update(|cx| {
+            harness.view.update(cx, |view, _| {
+                view.downloads_ctl
+                    .insert_entry(test_entry(id, DownloadStatus::Downloading {
+                        progress_bytes: 0,
+                        total_bytes: 4096,
+                        download_bps: 0,
+                        upload_bps: 0,
+                        uploaded_bytes: 0,
+                        peers: None,
+                    }));
+                let mut poll = PollUpdate::default();
+                view.apply_active_download_progress(id, &progress, &mut poll);
+
+                let current = view.downloads_ctl.entry(id).expect("entry exists");
+                assert!(
+                    matches!(&current.status, DownloadStatus::Seeding { path, .. } if path == &completed_path),
+                    "seeding progress sets seeding status; got {:?}",
+                    current.status
+                );
+                assert_eq!(
+                    current.session.completed_path.as_deref(),
+                    Some(completed_path.as_path()),
+                    "seeding progress records the completed path"
+                );
+                assert!(poll.changed, "seeding status marks poll changed");
+                assert!(poll.persist, "seeding status marks poll persisted");
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn missing_entry_progress_releases_active_handle_without_changing_poll(
+        cx: &mut TestAppContext,
+    ) {
+        let harness = open_shell(cx);
+        let id = "poll-missing";
+        let untouched = test_entry(
+            "poll-keep",
+            DownloadStatus::Paused {
+                progress_bytes: 1,
+                total_bytes: 2,
+            },
+        );
+        let probe = HandleProbe::new("poll-missing");
+        let progress = downloading_progress(1, 1024);
+
+        cx.update(|cx| {
+            harness.view.update(cx, |view, _| {
+                view.downloads_ctl.insert_entry(untouched.clone());
+                view.test_attach_active_download(id, probe.clone(), true);
+                assert!(
+                    view.downloads_runtime.has_active(id),
+                    "fixture attaches the active handle"
+                );
+                let mut poll = PollUpdate::default();
+                view.apply_active_download_progress(id, &progress, &mut poll);
+                assert!(
+                    !view.downloads_runtime.has_active(id),
+                    "missing entry releases the active handle"
+                );
+                assert!(!poll.changed, "missing entry leaves poll.changed false");
+                assert!(!poll.persist, "missing entry leaves poll.persist false");
+                assert!(
+                    view.downloads_ctl.entry(id).is_none(),
+                    "missing entry stays absent"
+                );
+                assert_eq!(
+                    view.downloads_ctl.entry("poll-keep"),
+                    Some(&untouched),
+                    "unrelated entry stays unchanged"
+                );
+            });
+        });
+        cx.update(|cx| harness.view.read(cx).test_wait_for_download_jobs());
+        cx.update(|cx| harness.view.read(cx).test_wake_download_waiters());
+        cx.run_until_parked();
+        assert!(
+            probe.events().iter().any(|event| event.op == FakeOp::Drop),
+            "released handle is dropped off the UI thread: {:?}",
+            probe.events()
+        );
+        assert!(probe.violations().is_empty(), "handle drop stays off UI");
+    }
+
+    #[gpui_kit::test]
+    fn non_derivable_progress_leaves_entry_and_poll_unchanged(cx: &mut TestAppContext) {
+        let harness = open_shell(cx);
+        let id = "poll-cancelled";
+        let mut original = test_entry(id, downloading_status());
+        original.session.file_index = Some(1);
+        original.session.file_len = Some(4096);
+        let progress = DownloadProgress {
+            state: EngineDownloadState::Cancelled,
+            progress_bytes: 900,
+            total_bytes: 9999,
+            download_bps: 0,
+            upload_bps: 0,
+            uploaded_bytes: 0,
+            peers: None,
+            file_index: Some(7),
+            file_len: Some(9999),
+            file_path: Some(PathBuf::from(
+                "/tmp/opencode/vistora-poll-cancelled/Other.mkv",
+            )),
+            error: Some("cancelled".to_string()),
+        };
+
+        cx.update(|cx| {
+            harness.view.update(cx, |view, _| {
+                view.downloads_ctl.insert_entry(original.clone());
+                view.downloads_ctl.set_entry_unprotected(id, true);
+                view.downloads_ctl
+                    .set_entry_unprotected("poll-other-unprotected", true);
+                let mut poll = PollUpdate::default();
+                view.apply_active_download_progress(id, &progress, &mut poll);
+
+                assert_eq!(
+                    view.downloads_ctl.entry(id),
+                    Some(&original),
+                    "non-derivable progress leaves entry and session unchanged"
+                );
+                assert!(
+                    view.downloads_ctl.unprotected_entries.contains(id),
+                    "non-derivable progress preserves targeted unprotected id"
+                );
+                assert!(
+                    view.downloads_ctl
+                        .unprotected_entries
+                        .contains("poll-other-unprotected"),
+                    "non-derivable progress preserves unrelated unprotected id"
+                );
+                assert!(
+                    !poll.changed,
+                    "non-derivable progress leaves poll.changed false"
+                );
+                assert!(
+                    !poll.persist,
+                    "non-derivable progress leaves poll.persist false"
+                );
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn verified_terminal_status_clears_only_targeted_unprotected_entry(cx: &mut TestAppContext) {
+        let harness = open_shell(cx);
+        let id = "poll-verified-failed";
+        let unrelated = "poll-unrelated-unprotected";
+        let progress = DownloadProgress {
+            state: EngineDownloadState::Failed,
+            progress_bytes: 512,
+            total_bytes: 4096,
+            download_bps: 0,
+            upload_bps: 0,
+            uploaded_bytes: 0,
+            peers: None,
+            file_index: Some(1),
+            file_len: Some(4096),
+            file_path: None,
+            error: Some("failed".to_string()),
+        };
+        let terminal = DownloadStatus::Failed {
+            message: "terminal failure".to_string(),
+        };
+
+        cx.update(|cx| {
+            harness.view.update(cx, |view, cx| {
+                view.downloads_ctl.insert_entry(test_entry(
+                    id,
+                    DownloadStatus::Downloading {
+                        progress_bytes: 512,
+                        total_bytes: 4096,
+                        download_bps: 0,
+                        upload_bps: 0,
+                        uploaded_bytes: 0,
+                        peers: None,
+                    },
+                ));
+                view.downloads_ctl.set_entry_unprotected(id, true);
+                view.downloads_ctl.set_entry_unprotected(unrelated, true);
+
+                view.apply_verified_download_status(id, progress, terminal.clone(), cx);
+
+                let current = view.downloads_ctl.entry(id).expect("entry exists");
+                assert_eq!(
+                    current.status, terminal,
+                    "targeted entry receives the verified terminal status"
+                );
+                assert!(
+                    !view.downloads_ctl.unprotected_entries.contains(id),
+                    "targeted unprotected entry is cleared"
+                );
+                assert!(
+                    view.downloads_ctl.unprotected_entries.contains(unrelated),
+                    "unrelated unprotected id is preserved"
+                );
+            });
+        });
+        cx.run_until_parked();
+        cx.run_until_parked();
+    }
+}

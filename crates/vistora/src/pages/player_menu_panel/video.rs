@@ -520,12 +520,20 @@ fn video_color_rows(video: &PlayerMenuVideo) -> [VideoStepSpec<'_>; 5] {
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "vistora-tests")]
+    use std::borrow::Cow;
+    #[cfg(feature = "vistora-tests")]
     use std::cell::RefCell;
     #[cfg(feature = "vistora-tests")]
     use std::rc::Rc;
+    #[cfg(feature = "vistora-tests")]
+    use std::sync::{Arc, Mutex};
 
     #[cfg(feature = "vistora-tests")]
+    use gpui_kit::assets::IconName;
+    #[cfg(feature = "vistora-tests")]
     use gpui_kit::base::Root;
+    #[cfg(feature = "vistora-tests")]
+    use gpui_kit::component::set_icon_resolver;
     #[cfg(feature = "vistora-tests")]
     use gpui_kit::test::TestWindowExt as _;
     #[cfg(feature = "vistora-tests")]
@@ -687,5 +695,170 @@ mod tests {
                 PlayerCommand::CycleVideoFlip,
             ]
         );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    struct RecordingTextSystem {
+        recorded: Arc<Mutex<Vec<String>>>,
+        inner: gpui_kit::NoopTextSystem,
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    impl gpui_kit::PlatformTextSystem for RecordingTextSystem {
+        fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> gpui_kit::Result<()> {
+            self.inner.add_fonts(fonts)
+        }
+
+        fn all_font_names(&self) -> Vec<String> {
+            self.inner.all_font_names()
+        }
+
+        fn font_id(&self, descriptor: &gpui_kit::Font) -> gpui_kit::Result<gpui_kit::FontId> {
+            self.inner.font_id(descriptor)
+        }
+
+        fn font_metrics(&self, font_id: gpui_kit::FontId) -> gpui_kit::FontMetrics {
+            self.inner.font_metrics(font_id)
+        }
+
+        fn typographic_bounds(
+            &self,
+            font_id: gpui_kit::FontId,
+            glyph_id: gpui_kit::GlyphId,
+        ) -> gpui_kit::Result<gpui_kit::Bounds<f32>> {
+            self.inner.typographic_bounds(font_id, glyph_id)
+        }
+
+        fn advance(
+            &self,
+            font_id: gpui_kit::FontId,
+            glyph_id: gpui_kit::GlyphId,
+        ) -> gpui_kit::Result<gpui_kit::Size<f32>> {
+            self.inner.advance(font_id, glyph_id)
+        }
+
+        fn glyph_for_char(&self, font_id: gpui_kit::FontId, ch: char) -> Option<gpui_kit::GlyphId> {
+            self.inner.glyph_for_char(font_id, ch)
+        }
+
+        fn glyph_raster_bounds(
+            &self,
+            params: &gpui_kit::RenderGlyphParams,
+        ) -> gpui_kit::Result<gpui_kit::Bounds<gpui_kit::DevicePixels>> {
+            self.inner.glyph_raster_bounds(params)
+        }
+
+        fn rasterize_glyph(
+            &self,
+            params: &gpui_kit::RenderGlyphParams,
+            raster_bounds: gpui_kit::Bounds<gpui_kit::DevicePixels>,
+        ) -> gpui_kit::Result<(gpui_kit::Size<gpui_kit::DevicePixels>, Vec<u8>)> {
+            self.inner.rasterize_glyph(params, raster_bounds)
+        }
+
+        fn layout_line(
+            &self,
+            text: &str,
+            font_size: gpui_kit::Pixels,
+            runs: &[gpui_kit::FontRun],
+        ) -> gpui_kit::LineLayout {
+            self.recorded
+                .lock()
+                .expect("recorded text lock poisoned")
+                .push(text.to_string());
+            self.inner.layout_line(text, font_size, runs)
+        }
+
+        fn recommended_rendering_mode(
+            &self,
+            font_id: gpui_kit::FontId,
+            font_size: gpui_kit::Pixels,
+        ) -> gpui_kit::TextRenderingMode {
+            self.inner.recommended_rendering_mode(font_id, font_size)
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[test]
+    fn gpui_video_framing_rows_paint_icons_labels_and_aria_labels() {
+        let painted_icons = Rc::new(RefCell::new(Vec::<String>::new()));
+        let recorded_text = Arc::new(Mutex::new(Vec::new()));
+        let resolver_icons = Rc::clone(&painted_icons);
+        let mut cx = gpui_kit::TestAppContext::build_with_text_system(
+            gpui_kit::TestDispatcher::new(0),
+            Some("gpui_video_framing_rows_paint_icons_labels_and_aria_labels"),
+            Arc::new(RecordingTextSystem {
+                recorded: Arc::clone(&recorded_text),
+                inner: gpui_kit::NoopTextSystem::new(),
+            }),
+        );
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::theme::apply(app);
+            set_icon_resolver(app, move |path, _| {
+                resolver_icons.borrow_mut().push(path.to_string());
+                None
+            });
+        });
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let view_commands = Rc::clone(&commands);
+        let video = framing_video();
+        let handle = cx.open_window(Size::new(px(600.), px(800.)), |window, cx| {
+            let view = cx.new(|_| FramingRowsHarness {
+                video,
+                can_embed: true,
+                commands: view_commands,
+            });
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.set_view_retention(false);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let painted = painted_icons.borrow();
+            for icon in [
+                IconName::MonitorPlay,
+                IconName::Square,
+                IconName::Maximize,
+                IconName::RotateCw,
+                IconName::SlidersHorizontal,
+            ] {
+                let path = icon.path().to_string();
+                assert!(
+                    painted.iter().any(|painted_path| painted_path == &path),
+                    "framing row icon {path} was not painted; painted icons: {painted:?}"
+                );
+            }
+            let painted_text = recorded_text
+                .lock()
+                .expect("recorded text lock poisoned")
+                .clone();
+            for label in [
+                "Aspect ratio",
+                "Crop",
+                "Zoom",
+                "Rotate",
+                "Flip / mirror",
+            ] {
+                assert!(
+                    painted_text.iter().any(|text| text == label),
+                    "visible framing label {label:?} was not laid out; painted texts: {painted_text:?}"
+                );
+            }
+            for (id, aria_label) in [
+                ("player-video-aspect", "Aspect ratio"),
+                ("player-video-crop", "Crop"),
+                ("player-video-zoom", "Zoom"),
+                ("player-video-rotation", "Rotate"),
+                ("player-video-flip", "Flip or mirror"),
+            ] {
+                assert_eq!(window.find(id).label(), Some(aria_label), "{id} aria label");
+            }
+        })
+        .expect("render framing rows test");
+        cx.run_until_parked();
+        cx.quit();
+        cx.run_until_parked();
     }
 }
