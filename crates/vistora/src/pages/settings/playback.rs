@@ -1,12 +1,10 @@
-use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _, div, rems,
+    AnyElement, App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _, div,
 };
 
-use crate::components::controls::compact_row;
 use crate::services::settings_service::{
     UserSettings, sanitize_autoplay_countdown_secs, sanitize_subtitle_size,
 };
@@ -66,19 +64,8 @@ fn subtitle_delay_row(
     on_up: SettingsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    compact_row(cx)
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .child(
-            div()
-                .w(rems(10.0))
-                .flex_shrink_0()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child("Subtitle delay"),
-        )
+    section::row_shell(cx)
+        .child(section::row_label("Subtitle delay", cx))
         .child(
             Button::new("settings-subtitle-delay-down")
                 .small()

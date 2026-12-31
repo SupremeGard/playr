@@ -7,7 +7,6 @@ use gpui_kit::{
     ScrollAnchor, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, rems,
 };
 
-use crate::components::controls::compact_row;
 use crate::components::no_vpn::no_vpn_badge;
 use crate::services::diagnostics_service::{Diagnostics, adult_blocking_status};
 use crate::services::settings_service::DiscoveryMode;
@@ -174,14 +173,11 @@ fn allow_no_vpn_row(
     } else {
         "Off (default). Manual torrent starts need a detected VPN."
     };
-    let mut row = compact_row(cx)
+    let mut row = section::row_shell(cx)
         .id("settings-allow-torrents-without-vpn-row")
         .role(Role::Group)
         .aria_label("Allow torrents without VPN")
         .test_support()
-        .flex_wrap()
-        .items_center()
-        .gap_3()
         .child(
             v_flex()
                 .flex_1()
@@ -309,19 +305,8 @@ fn limit_row(inputs: LimitRowInputs, cx: &mut App) -> impl IntoElement {
         on_up,
     } = inputs;
     let value = crate::pages::downloads::format_rate_limit(bps);
-    compact_row(cx)
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .child(
-            div()
-                .w(rems(10.0))
-                .flex_shrink_0()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(label.to_string()),
-        )
+    section::row_shell(cx)
+        .child(section::row_label(label, cx))
         .child(
             h_flex()
                 .flex_1()

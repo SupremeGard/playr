@@ -99,28 +99,27 @@ pub(super) fn section_header(
     }
     header
 }
+pub(super) fn row_shell(cx: &App) -> gpui_kit::Div {
+    compact_row(cx).flex_wrap().items_center().gap_3()
+}
+pub(super) fn row_label(label: &str, cx: &App) -> gpui_kit::Div {
+    div()
+        .w(rems(10.0))
+        .flex_shrink_0()
+        .text_sm()
+        .font_semibold()
+        .text_color(cx.theme().foreground)
+        .child(label.to_string())
+}
 pub(super) fn row(label: &str, value: &str, cx: &mut App) -> impl IntoElement + use<> {
-    compact_row(cx)
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .child(
-            div()
-                .w(rems(10.0))
-                .flex_shrink_0()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(rems(12.0))
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(value.to_string()),
-        )
+    row_shell(cx).child(row_label(label, cx)).child(
+        div()
+            .flex_1()
+            .min_w(rems(12.0))
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(value.to_string()),
+    )
 }
 pub(super) fn edit_row(label: &str, input: &Entity<InputState>, cx: &mut App) -> impl IntoElement {
     edit_row_with_input_id(label, input, None, cx)
@@ -140,19 +139,8 @@ fn edit_row_with_input_id(
     cx: &mut App,
 ) -> impl IntoElement {
     let input = input_id.map_or_else(|| Input::new(input), |id| Input::new(input).id(id));
-    compact_row(cx)
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .child(
-            div()
-                .w(rems(10.0))
-                .flex_shrink_0()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(label.to_string()),
-        )
+    row_shell(cx)
+        .child(row_label(label, cx))
         .child(div().flex_1().min_w(rems(12.0)).child(input))
 }
 pub(super) fn cycle_row(
@@ -162,25 +150,12 @@ pub(super) fn cycle_row(
     on_click: SettingsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    compact_row(cx)
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .child(
-            div()
-                .w(rems(10.0))
-                .flex_shrink_0()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(label.to_string()),
-        )
-        .child(
-            Button::new(id)
-                .small()
-                .label(value.to_uppercase())
-                .on_click(move |_, window, cx| on_click(window, cx)),
-        )
+    row_shell(cx).child(row_label(label, cx)).child(
+        Button::new(id)
+            .small()
+            .label(value.to_uppercase())
+            .on_click(move |_, window, cx| on_click(window, cx)),
+    )
 }
 fn frame_panel(title: &str, cx: &mut App) -> gpui_kit::Div {
     panel_surface(cx)

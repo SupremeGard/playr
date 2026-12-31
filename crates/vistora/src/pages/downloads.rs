@@ -9,8 +9,9 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, rems,
+    AnyElement, App, Div, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    Window, div, rems,
 };
 
 use crate::components::controls::{compact_panel, primary_button};
@@ -272,16 +273,17 @@ fn controls_row(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoEl
         )
 }
 
-fn share_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyElement> {
-    if !inputs.share_dialog_open {
-        return None;
-    }
-    let on_action = inputs.on_action.clone();
-    let mut panel = compact_panel(cx)
-        .id("downloads-share-dialog")
+fn dialog_card(
+    id: &'static str,
+    aria_label: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    compact_panel(cx)
+        .id(id)
         .role(Role::Dialog)
-        .aria_label("Share a file or folder")
-        .test_support()
+        .aria_label(aria_label)
         .w_full()
         .min_w_0()
         .gap_2()
@@ -290,17 +292,41 @@ fn share_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyE
                 .text_sm()
                 .font_semibold()
                 .text_color(cx.theme().foreground)
-                .child("Share a file or folder"),
+                .child(title.into()),
         )
         .child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(
-                    "Playr hashes the source in memory and verifies every piece before announcing it. Nothing is written into the source folder; symlinks and special files are refused.",
-                ),
+                .child(description.into()),
         )
-        .child(
+}
+
+fn error_line(id: &'static str, error: &str, cx: &App) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(error.to_string())
+        .test_support()
+        .text_xs()
+        .text_color(cx.theme().danger)
+        .child(error.to_string())
+}
+
+fn share_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyElement> {
+    if !inputs.share_dialog_open {
+        return None;
+    }
+    let on_action = inputs.on_action.clone();
+    let mut panel = dialog_card(
+        "downloads-share-dialog",
+        "Share a file or folder",
+        "Share a file or folder",
+        "Playr hashes the source in memory and verifies every piece before announcing it. Nothing is written into the source folder; symlinks and special files are refused.",
+        cx,
+    )
+    .test_support()
+    .child(
             h_flex()
                 .w_full()
                 .min_w_0()
@@ -344,16 +370,7 @@ fn share_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyE
                 .child("Preparing share…"),
         );
     } else if let Some(error) = inputs.share_error {
-        panel = panel.child(
-            div()
-                .id("downloads-share-error")
-                .role(Role::Status)
-                .aria_label(error.to_string())
-                .test_support()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(error.to_string()),
-        );
+        panel = panel.child(error_line("downloads-share-error", error, cx));
     }
     Some(panel.into_any_element())
 }
@@ -524,70 +541,48 @@ fn add_bar(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoElement
 fn export_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyElement> {
     let dialog = inputs.export_dialog?;
     let on_action = inputs.on_action.clone();
-    let mut panel = compact_panel(cx)
-        .id("downloads-export-dialog")
-        .role(Role::Dialog)
-        .aria_label(format!("Export .torrent for {}", dialog.title))
-        .test_support()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .child(
-            div()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(format!("Export .torrent for “{}”", dialog.title)),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Existing files are never overwritten; choose a new absolute path ending in .torrent."),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(inputs.export_input)
-                            .id("downloads-export-input")
-                            .aria_label("Export .torrent destination"),
-                    ),
-                )
-                .child({
-                    let on_action = on_action.clone();
-                    primary_button("downloads-export-confirm", cx)
-                        .label("Export")
-                        .on_click(move |_, window, cx| {
-                            on_action(DownloadAction::ConfirmExport, window, cx);
-                        })
-                })
-                .child(
-                    Button::new("downloads-export-cancel")
-                        .ghost()
-                        .small()
-                        .label("Cancel")
-                        .on_click(move |_, window, cx| {
-                            on_action(DownloadAction::CancelExport, window, cx);
-                        }),
+    let mut panel = dialog_card(
+        "downloads-export-dialog",
+        format!("Export .torrent for {}", dialog.title),
+        format!("Export .torrent for “{}”", dialog.title),
+        "Existing files are never overwritten; choose a new absolute path ending in .torrent.",
+        cx,
+    )
+    .test_support()
+    .child(
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(inputs.export_input)
+                        .id("downloads-export-input")
+                        .aria_label("Export .torrent destination"),
                 ),
-        );
+            )
+            .child({
+                let on_action = on_action.clone();
+                primary_button("downloads-export-confirm", cx)
+                    .label("Export")
+                    .on_click(move |_, window, cx| {
+                        on_action(DownloadAction::ConfirmExport, window, cx);
+                    })
+            })
+            .child(
+                Button::new("downloads-export-cancel")
+                    .ghost()
+                    .small()
+                    .label("Cancel")
+                    .on_click(move |_, window, cx| {
+                        on_action(DownloadAction::CancelExport, window, cx);
+                    }),
+            ),
+    );
     if let Some(error) = dialog.error.as_deref() {
-        panel = panel.child(
-            div()
-                .id("downloads-export-error")
-                .role(Role::Status)
-                .aria_label(error.to_string())
-                .test_support()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(error.to_string()),
-        );
+        panel = panel.child(error_line("downloads-export-error", error, cx));
     }
     Some(panel.into_any_element())
 }
@@ -596,36 +591,21 @@ fn remove_confirm(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<An
     let confirm = inputs.remove_confirm?;
     let on_action = inputs.on_action.clone();
     let id = confirm.entry_id.clone();
-    let mut panel = compact_panel(cx)
-        .id("downloads-remove-confirm")
-        .role(Role::Dialog)
-        .aria_label(format!("Remove {}", confirm.title))
-        .test_support()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .child(
-            div()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(format!("Remove “{}”?", confirm.title)),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(
-                    "Keep files removes only the list entry. Delete files removes only the listed regular files; folders and unrelated entries stay.",
-                ),
-        );
+    let mut panel = dialog_card(
+        "downloads-remove-confirm",
+        format!("Remove {}", confirm.title),
+        format!("Remove “{}”?", confirm.title),
+        "Keep files removes only the list entry. Delete files removes only the listed regular files; folders and unrelated entries stay.",
+        cx,
+    )
+    .test_support();
     if confirm.paths.is_empty() {
         panel = panel.child(remove_confirm_no_files(cx));
     } else {
         panel = panel.child(remove_confirm_paths(confirm, cx));
     }
     if let Some(error) = confirm.error.as_deref() {
-        panel = panel.child(remove_confirm_error(error, cx));
+        panel = panel.child(error_line("downloads-remove-error", error, cx));
     }
     Some(
         panel
@@ -669,17 +649,6 @@ fn remove_confirm_paths(confirm: &RemoveConfirm, cx: &mut App) -> impl IntoEleme
                 .text_ellipsis()
                 .child(label)
         }))
-}
-
-fn remove_confirm_error(error: &str, cx: &mut App) -> impl IntoElement {
-    div()
-        .id("downloads-remove-error")
-        .role(Role::Status)
-        .aria_label(error.to_string())
-        .test_support()
-        .text_xs()
-        .text_color(cx.theme().danger)
-        .child(error.to_string())
 }
 
 fn remove_confirm_actions(
