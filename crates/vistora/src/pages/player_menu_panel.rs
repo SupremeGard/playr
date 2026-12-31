@@ -18,7 +18,7 @@ use crate::theme::RADIUS_POPOVER_REMS;
 
 #[cfg(test)]
 use crate::state::player_ui_state::INFO_PANEL_TITLE;
-#[cfg(test)]
+#[cfg(all(test, feature = "vistora-tests"))]
 use gpui_kit::component::input::InputState;
 
 mod style;

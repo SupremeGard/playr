@@ -223,6 +223,7 @@ pub(crate) use crate::state::load_state::LoadState;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "vistora-tests")]
     use gpui_kit::ParentElement as _;
 
     use super::{
