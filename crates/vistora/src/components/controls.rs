@@ -167,6 +167,8 @@ pub(crate) fn status_toast(text: &str, kind: ToastKind, cx: &mut App) -> AnyElem
     h_flex()
         .id("status-toast")
         .items_center()
+        .max_w_full()
+        .min_w_0()
         .gap(rems(0.5))
         .px(rems(1.25))
         .py(rems(0.5))
@@ -185,9 +187,12 @@ pub(crate) fn status_toast(text: &str, kind: ToastKind, cx: &mut App) -> AnyElem
         )
         .child(
             div()
+                .min_w_0()
                 .text_sm()
                 .font_medium()
                 .text_color(cx.theme().foreground)
+                .whitespace_normal()
+                .line_clamp(3)
                 .child(text.to_string()),
         )
         .into_any_element()

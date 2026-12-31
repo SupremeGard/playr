@@ -20,7 +20,7 @@ use crate::services::downloads_service::{
 };
 use crate::services::playback_service::ServeCloseHandle;
 use crate::services::profile_service::PinThrottle;
-use crate::services::settings_service::{self, VpnProtection};
+use crate::services::settings_service::{self, TorrentStartIntent, VpnPolicy, VpnProtection};
 use crate::services::{MediaKind, MediaRef};
 use crate::state::downloads_state::ShareEntry;
 use crate::state::profiles_state::PinGateState;
@@ -1032,4 +1032,243 @@ fn player_chrome_shows_no_vpn_badge_for_unprotected_served_playback_and_clears(
         assert!(!badge_visible(window, HEADER_BADGE_ID));
     })
     .expect("assert badge cleared on failure");
+}
+
+fn playback_vpn_media() -> MediaRef {
+    MediaRef {
+        id: "playback-vpn-media".to_string(),
+        title:
+            "A Very Long Movie Title That Keeps Going And Going To Stress The Warning Card Layout"
+                .to_string(),
+        kind: MediaKind::ExternalRef,
+        play_target: Some(
+            "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".to_string(),
+        ),
+        ..MediaRef::default()
+    }
+}
+
+fn queue_playback_vpn_failure(harness: &ShellHarness, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.details_ctl.diagnostics = Some(diagnostics(false));
+            view.settings_ctl.settings.allow_torrents_without_vpn = false;
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome("failed_vpn", "no matching VPN interface is up");
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn vpn_failure_warning_and_status_fit_narrow_viewport_and_offer_opt_in(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let media = playback_vpn_media();
+    queue_playback_vpn_failure(&harness, cx);
+    cx.simulate_window_resize(harness.handle.into(), size(px(390.), px(800.)));
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.play_media(&media, window, cx));
+    })
+    .expect("play failing VPN media");
+    cx.run_until_parked();
+    render_frames(&harness, cx);
+
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let viewport = window.viewport_size();
+        let toast = visible_bounds(window, "status-toast");
+        assert!(
+            toast.left() >= px(0.)
+                && toast.right() <= viewport.width + px(0.5)
+                && toast.top() >= px(0.)
+                && toast.bottom() <= viewport.height + px(0.5),
+            "status toast must stay inside narrow viewport: toast={toast:?} viewport={viewport:?}"
+        );
+
+        let video = visible_bounds(window, "player-video");
+        let card = visible_bounds(window, "player-error-card");
+        assert!(
+            card.left() >= video.left() - px(0.5)
+                && card.right() <= video.right() + px(0.5)
+                && card.top() >= video.top() - px(0.5)
+                && card.bottom() <= video.bottom() + px(0.5),
+            "warning card stays inside the video area: card={card:?} video={video:?}"
+        );
+        assert!(
+            card.size.width <= px(544.0),
+            "warning card is capped to its max width: {card:?}"
+        );
+        let message = visible_bounds(window, "player-error-message");
+        assert!(
+            message.left() >= card.left() - px(0.5) && message.right() <= card.right() + px(0.5),
+            "warning copy wraps inside the card: message={message:?} card={card:?}"
+        );
+        assert!(
+            badge_visible(window, "player-retry"),
+            "Try Again is visible"
+        );
+        assert!(
+            badge_visible(window, "player-error-play-without-vpn"),
+            "Play without VPN is visible after a VPN-required failure"
+        );
+    })
+    .expect("assert warning layout");
+
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.settings_ctl.settings.allow_torrents_without_vpn);
+        assert_eq!(view.status_text(), view.player_ctl.ui.error_note.as_deref());
+    });
+}
+
+#[gpui_kit::test]
+fn non_vpn_failure_does_not_offer_play_without_vpn(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let media = playback_vpn_media();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.details_ctl.diagnostics = Some(diagnostics(false));
+            view.settings_ctl.settings.allow_torrents_without_vpn = false;
+            view.test_reset_serve_outcomes();
+            view.test_queue_serve_outcome("failed_no_match", "nothing matched");
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.play_media(&media, window, cx));
+    })
+    .expect("play failing no-match media");
+    cx.run_until_parked();
+    render_frames(&harness, cx);
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(badge_visible(window, "player-retry"));
+        assert!(
+            !badge_visible(window, "player-error-play-without-vpn"),
+            "only VPN-required failures offer Play without VPN"
+        );
+    })
+    .expect("assert no-match actions");
+}
+
+#[gpui_kit::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end UI test covers dialog copy, focus, Cancel, persistence, indicator, retry policy, and conditional action removal"
+)]
+fn playback_play_without_vpn_requires_confirm_then_retries_manually(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let media = playback_vpn_media();
+    queue_playback_vpn_failure(&harness, cx);
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.play_media(&media, window, cx));
+    })
+    .expect("play failing VPN media");
+    cx.run_until_parked();
+    render_frames(&harness, cx);
+    assert_eq!(
+        crate::app_playback::test_serve::serve_policies(),
+        vec![VpnPolicy::Required]
+    );
+
+    let action_id = ElementId::from("player-error-play-without-vpn");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(action_id.clone(), cx);
+    })
+    .expect("open confirm dialog");
+    render_frames(&harness, cx);
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        let dialogs = window.find_all_by_role(Role::AlertDialog);
+        assert_eq!(dialogs.len(), 1, "alert dialogs: {dialogs:?}");
+        assert_eq!(dialogs[0].label(), Some("Play without VPN?"));
+        assert_eq!(
+            dialogs[0].description(),
+            Some(
+                "Other people in the torrent can see your IP address and associate it with torrents you play. This turns on “Allow torrents without VPN” for this profile: manual torrent starts can run without a VPN, automatic starts still require one, and if the VPN drops during a torrent where a VPN was detected, Vistora stops it instead of continuing without a VPN."
+            )
+        );
+        assert_eq!(window.find_by_label("Cancel").focused(), Some(true));
+        assert_eq!(
+            window
+                .find_by_label("Allow and play")
+                .focused(),
+            Some(false)
+        );
+        window.click("cancel", cx);
+    })
+    .expect("cancel confirm dialog");
+    settle_dialog_close(&harness, cx);
+    cx.update_window(harness.handle.into(), |_, window, _cx| {
+        assert!(window.find_all_by_role(Role::AlertDialog).is_empty());
+        assert!(badge_visible(window, "player-error-play-without-vpn"));
+    })
+    .expect("assert cancelled dialog");
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.settings_ctl.settings.allow_torrents_without_vpn);
+        assert!(
+            !settings_service::load(&profile_ctx(harness.state_root())).allow_torrents_without_vpn
+        );
+        assert_eq!(
+            crate::app_playback::test_serve::serve_policies(),
+            vec![VpnPolicy::Required],
+            "Cancel must not retry playback or switch the VPN policy"
+        );
+    });
+
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.test_queue_serve_outcome("failed_no_match", "nothing matched after confirm");
+        });
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(action_id, cx);
+    })
+    .expect("reopen confirm dialog");
+    render_frames(&harness, cx);
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        assert_eq!(window.find_all_by_role(Role::AlertDialog).len(), 1);
+        window.click("ok", cx);
+    })
+    .expect("confirm play without VPN");
+    settle_dialog_close(&harness, cx);
+    cx.run_until_parked();
+    render_frames(&harness, cx);
+
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(view.settings_ctl.settings.allow_torrents_without_vpn);
+        assert!(
+            settings_service::load(&profile_ctx(harness.state_root())).allow_torrents_without_vpn,
+            "confirming persists the opt-in through the existing path"
+        );
+        assert!(view.no_vpn_indicator_visible());
+        assert_eq!(
+            view.torrent_vpn_policy(TorrentStartIntent::Manual),
+            VpnPolicy::AllowNoVpn
+        );
+        assert_eq!(
+            view.torrent_vpn_policy(TorrentStartIntent::Automatic),
+            VpnPolicy::Required,
+            "automatic starts still require a VPN"
+        );
+        assert_eq!(
+            crate::app_playback::test_serve::serve_policies(),
+            vec![VpnPolicy::Required, VpnPolicy::AllowNoVpn],
+            "confirming retries the playback once with the manual opt-in policy"
+        );
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(badge_visible(window, HEADER_BADGE_ID));
+        assert!(!badge_visible(window, "player-error-play-without-vpn"));
+        assert!(badge_visible(window, "player-retry"));
+    })
+    .expect("assert retried failure state");
 }

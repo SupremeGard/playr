@@ -22,6 +22,7 @@ impl VistoraView {
     pub(crate) fn render_header_overlays(
         &self,
         inputs: HeaderOverlayInputs<'_>,
+        window: &Window,
         cx: &mut App,
     ) -> HeaderOverlays {
         let show_captions = !cx.platform_info().is_mac() && !is_narrow(inputs.viewport_width);
@@ -29,12 +30,14 @@ impl VistoraView {
         let header_height = px(components::topbar::HEADER_HEIGHT_PX);
         let search_top = px(components::topbar::search_panel_top_px());
         let (search_width_px, search_right_px) = components::topbar::search_panel_metrics_px(
+            window,
             inputs.viewport_width,
             font_size_px,
             show_captions,
             inputs.no_vpn,
         );
         let profile_right_px = components::topbar::profile_menu_right_px(
+            window,
             inputs.viewport_width,
             font_size_px,
             show_captions,
@@ -180,11 +183,13 @@ impl VistoraView {
         &self,
         handlers: &PageHandlers,
         viewport_width: f32,
+        window: &Window,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
         let show_captions = !cx.platform_info().is_mac() && !is_narrow(viewport_width);
         let font_size_px = cx.theme().font_size.as_f32();
         let (search_width_px, search_right_px) = components::topbar::search_panel_metrics_px(
+            window,
             viewport_width,
             font_size_px,
             show_captions,
@@ -234,7 +239,14 @@ impl VistoraView {
             .w_full()
             .justify_center()
             .px(rems(padding_rems))
-            .child(status_toast(&status.text, kind, cx))
+            .child(
+                h_flex()
+                    .w_full()
+                    .max_w(rems(44.0))
+                    .min_w_0()
+                    .justify_center()
+                    .child(status_toast(&status.text, kind, cx)),
+            )
             .into_any_element()
     }
 

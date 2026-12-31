@@ -87,6 +87,7 @@ impl Element for ClipProbe {
 
 struct PlayerClipView {
     state: PlayerUiState,
+    density: PlayerControlDensity,
     chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     seen: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
@@ -103,7 +104,7 @@ impl Render for PlayerClipView {
             handler,
             PlayerPresentation {
                 backdrop: VideoBackdrop::Paint,
-                control_density: PlayerControlDensity::Regular,
+                control_density: self.density,
                 no_vpn: false,
                 chrome_bounds: Rc::clone(&self.chrome_bounds),
                 page_height: Rc::new(Cell::new(None)),
@@ -125,9 +126,12 @@ impl Render for PlayerClipView {
     }
 }
 
-#[test]
-fn video_surface_clips_above_chrome_and_restores_when_chrome_hides() {
-    let mut cx = TestAppContext::single();
+fn run_video_clip_scenario(
+    cx: &mut TestAppContext,
+    size: Size<Pixels>,
+    density: PlayerControlDensity,
+    context: &str,
+) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::apply(cx);
@@ -139,7 +143,7 @@ fn video_surface_clips_above_chrome_and_restores_when_chrome_hides() {
     let holder = Rc::clone(&view_holder);
     let chrome_for_view = Rc::clone(&chrome_bounds);
     let seen_for_view = Rc::clone(&seen);
-    let handle = cx.open_window(Size::new(px(1280.), px(720.)), |window, cx| {
+    let handle = cx.open_window(size, |window, cx| {
         let view = cx.new(|_| PlayerClipView {
             state: PlayerUiState {
                 title: "Clip Test".to_string(),
@@ -147,6 +151,7 @@ fn video_surface_clips_above_chrome_and_restores_when_chrome_hides() {
                 chrome_progress: 1.0,
                 ..PlayerUiState::default()
             },
+            density,
             chrome_bounds: chrome_for_view,
             seen: seen_for_view,
         });
@@ -161,13 +166,21 @@ fn video_surface_clips_above_chrome_and_restores_when_chrome_hides() {
         let viewport = window.viewport_size();
         let chrome = chrome_bounds.get().expect("chrome overlay bounds recorded");
         let clipped = seen.get().expect("video surface clip recorded");
+        let control_bar = window.find("player-control-bar").bounds();
         assert!(
             clipped.bottom() <= chrome.top() + px(1.0),
-            "video surface must stop above the control overlay; clip={clipped:?} chrome={chrome:?}"
+            "{context}: video surface must stop above the control overlay; clip={clipped:?} chrome={chrome:?}"
         );
         assert!(
             clipped.top() <= px(1.0) && clipped.size.width >= viewport.width - px(1.0),
-            "clipped video keeps the full width from the top; clip={clipped:?} viewport={viewport:?}"
+            "{context}: clipped video keeps the full width from the top; clip={clipped:?} viewport={viewport:?}"
+        );
+        assert!(
+            control_bar.top() >= clipped.bottom() - px(1.0)
+                && control_bar.bottom() <= viewport.height + px(0.5)
+                && control_bar.left() >= px(0.0)
+                && control_bar.right() <= viewport.width + px(0.5),
+            "{context}: control bar stays visible below the clipped video and inside the viewport; bar={control_bar:?} clip={clipped:?} viewport={viewport:?}"
         );
 
         view.update(cx, |view, cx| {
@@ -178,10 +191,72 @@ fn video_surface_clips_above_chrome_and_restores_when_chrome_hides() {
         let restored = seen.get().expect("restored video surface clip recorded");
         assert!(
             restored.size.height >= viewport.height - px(1.0),
-            "hiding chrome restores the full-page video surface; clip={restored:?} viewport={viewport:?}"
+            "{context}: hiding chrome restores the full-page video surface; clip={restored:?} viewport={viewport:?}"
         );
     })
     .expect("render player clip test");
+}
+
+#[test]
+fn video_surface_clips_above_chrome_and_restores_when_chrome_hides() {
+    let mut cx = TestAppContext::single();
+    run_video_clip_scenario(
+        &mut cx,
+        Size::new(px(1280.), px(720.)),
+        PlayerControlDensity::Regular,
+        "desktop 1280x720",
+    );
+}
+
+#[test]
+fn compact_video_surface_clips_above_chrome_and_keeps_controls_visible() {
+    let mut cx = TestAppContext::single();
+    run_video_clip_scenario(
+        &mut cx,
+        Size::new(px(390.), px(844.)),
+        PlayerControlDensity::Compact,
+        "compact 390x844",
+    );
+}
+
+fn layer_probe(target: &'static str, observed: Rc<Cell<Option<bool>>>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, (), window, _| {
+            let visible = gpui_kit::base::test_support::find(window, &[], &ElementId::from(target))
+                .is_some_and(|snapshot| snapshot.visible());
+            observed.set(Some(visible));
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .w(px(1.0))
+    .h(px(1.0))
+}
+
+fn layer_probe_target(state: &PlayerUiState) -> Option<&'static str> {
+    if state.goto_time_open {
+        return Some("player-goto-dialog");
+    }
+    if state.feedback.is_some() {
+        return Some("player-status");
+    }
+    let menu = state.active_menu?;
+    if matches!(menu, crate::state::player_ui_state::PlayerMenu::Tracks)
+        && state.subtitle_search.open
+    {
+        return Some("player-subtitle-search-panel");
+    }
+    Some(match menu {
+        crate::state::player_ui_state::PlayerMenu::Tracks => "player-tracks-panel",
+        crate::state::player_ui_state::PlayerMenu::Options => "player-options-panel",
+        crate::state::player_ui_state::PlayerMenu::Chapters => "player-chapter-list",
+        crate::state::player_ui_state::PlayerMenu::Video => "player-video-panel",
+        crate::state::player_ui_state::PlayerMenu::AudioEffects => "player-audio-effects-panel",
+        crate::state::player_ui_state::PlayerMenu::Info => "player-info-panel",
+        crate::state::player_ui_state::PlayerMenu::Bookmarks => "player-bookmarks-panel",
+    })
 }
 
 struct MenuHarness {
@@ -196,6 +271,8 @@ struct MenuHarness {
     audio_filter_input: Entity<InputState>,
     audio_preset_name_input: Entity<InputState>,
     goto_time_input: Entity<InputState>,
+    layer_probe_target: Option<&'static str>,
+    layer_probe_saw_target_in_base: Rc<Cell<Option<bool>>>,
 }
 
 impl Render for MenuHarness {
@@ -204,7 +281,7 @@ impl Render for MenuHarness {
         let handler: PlayerHandler = Rc::new(move |command, _window, _cx| {
             commands.borrow_mut().push(command);
         });
-        div().size_full().child(render(
+        let mut root = div().size_full().child(render(
             &self.state,
             div().size_full().into_any_element(),
             handler,
@@ -234,7 +311,14 @@ impl Render for MenuHarness {
                 goto_time_input: Some(self.goto_time_input.clone()),
             },
             cx,
-        ))
+        ));
+        if let Some(target) = self.layer_probe_target {
+            root = root.child(layer_probe(
+                target,
+                Rc::clone(&self.layer_probe_saw_target_in_base),
+            ));
+        }
+        root
     }
 }
 
@@ -244,6 +328,7 @@ struct MenuHarnessWindow {
     chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     commands: Rc<RefCell<Vec<PlayerCommand>>>,
     goto_time_input: Entity<InputState>,
+    layer_probe_saw_target_in_base: Rc<Cell<Option<bool>>>,
 }
 
 fn open_menu_window(
@@ -260,6 +345,9 @@ fn open_menu_window(
     let chrome_bounds = Rc::new(Cell::new(None));
     let page_height = Rc::new(Cell::new(None));
     let commands = Rc::new(RefCell::new(Vec::new()));
+    let layer_probe_target = layer_probe_target(&state);
+    let layer_probe_saw_target_in_base = Rc::new(Cell::new(None));
+    let layer_probe_for_view = Rc::clone(&layer_probe_saw_target_in_base);
     let mut view_slot = None;
     let chrome_for_view = Rc::clone(&chrome_bounds);
     let page_height_for_view = Rc::clone(&page_height);
@@ -294,6 +382,8 @@ fn open_menu_window(
             audio_filter_input,
             audio_preset_name_input,
             goto_time_input,
+            layer_probe_target,
+            layer_probe_saw_target_in_base: layer_probe_for_view,
         });
         view_slot = Some(view.clone());
         Root::new(view, window, cx)
@@ -307,6 +397,7 @@ fn open_menu_window(
         chrome_bounds,
         commands,
         goto_time_input,
+        layer_probe_saw_target_in_base,
     }
 }
 
@@ -1220,6 +1311,12 @@ fn gpui_options_panel_renders_loop_rows_and_emits_commands() {
     );
     cx.update_window(harness.handle.into(), |_, window, cx| {
         render_menu_frames(window, cx);
+        assert_menu_id_visible(window, "player-options-panel");
+        assert_eq!(
+            harness.layer_probe_saw_target_in_base.get(),
+            Some(false),
+            "options panel must paint in the deferred overlay layer above native video"
+        );
         for id in [
             "player-menu-backdrop",
             "player-options-panel",
@@ -1517,6 +1614,11 @@ fn gpui_goto_time_dialog_renders_input_error_and_emits_dialog_commands() {
         assert_menu_id_visible(window, "player-goto-dialog");
         assert_menu_id_visible(window, "player-goto-input");
         assert_menu_id_absent(window, "player-goto-error");
+        assert_eq!(
+            empty_harness.layer_probe_saw_target_in_base.get(),
+            Some(false),
+            "go-to-time dialog must paint in the deferred overlay layer above native video"
+        );
         let viewport = window.viewport_size();
         let dialog = window.find("player-goto-dialog").bounds();
         assert!(
@@ -1543,6 +1645,11 @@ fn gpui_player_status_live_region_renders_and_clears() {
         assert_menu_id_visible(window, "player-status");
         assert_eq!(window.find("player-status").role(), Some(Role::Status));
         assert_menu_label(window, "player-status", "Playback speed 2x");
+        assert_eq!(
+            harness.layer_probe_saw_target_in_base.get(),
+            Some(false),
+            "player feedback banner must paint in the deferred overlay layer above native video"
+        );
     })
     .expect("render player status test");
 
@@ -1732,6 +1839,11 @@ fn gpui_menu_panel_anchors_above_chrome_and_keeps_control_bar_clickable() {
         let panel = window.find("player-tracks-panel").bounds();
         let backdrop = window.find("player-menu-backdrop").bounds();
         let control_bar = window.find("player-control-bar").bounds();
+        assert_eq!(
+            harness.layer_probe_saw_target_in_base.get(),
+            Some(false),
+            "GPUI menu panel must paint in the deferred overlay layer above native video"
+        );
         assert!(
             panel.right() <= viewport.width - px(15.0)
                 && panel.right() >= viewport.width - px(17.0),
@@ -1782,6 +1894,74 @@ fn gpui_menu_panel_anchors_above_chrome_and_keeps_control_bar_clickable() {
         );
     })
     .expect("panel anchoring test");
+}
+
+#[test]
+fn gpui_menu_panels_paint_in_overlay_layer_and_fit_small_window() {
+    let mut cx = TestAppContext::single();
+    for (mut state, panel_id, backdrop_id) in [
+        (
+            tracks_menu_state(),
+            "player-tracks-panel",
+            "player-menu-backdrop",
+        ),
+        (
+            {
+                let mut state = PlayerUiState::new("Small Options");
+                state.toggle_menu(PlayerMenu::Options);
+                state
+            },
+            "player-options-panel",
+            "player-menu-backdrop",
+        ),
+    ] {
+        if state.active_menu.is_none() {
+            state.toggle_menu(PlayerMenu::Tracks);
+        }
+        let harness = open_menu_window(
+            &mut cx,
+            state,
+            MenuPresentation::GpuiPanel,
+            Size::new(px(800.), px(500.)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            assert_menu_id_visible(window, panel_id);
+            assert_eq!(
+                harness.layer_probe_saw_target_in_base.get(),
+                Some(false),
+                "{panel_id} must paint in the deferred overlay layer above native video"
+            );
+            let viewport = window.viewport_size();
+            let chrome = harness
+                .chrome_bounds
+                .get()
+                .expect("chrome bounds recorded in small window");
+            let panel = window.find(panel_id).bounds();
+            let control_bar = window.find("player-control-bar").bounds();
+            let backdrop = window.find(backdrop_id).bounds();
+            assert!(
+                panel.left() >= px(0.0)
+                    && panel.top() >= px(0.0)
+                    && panel.right() <= viewport.width
+                    && panel.bottom() <= viewport.height,
+                "{panel_id} stays inside the 800x500 viewport; panel={panel:?} viewport={viewport:?}"
+            );
+            assert!(
+                panel.bottom() <= chrome.top() - px(7.0),
+                "{panel_id} sits above the measured chrome; panel={panel:?} chrome={chrome:?}"
+            );
+            assert!(
+                panel.bottom() <= control_bar.top() - px(7.0),
+                "{panel_id} stays above the control bar; panel={panel:?} bar={control_bar:?}"
+            );
+            assert!(
+                backdrop.bottom() <= control_bar.top() + px(1.0),
+                "backdrop stops above the control bar in the small window"
+            );
+        })
+        .expect("small window menu layer test");
+    }
 }
 
 #[test]
@@ -3203,12 +3383,14 @@ struct PreviewHarness {
     seek_bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     viewport_size: Size<Pixels>,
     focus: FocusHandle,
+    layer_probe_saw_target_in_base: Rc<Cell<Option<bool>>>,
 }
 
 impl Render for PreviewHarness {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let handler: PlayerHandler = Rc::new(|_, _, _| {});
-        div().track_focus(&self.focus).size_full().child(render(
+        let overlay = self.overlay.clone();
+        let mut root = div().track_focus(&self.focus).size_full().child(render(
             &self.state,
             div().size_full().into_any_element(),
             handler,
@@ -3220,7 +3402,7 @@ impl Render for PreviewHarness {
                 page_height: Rc::clone(&self.page_height),
                 seek_bar_bounds: Rc::clone(&self.seek_bar_bounds),
                 viewport_size: self.viewport_size,
-                overlay: self.overlay.clone(),
+                overlay,
                 menu: MenuPresentation::WebViewHtml,
                 subtitle_search_inputs: None,
                 video_filter_input: None,
@@ -3228,7 +3410,21 @@ impl Render for PreviewHarness {
                 goto_time_input: None,
             },
             cx,
-        ))
+        ));
+        let target = if self.overlay.seek_preview_card.is_some() {
+            Some("player-seek-preview-card")
+        } else if self.overlay.seek_preview_fallback {
+            Some("player-seek-preview")
+        } else {
+            None
+        };
+        if let Some(target) = target {
+            root = root.child(layer_probe(
+                target,
+                Rc::clone(&self.layer_probe_saw_target_in_base),
+            ));
+        }
+        root
     }
 }
 
@@ -3291,6 +3487,7 @@ fn open_preview_harness(
             seek_bar_bounds: Rc::new(Cell::new(None)),
             viewport_size: window_size,
             focus: cx.focus_handle(),
+            layer_probe_saw_target_in_base: Rc::new(Cell::new(None)),
         });
         slot = Some(view.clone());
         Root::new(view, window, cx)
@@ -3328,6 +3525,11 @@ fn preview_card_stays_inside_window_and_updates_in_place() {
         render_preview_frames(window, cx);
         let viewport = window.viewport_size();
         let left_bounds = window.find("player-seek-preview-card").bounds();
+        assert_eq!(
+            view.read(cx).layer_probe_saw_target_in_base.get(),
+            Some(false),
+            "seek preview card must paint in the deferred overlay layer above native video"
+        );
         let baseline_height = window.find("player-control-bar").bounds().size.height;
         assert_inside_viewport(left_bounds, viewport, "left edge card");
         assert_eq!(

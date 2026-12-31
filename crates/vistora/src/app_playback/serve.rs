@@ -7,12 +7,12 @@ use super::super::navigation::Page;
 use super::super::player_shell::{serve_generation_is_current, should_js_retry_live_webview};
 use super::super::services::MediaRef;
 use super::super::services::playback_decision::{PlaybackMode, SourceAssessment, assess};
-use super::super::services::playback_service;
+use super::super::services::playback_service::{self, ServeFailureKind};
 use super::super::services::range_proxy;
 use super::super::services::remux_service;
 use super::super::services::settings_service::{self, VpnPolicy, VpnProtection};
 use super::super::services::stream_format_service::{self, EmbedPlan};
-use super::super::state::player_ui_state::PlayerUiState;
+use super::super::state::player_ui_state::{PlayerErrorAction, PlayerUiState};
 use super::super::state::ui_copy::STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN;
 use super::embedded_remote::PendingServedSession;
 use super::routing::{serve_failure_message, too_large_serve_message, unplayed_reason};
@@ -168,7 +168,13 @@ impl VistoraView {
         self.page = Page::Player;
     }
 
-    fn present_serve_failure(&mut self, media: &MediaRef, message: String, cx: &mut Context<Self>) {
+    fn present_serve_failure(
+        &mut self,
+        media: &MediaRef,
+        message: String,
+        error_action: Option<PlayerErrorAction>,
+        cx: &mut Context<Self>,
+    ) {
         self.player_ctl.terminate_embedded_session();
         self.player_ctl.served_vpn_protection = None;
         self.player_ctl.clear_sleep_timer();
@@ -180,6 +186,7 @@ impl VistoraView {
         self.player_ctl.ui.embed_note = None;
         self.player_ctl.ui.fallback_reason = None;
         self.player_ctl.ui.error_note = Some(message.clone());
+        self.player_ctl.ui.error_action = error_action;
         self.player_ctl.ui.buffering = false;
         self.player_ctl.ui.external_allowed =
             self.settings_ctl.settings.playback_mode != PlaybackMode::IntegratedOnly;
@@ -249,7 +256,7 @@ impl VistoraView {
     ) {
         tracing::warn!("serve stopped by size limit for “{}”: {error}", media.title);
         let message = too_large_serve_message(&media.title);
-        self.present_serve_failure(media, message, cx);
+        self.present_serve_failure(media, message, None, cx);
     }
 
     fn present_failed_serve(
@@ -263,8 +270,10 @@ impl VistoraView {
             launch.media.title,
             failure.error
         );
+        let action = matches!(failure.kind, ServeFailureKind::VpnDown)
+            .then_some(PlayerErrorAction::PlayWithoutVpn);
         let message = serve_failure_message(&launch.media.title, &failure);
-        self.present_serve_failure(&launch.media, message, cx);
+        self.present_serve_failure(&launch.media, message, action, cx);
     }
 
     fn start_served_direct_crop_probe(&mut self, url: &str, cx: &mut Context<Self>) {
@@ -327,7 +336,7 @@ impl VistoraView {
                     "Torrent engine stopped before “{}” was ready",
                     launch.media.title
                 );
-                self.present_serve_failure(&launch.media, message, cx);
+                self.present_serve_failure(&launch.media, message, None, cx);
             }
         }
     }
@@ -346,6 +355,7 @@ impl VistoraView {
             self.present_serve_failure(
                 &launch.media,
                 STOPPED_TORRENT_PLAYBACK_WITHOUT_VPN.to_string(),
+                None,
                 cx,
             );
             return;
@@ -452,7 +462,7 @@ impl VistoraView {
             let media = self.player_ctl.player_media.clone();
             self.close_player(cx);
             if let Some(media) = media {
-                self.present_serve_failure(&media, message, cx);
+                self.present_serve_failure(&media, message, None, cx);
             } else {
                 self.set_status_error(message, cx);
                 cx.notify();
@@ -468,7 +478,7 @@ impl VistoraView {
             self.player_ctl.cancel_pending_serve();
             self.player_ctl.serve_generation = self.player_ctl.serve_generation.saturating_add(1);
             if let Some(media) = media {
-                self.present_serve_failure(&media, message, cx);
+                self.present_serve_failure(&media, message, None, cx);
             } else {
                 self.set_status_error(message, cx);
                 cx.notify();

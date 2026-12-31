@@ -156,9 +156,10 @@ impl VistoraView {
         &self,
         entity: &gpui_kit::Entity<Self>,
         handlers: &PageHandlers,
-        inputs: HeaderChromeInputs,
+        inputs: HeaderChromeInputs<'_>,
         cx: &mut Context<Self>,
     ) -> (gpui_kit::AnyElement, super::app_render::HeaderOverlays) {
+        let window = inputs.window;
         let on_profile_menu = Self::build_profile_menu_handler(entity);
         let no_vpn = self.no_vpn_indicator_visible();
         let header = components::topbar::render_header(
@@ -174,6 +175,7 @@ impl VistoraView {
             },
             Rc::clone(&inputs.on_select),
             on_profile_menu,
+            window,
             cx,
         );
         let overlays = self.render_header_overlays(
@@ -190,6 +192,7 @@ impl VistoraView {
                 status: inputs.status,
                 show_overlays: inputs.show_overlays,
             },
+            window,
             cx,
         );
         (header, overlays)
@@ -274,7 +277,8 @@ impl VistoraView {
     }
 }
 
-struct HeaderChromeInputs {
+struct HeaderChromeInputs<'a> {
+    window: &'a Window,
     on_select: components::sidebar::SelectHandler,
     on_notifications: components::topbar::NotificationsHandler,
     viewport_width: f32,
@@ -379,6 +383,7 @@ impl Render for VistoraView {
             &entity,
             &handlers,
             HeaderChromeInputs {
+                window,
                 on_select: Rc::clone(&on_select),
                 on_notifications,
                 viewport_width,
@@ -409,7 +414,7 @@ impl Render for VistoraView {
             })
             .when_some(pin_gate_element, gpui_kit::ParentElement::child)
             .when(search_focused && self.page == Page::Player, |this| {
-                this.child(self.render_player_search_row(&handlers, viewport_width, cx))
+                this.child(self.render_player_search_row(&handlers, viewport_width, window, cx))
             })
             .when(
                 !pin_gate_active && self.palette_ctl.palette.is_open(),

@@ -122,7 +122,7 @@ pub(crate) use seek::{
     seek_preview_text, volume_after_step,
 };
 pub use state::{ChapterUi, PlayerMenu, PlayerUiState, UpNextCard};
-pub(crate) use state::{PlayerCommand, SleepTimerUi, up_next_label};
+pub(crate) use state::{PlayerCommand, PlayerErrorAction, SleepTimerUi, up_next_label};
 pub(crate) use subtitle_search::SubtitleSearchPhase;
 pub(crate) use subtitle_search::{
     FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL, SUBTITLE_SEARCH_BACK_LABEL,

@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Role, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, div, px, rems,
+    TestSupportExt as _, deferred, div, px, rems,
 };
 
 use crate::motion;
@@ -89,7 +89,7 @@ pub(crate) fn menu_elements(
             .get()
             .map_or(px(style::MENU_MAX_HEIGHT_PX), |page_height| {
                 (page_height - bottom_offset - px(style::MENU_TOP_PX))
-                    .max(px(style::MENU_MIN_HEIGHT_PX))
+                    .max(px(0.0))
                     .min(px(style::MENU_MAX_HEIGHT_PX))
             });
     let placement = MenuPlacement {
@@ -156,17 +156,20 @@ fn panel_width(presentation: &PlayerPresentation) -> Pixels {
 
 fn backdrop(on_command: &PlayerHandler, chrome_height: Pixels) -> AnyElement {
     let handler = on_command.clone();
-    div()
-        .id("player-menu-backdrop")
-        .occlude()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom(chrome_height)
-        .on_click(move |_, window, cx| handler(PlayerCommand::CloseMenu, window, cx))
-        .test_support()
-        .into_any_element()
+    deferred(
+        div()
+            .id("player-menu-backdrop")
+            .occlude()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom(chrome_height)
+            .on_click(move |_, window, cx| handler(PlayerCommand::CloseMenu, window, cx))
+            .test_support(),
+    )
+    .with_priority(0)
+    .into_any_element()
 }
 
 fn panel_root(
@@ -198,13 +201,13 @@ fn panel_root(
         .text_color(cx.theme().foreground)
         .children(children)
         .test_support();
-    panel
-        .with_animation(
-            "player-menu-enter",
-            Animation::new(Duration::from_millis(120)).with_easing(motion::ease_out),
-            gpui_kit::Styled::opacity,
-        )
-        .into_any_element()
+    deferred(panel.with_animation(
+        "player-menu-enter",
+        Animation::new(Duration::from_millis(120)).with_easing(motion::ease_out),
+        gpui_kit::Styled::opacity,
+    ))
+    .with_priority(1)
+    .into_any_element()
 }
 
 fn panel_header(spec: HeaderSpec<'_>, cx: &App) -> AnyElement {

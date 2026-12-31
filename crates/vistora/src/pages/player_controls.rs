@@ -5,7 +5,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, anchored,
-    div, point, px, rems,
+    deferred, div, point, px, rems,
 };
 
 use crate::components::no_vpn::no_vpn_badge;
@@ -53,10 +53,13 @@ fn seek_preview_label(
 }
 
 fn anchored_overlay(position: PreviewPosition, child: impl IntoElement) -> AnyElement {
-    anchored()
-        .position(point(px(position.left_px), px(position.top_px)))
-        .child(child)
-        .into_any_element()
+    deferred(
+        anchored()
+            .position(point(px(position.left_px), px(position.top_px)))
+            .child(child),
+    )
+    .with_priority(1)
+    .into_any_element()
 }
 
 fn seek_preview_bubble(label: String, opacity: f32, cx: &mut App) -> impl IntoElement {

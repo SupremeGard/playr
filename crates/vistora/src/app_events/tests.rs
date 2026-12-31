@@ -461,6 +461,143 @@ fn header_fits_viewport_and_close_is_clickable_at_150_percent_text_scale(cx: &mu
     assert_header_fits_at_text_scale(cx, 150);
 }
 
+const HEADER_NAV_LINKS: [(&str, Page); 5] = [
+    ("header-nav-home", Page::Home),
+    ("header-nav-movies", Page::Explore),
+    ("header-nav-tv-shows", Page::TvShows),
+    ("header-nav-my-list", Page::Watchlist),
+    ("header-nav-downloads", Page::Downloads),
+];
+
+fn assert_header_wordmark_unclipped(window: &Window, label: &str) {
+    let logo = visible_bounds(window, "header-logo", label);
+    let row = visible_bounds(window, "header-wordmark", label);
+    let bar = visible_bounds(window, "header-wordmark-bar", label);
+    let text = visible_bounds(window, "header-wordmark-text", label);
+    assert!(
+        (row.left() - logo.left()).abs() <= px(0.5)
+            && (row.right() - logo.right()).abs() <= px(0.5),
+        "{label}: wordmark auto-sizes to its content: logo={logo:?}, row={row:?}"
+    );
+    for (name, part) in [("bar", bar), ("text", text)] {
+        assert!(
+            part.left() >= logo.left() - px(0.5)
+                && part.right() <= logo.right() + px(0.5)
+                && part.top() >= logo.top() - px(0.5)
+                && part.bottom() <= logo.bottom() + px(0.5),
+            "{label}: wordmark {name} must stay inside the logo: logo={logo:?}, {name}={part:?}"
+        );
+    }
+    assert!(
+        bar.size.width >= px(2.5),
+        "{label}: wordmark accent bar must be visible: {bar:?}"
+    );
+}
+
+fn assert_header_nav_fits_and_clicks(
+    harness: &ShellHarness,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+    label: &str,
+) {
+    let nav = visible_bounds(window, "header-nav", label);
+    for (id, page) in HEADER_NAV_LINKS {
+        let bounds = visible_bounds(window, id, label);
+        assert!(
+            bounds.left() >= nav.left() - px(0.5)
+                && bounds.right() <= nav.right() + px(0.5)
+                && bounds.top() >= nav.top() - px(0.5)
+                && bounds.bottom() <= nav.bottom() + px(0.5),
+            "{label}: {id} must stay inside header nav bounds: nav={nav:?}, item={bounds:?}"
+        );
+        assert!(
+            bounds.size.width >= px(43.5) && bounds.size.height >= px(43.5),
+            "{label}: {id} hit target must be at least 44x44 px, got {:?}",
+            bounds.size
+        );
+        window.click(ElementId::from(id), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            harness.view.read(cx).page(),
+            page,
+            "{label}: clicking {id} navigates"
+        );
+    }
+}
+
+fn set_header_no_vpn(harness: &ShellHarness, cx: &mut TestAppContext, no_vpn: bool) {
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.downloads_ctl.unprotected_entries.clear();
+            if no_vpn {
+                view.downloads_ctl
+                    .unprotected_entries
+                    .insert("header-layout-test".to_string());
+            }
+        });
+    });
+}
+
+#[gpui_kit::test]
+fn header_wordmark_auto_sizes_and_desktop_nav_links_fit(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    for width in [1280.0_f32, 1440.0, 1904.0] {
+        cx.simulate_window_resize(harness.handle.into(), gpui_kit::size(px(width), px(800.)));
+        for no_vpn in [false, true] {
+            set_header_no_vpn(&harness, cx, no_vpn);
+            cx.update_window(harness.handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let label = format!(
+                    "{width}px {}",
+                    if no_vpn {
+                        "with No VPN badge"
+                    } else {
+                        "without No VPN badge"
+                    }
+                );
+                assert_header_wordmark_unclipped(window, &label);
+                assert_header_nav_fits_and_clicks(&harness, window, cx, &label);
+            })
+            .expect("desktop header geometry");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn header_nav_links_stay_fit_and_clickable_at_text_scales(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let cases = [
+        (1280.0_f32, 130_u32, false),
+        (1280.0, 130, true),
+        (1280.0, 150, false),
+        (1280.0, 150, true),
+        (1440.0, 150, true),
+        (1904.0, 150, true),
+    ];
+    for (width, percent, no_vpn) in cases {
+        cx.simulate_window_resize(harness.handle.into(), gpui_kit::size(px(width), px(800.)));
+        set_text_scale(&harness, cx, percent);
+        set_header_no_vpn(&harness, cx, no_vpn);
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let label = format!(
+                "{width}px at {percent}% text scale {}",
+                if no_vpn {
+                    "with No VPN badge"
+                } else {
+                    "without No VPN badge"
+                }
+            );
+            assert_header_wordmark_unclipped(window, &label);
+            assert_header_nav_fits_and_clicks(&harness, window, cx, &label);
+        })
+        .expect("scaled header geometry");
+    }
+    set_text_scale(&harness, cx, 100);
+}
+
 fn seed_bookmark_player(harness: &ShellHarness, cx: &mut TestAppContext, target: &str) {
     let target = target.to_string();
     cx.update(|cx| {

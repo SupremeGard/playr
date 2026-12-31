@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
-use gpui_kit::Entity;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::{App, Context, Entity, FocusHandle, Window};
 
 use super::super::app::VistoraView;
 use super::super::app_helpers::toggle_autoplay_next_episode;
@@ -328,6 +328,45 @@ fn subtitle_style_handler(
     })
 }
 
+type DialogConfirmHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(Clone, Copy, Debug)]
+struct AllowNoVpnDialogCopy {
+    title: &'static str,
+    description: &'static str,
+    confirm_label: &'static str,
+}
+
+fn open_allow_no_vpn_dialog(
+    focus: FocusHandle,
+    copy: AllowNoVpnDialogCopy,
+    window: &mut Window,
+    cx: &mut App,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    focus.focus(window, cx);
+    let on_confirm: DialogConfirmHandler = Rc::new(on_confirm);
+    let trigger_focus = focus;
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let on_confirm = Rc::clone(&on_confirm);
+        let on_close_focus = trigger_focus.clone();
+        alert
+            .confirm()
+            .title(copy.title)
+            .description(copy.description)
+            .ok_text(copy.confirm_label)
+            .ok_variant(ButtonVariant::Danger)
+            .cancel_text("Cancel")
+            .on_ok(move |_, window, cx| {
+                on_confirm(window, cx);
+                true
+            })
+            .on_close(move |_, window, cx| {
+                on_close_focus.focus(window, cx);
+            })
+    });
+}
+
 pub(super) fn build_allow_no_vpn_handler(
     entity: &Entity<VistoraView>,
 ) -> pages::settings::SettingsHandler {
@@ -352,33 +391,73 @@ pub(super) fn build_allow_no_vpn_handler(
             return;
         }
         let focus = entity.read(cx).allow_no_vpn_focus.clone();
-        focus.focus(window, cx);
         let confirm_entity = entity.clone();
-        let trigger_focus = focus.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let on_ok_entity = confirm_entity.clone();
-            let on_close_focus = trigger_focus.clone();
-            alert
-                .confirm()
-                .title(pages::settings::ALLOW_WITHOUT_VPN_TITLE)
-                .description(pages::settings::ALLOW_WITHOUT_VPN_BODY)
-                .ok_text(pages::settings::ALLOW_WITHOUT_VPN_CONFIRM)
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text("Cancel")
-                .on_ok(move |_, _, cx| {
-                    on_ok_entity.update(cx, |view, cx| {
-                        view.set_allow_torrents_without_vpn(true, cx);
-                    });
-                    true
-                })
-                .on_close(move |_, window, cx| {
-                    on_close_focus.focus(window, cx);
-                })
-        });
+        open_allow_no_vpn_dialog(
+            focus,
+            AllowNoVpnDialogCopy {
+                title: pages::settings::ALLOW_WITHOUT_VPN_TITLE,
+                description: pages::settings::ALLOW_WITHOUT_VPN_BODY,
+                confirm_label: pages::settings::ALLOW_WITHOUT_VPN_CONFIRM,
+            },
+            window,
+            cx,
+            move |_window, cx| {
+                confirm_entity.update(cx, |view, cx| {
+                    view.set_allow_torrents_without_vpn(true, cx);
+                });
+            },
+        );
     })
 }
 
 impl VistoraView {
+    pub(crate) fn open_play_without_vpn_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profiles_ctl.writes_blocked()
+            || self.profiles_ctl.pin_locked()
+            || !self.player_ctl.ui.play_without_vpn_offered()
+        {
+            return;
+        }
+        let focus = self.focus.clone();
+        let entity = cx.entity().clone();
+        open_allow_no_vpn_dialog(
+            focus,
+            AllowNoVpnDialogCopy {
+                title: pages::player_panels::PLAY_WITHOUT_VPN_TITLE,
+                description: pages::player_panels::PLAY_WITHOUT_VPN_BODY,
+                confirm_label: pages::player_panels::PLAY_WITHOUT_VPN_CONFIRM,
+            },
+            window,
+            cx,
+            move |window, cx| {
+                entity.update(cx, |view, cx| {
+                    view.confirm_play_without_vpn(window, cx);
+                });
+            },
+        );
+    }
+
+    pub(crate) fn confirm_play_without_vpn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.profiles_ctl.writes_blocked()
+            || self.profiles_ctl.pin_locked()
+            || !self.player_ctl.ui.play_without_vpn_offered()
+        {
+            return;
+        }
+        self.set_allow_torrents_without_vpn(true, cx);
+        if !self.settings_ctl.settings.allow_torrents_without_vpn {
+            return;
+        }
+        if !self.retry_player_playback(window, cx) {
+            self.player_ctl.ui.clear_error_for_retry();
+            self.player_ctl.backend.retry(cx);
+        }
+    }
+
     pub(super) fn build_settings_save_handlers(
         entity: &Entity<Self>,
     ) -> (

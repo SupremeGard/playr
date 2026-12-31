@@ -9,8 +9,9 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, ThemeStyled as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, rems,
+    AnyElement, App, Entity, Font, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, TextRun,
+    Window, div, px, rems,
 };
 
 use crate::components::nav::{NavDestination, PRIMARY_NAV, is_active};
@@ -19,10 +20,10 @@ use crate::components::sidebar::SelectHandler;
 use crate::navigation::Page;
 use crate::services::profile_service::Profile;
 use crate::theme::{
-    FONT_DISPLAY, HEADER_HEIGHT_REMS, HEADER_PANEL_MAX_WIDTH_REMS, HIT_TARGET_MIN_PX,
-    RADIUS_CARD_REMS, REM_BASE_PX, SEARCH_HEIGHT_REMS, SEARCH_TABLET_WIDTH_REMS, SEARCH_WIDTH_REMS,
-    TABLET_BREAKPOINT_PX, TONAL_ALPHA, TONAL_HOVER_ALPHA, avatar_color, is_narrow,
-    page_padding_rems,
+    FONT_DISPLAY, FONT_UI, HEADER_HEIGHT_REMS, HEADER_PANEL_MAX_WIDTH_REMS, HIT_TARGET_MIN_PX,
+    PAGE_PADDING_TABLET_REMS, RADIUS_CARD_REMS, REM_BASE_PX, SEARCH_HEIGHT_REMS,
+    SEARCH_TABLET_WIDTH_REMS, SEARCH_WIDTH_REMS, TABLET_BREAKPOINT_PX, TONAL_ALPHA,
+    TONAL_HOVER_ALPHA, avatar_color, is_narrow, page_padding_rems,
 };
 
 pub(crate) const HEADER_HEIGHT_PX: f32 = HEADER_HEIGHT_REMS * REM_BASE_PX;
@@ -31,11 +32,18 @@ const HEADER_GAP_COMPACT_PX: f32 = 0.75 * REM_BASE_PX;
 const HEADER_GAP_NARROW_PX: f32 = 0.625 * REM_BASE_PX;
 const NAV_GAP_WIDE_PX: f32 = 1.125 * REM_BASE_PX;
 const NAV_GAP_COMPACT_PX: f32 = 0.5 * REM_BASE_PX;
-/// Minimum width the five primary nav labels and padding need at base scale,
-/// excluding the gaps between them.
-const PRIMARY_NAV_LINKS_WIDTH_REMS: f32 = 24.;
+const NAV_GAP_TIGHT_PX: f32 = 0.25 * REM_BASE_PX;
+const NAV_LINK_PADDING_X_PX: f32 = 8.0;
+const NAV_LINK_PADDING_TIGHT_PX: f32 = 4.0;
+const NAV_LABEL_TEXT_SIZE_REMS: f32 = 0.90625;
+const NAV_UNDERLINE_WIDTH_REMS: f32 = 2.25;
+const PRIMARY_NAV_LINK_COUNT: usize = PRIMARY_NAV.len();
 /// Gaps between the five primary nav links.
 const PRIMARY_NAV_GAP_COUNT: f32 = 4.;
+const WORDMARK_TEXT: &str = "VISTORA";
+const WORDMARK_TEXT_SIZE_REMS: f32 = 1.1875;
+const WORDMARK_BAR_WIDTH_REMS: f32 = 0.1875;
+const WORDMARK_GAP_REMS: f32 = 0.5;
 const SEARCH_WIDTH_WIDE_PX: f32 = if SEARCH_WIDTH_REMS < HEADER_PANEL_MAX_WIDTH_REMS {
     SEARCH_WIDTH_REMS * REM_BASE_PX
 } else {
@@ -52,7 +60,6 @@ const CAPTION_BUTTON_PX: f32 = HIT_TARGET_MIN_PX;
 const CAPTION_GAP_PX: f32 = 4.;
 const CAPTION_CONTROLS_WIDTH_PX: f32 = CAPTION_BUTTON_PX * 3. + CAPTION_GAP_PX * 2.;
 const SEARCH_PANEL_TOP_GAP_PX: f32 = 8.;
-const WORDMARK_WIDTH_REMS: f32 = 5.9;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HeaderLayout {
@@ -61,15 +68,132 @@ pub(crate) struct HeaderLayout {
     pub(crate) padding_px: f32,
     pub(crate) gap_px: f32,
     pub(crate) nav_gap_px: f32,
+    pub(crate) nav_link_padding_px: f32,
     pub(crate) search_width_px: f32,
     pub(crate) search_right_px: f32,
     pub(crate) profile_right_px: f32,
-    pub(crate) nav_width_px: f32,
     pub(crate) no_vpn_width_px: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HeaderTextMetrics {
+    wordmark_width_px: f32,
+    nav_content_widths_px: [f32; PRIMARY_NAV_LINK_COUNT],
+}
+
+impl HeaderTextMetrics {
+    #[must_use]
+    fn measure(window: &Window, font_size_px: f32) -> Self {
+        let nav_font = Font {
+            family: FONT_UI.into(),
+            weight: FontWeight::SEMIBOLD,
+            ..Default::default()
+        };
+        let wordmark_text_px = measure_text_px(
+            window,
+            WORDMARK_TEXT,
+            Font {
+                family: FONT_DISPLAY.into(),
+                weight: FontWeight::BOLD,
+                ..Default::default()
+            },
+            WORDMARK_TEXT_SIZE_REMS * font_size_px,
+        );
+        let wordmark_width_px =
+            wordmark_text_px + (WORDMARK_BAR_WIDTH_REMS + WORDMARK_GAP_REMS) * font_size_px;
+        let underline_width_px = NAV_UNDERLINE_WIDTH_REMS * font_size_px;
+        let nav_content_widths_px = std::array::from_fn(|index| {
+            let label_px = measure_text_px(
+                window,
+                PRIMARY_NAV[index].label,
+                nav_font.clone(),
+                NAV_LABEL_TEXT_SIZE_REMS * font_size_px,
+            );
+            label_px.max(underline_width_px)
+        });
+        Self {
+            wordmark_width_px,
+            nav_content_widths_px,
+        }
+    }
+}
+
+fn measure_text_px(window: &Window, text: &str, font: Font, font_size_px: f32) -> f32 {
+    let run = TextRun {
+        len: text.len(),
+        font,
+        ..Default::default()
+    };
+    window
+        .text_system()
+        .layout_line(text, px(font_size_px), &[run], None)
+        .width
+        .as_f32()
+        .ceil()
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HeaderWidths {
+    viewport_width: f32,
+    padding_px: f32,
+    gap_px: f32,
+    nav_gap_px: f32,
+    nav_link_padding_px: f32,
+    search_width_px: f32,
+    gap_count: f32,
+    logo_width_px: f32,
+    no_vpn_width_px: f32,
+    captions_width_px: f32,
+    nav_content_widths_px: [f32; PRIMARY_NAV_LINK_COUNT],
+}
+
+impl HeaderWidths {
+    fn nav_available_px(self) -> f32 {
+        self.viewport_width
+            - self.padding_px * 2.0
+            - self.logo_width_px
+            - self.no_vpn_width_px
+            - AVATAR_SIZE_PX
+            - self.captions_width_px
+            - self.gap_px * self.gap_count
+            - self.search_width_px
+    }
+
+    fn nav_required_px(self) -> f32 {
+        let links_px: f32 = self
+            .nav_content_widths_px
+            .into_iter()
+            .map(|content_px| (content_px + self.nav_link_padding_px * 2.0).max(HIT_TARGET_MIN_PX))
+            .sum();
+        links_px + self.nav_gap_px * PRIMARY_NAV_GAP_COUNT
+    }
+
+    fn fits(self) -> bool {
+        self.nav_available_px() >= self.nav_required_px()
+    }
+
+    fn compact_to_fit(&mut self, full_padding_px: f32) {
+        if !self.fits() {
+            self.search_width_px = self.search_width_px.min(SEARCH_WIDTH_COMPACT_PX);
+        }
+        if !self.fits() {
+            self.gap_px = self.gap_px.min(HEADER_GAP_NARROW_PX);
+        }
+        if !self.fits() {
+            self.nav_gap_px = NAV_GAP_TIGHT_PX;
+        }
+        if !self.fits() {
+            self.nav_link_padding_px = NAV_LINK_PADDING_TIGHT_PX;
+        }
+        if !self.fits() {
+            self.padding_px = self.padding_px.min(full_padding_px);
+        }
+    }
 }
 
 #[must_use]
 pub(crate) fn header_layout(
+    window: &Window,
     viewport_width: f32,
     font_size_px: f32,
     captions_visible: bool,
@@ -79,44 +203,6 @@ pub(crate) fn header_layout(
     let scale = (font_size_px / REM_BASE_PX).max(0.01);
     let logical_width = viewport_width / scale;
     let wide = !narrow && logical_width >= TABLET_BREAKPOINT_PX;
-    let padding_px = page_padding_rems(viewport_width) * font_size_px;
-    let gap_px = if narrow {
-        HEADER_GAP_NARROW_PX
-    } else if wide {
-        HEADER_GAP_WIDE_PX
-    } else {
-        HEADER_GAP_COMPACT_PX
-    };
-    let mut nav_gap_px = if wide {
-        NAV_GAP_WIDE_PX
-    } else {
-        NAV_GAP_COMPACT_PX
-    };
-    let mut search_width_px = if wide {
-        SEARCH_WIDTH_WIDE_PX
-    } else {
-        SEARCH_WIDTH_COMPACT_PX
-    };
-    let caption_offset = if captions_visible && !narrow {
-        gap_px + CAPTION_CONTROLS_WIDTH_PX
-    } else {
-        0.
-    };
-    let profile_right_px = if narrow {
-        padding_px
-    } else {
-        padding_px + caption_offset
-    };
-    let search_right_px = if narrow {
-        padding_px
-    } else {
-        padding_px + caption_offset + gap_px + AVATAR_SIZE_PX
-    };
-    let captions_width_px = if captions_visible && !narrow {
-        CAPTION_CONTROLS_WIDTH_PX
-    } else {
-        0.0
-    };
     let gap_count = if narrow {
         2.0
     } else if captions_visible {
@@ -125,51 +211,91 @@ pub(crate) fn header_layout(
         3.0
     };
     let gap_count = if no_vpn { gap_count + 1.0 } else { gap_count };
-    let no_vpn_width_px = if no_vpn {
-        NO_VPN_BADGE_WIDTH_REMS * font_size_px
+    let metrics = HeaderTextMetrics::measure(window, font_size_px);
+    let mut widths = HeaderWidths {
+        viewport_width,
+        padding_px: page_padding_rems(viewport_width) * font_size_px,
+        gap_px: if narrow {
+            HEADER_GAP_NARROW_PX
+        } else if wide {
+            HEADER_GAP_WIDE_PX
+        } else {
+            HEADER_GAP_COMPACT_PX
+        },
+        nav_gap_px: if wide {
+            NAV_GAP_WIDE_PX
+        } else {
+            NAV_GAP_COMPACT_PX
+        },
+        nav_link_padding_px: NAV_LINK_PADDING_X_PX,
+        search_width_px: if wide {
+            SEARCH_WIDTH_WIDE_PX
+        } else {
+            SEARCH_WIDTH_COMPACT_PX
+        },
+        gap_count,
+        logo_width_px: metrics.wordmark_width_px,
+        no_vpn_width_px: if no_vpn {
+            NO_VPN_BADGE_WIDTH_REMS * font_size_px
+        } else {
+            0.0
+        },
+        captions_width_px: if captions_visible && !narrow {
+            CAPTION_CONTROLS_WIDTH_PX
+        } else {
+            0.0
+        },
+        nav_content_widths_px: metrics.nav_content_widths_px,
+    };
+    if !narrow {
+        let tablet_padding_px = PAGE_PADDING_TABLET_REMS * font_size_px;
+        let full_padding_px = widths.padding_px.min(tablet_padding_px);
+        widths.compact_to_fit(full_padding_px);
+    }
+    let caption_offset = if captions_visible && !narrow {
+        widths.gap_px + CAPTION_CONTROLS_WIDTH_PX
     } else {
         0.
     };
-    let logo_width_px = WORDMARK_WIDTH_REMS * font_size_px;
-    let fixed_without_nav_px = padding_px * 2.0
-        + logo_width_px
-        + no_vpn_width_px
-        + AVATAR_SIZE_PX
-        + captions_width_px
-        + gap_px * gap_count;
-    let mut nav_width_px = (viewport_width - fixed_without_nav_px - search_width_px).max(0.0);
-    if wide && no_vpn {
-        let links_width_px = PRIMARY_NAV_LINKS_WIDTH_REMS * font_size_px;
-        if nav_width_px < links_width_px + nav_gap_px * PRIMARY_NAV_GAP_COUNT {
-            search_width_px = SEARCH_WIDTH_COMPACT_PX;
-            nav_width_px = (viewport_width - fixed_without_nav_px - search_width_px).max(0.0);
-        }
-        if nav_width_px < links_width_px + nav_gap_px * PRIMARY_NAV_GAP_COUNT {
-            nav_gap_px = NAV_GAP_COMPACT_PX;
-        }
-    }
+    let profile_right_px = if narrow {
+        widths.padding_px
+    } else {
+        widths.padding_px + caption_offset
+    };
+    let search_right_px = if narrow {
+        widths.padding_px
+    } else {
+        widths.padding_px + caption_offset + widths.gap_px + AVATAR_SIZE_PX
+    };
     HeaderLayout {
         narrow,
         wide,
-        padding_px,
-        gap_px,
-        nav_gap_px,
-        search_width_px,
+        padding_px: widths.padding_px,
+        gap_px: widths.gap_px,
+        nav_gap_px: widths.nav_gap_px,
+        nav_link_padding_px: widths.nav_link_padding_px,
+        search_width_px: widths.search_width_px,
         search_right_px,
         profile_right_px,
-        nav_width_px,
-        no_vpn_width_px,
+        no_vpn_width_px: widths.no_vpn_width_px,
     }
 }
 
 #[must_use]
 pub(crate) fn search_panel_metrics_px(
+    window: &Window,
     viewport_width: f32,
     font_size_px: f32,
     captions_visible: bool,
     no_vpn: bool,
 ) -> (f32, f32) {
-    let layout = header_layout(viewport_width, font_size_px, captions_visible, no_vpn);
+    let layout = header_layout(
+        window,
+        viewport_width,
+        font_size_px,
+        captions_visible,
+        no_vpn,
+    );
     if layout.narrow {
         let width = (viewport_width - layout.padding_px * 2.).max(8.);
         (width, layout.padding_px)
@@ -185,12 +311,20 @@ pub(crate) const fn search_panel_top_px() -> f32 {
 
 #[must_use]
 pub(crate) fn profile_menu_right_px(
+    window: &Window,
     viewport_width: f32,
     font_size_px: f32,
     captions_visible: bool,
     no_vpn: bool,
 ) -> f32 {
-    header_layout(viewport_width, font_size_px, captions_visible, no_vpn).profile_right_px
+    header_layout(
+        window,
+        viewport_width,
+        font_size_px,
+        captions_visible,
+        no_vpn,
+    )
+    .profile_right_px
 }
 
 pub(crate) type NotificationsHandler = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -274,30 +408,35 @@ fn wordmark(on_navigate: SelectHandler, cx: &mut App) -> Button {
     Button::new("header-logo")
         .ghost()
         .h(px(2.5 * REM_BASE_PX))
-        .w(rems(WORDMARK_WIDTH_REMS))
         .flex_shrink_0()
         .px(px(0.0))
         .rounded(cx.theme().radius)
         .accessibility_label("Vistora home")
         .child(
             h_flex()
+                .id("header-wordmark")
                 .items_center()
-                .gap(rems(0.5))
+                .gap(rems(WORDMARK_GAP_REMS))
+                .test_support()
                 .child(
                     div()
-                        .w(rems(0.1875))
+                        .id("header-wordmark-bar")
+                        .w(rems(WORDMARK_BAR_WIDTH_REMS))
                         .h(rems(1.25))
                         .rounded_full_style(cx)
                         .flex_shrink_0()
-                        .bg(cx.theme().primary),
+                        .bg(cx.theme().primary)
+                        .test_support(),
                 )
                 .child(
                     div()
+                        .id("header-wordmark-text")
                         .font_family(FONT_DISPLAY)
-                        .text_size(rems(1.1875))
+                        .text_size(rems(WORDMARK_TEXT_SIZE_REMS))
                         .font_bold()
                         .text_color(cx.theme().foreground)
-                        .child("VISTORA"),
+                        .child(WORDMARK_TEXT)
+                        .test_support(),
                 ),
         )
         .on_click(move |_, window, cx| on_navigate(Page::Home, window, cx))
@@ -305,8 +444,8 @@ fn wordmark(on_navigate: SelectHandler, cx: &mut App) -> Button {
 
 fn nav_link(
     destination: &NavDestination,
-    id: String,
     active: bool,
+    link_padding_px: f32,
     on_navigate: SelectHandler,
     cx: &mut App,
 ) -> Button {
@@ -321,11 +460,12 @@ fn nav_link(
         cx.theme().transparent
     };
     let page = destination.page;
+    let id = format!("header-nav-{}", destination.id);
     Button::new(id)
         .ghost()
         .h(px(HIT_TARGET_MIN_PX))
         .min_w(px(HIT_TARGET_MIN_PX))
-        .px(px(8.0))
+        .px(px(link_padding_px))
         .rounded(cx.theme().radius)
         .toggled(active)
         .accessibility_label(destination.label)
@@ -335,7 +475,8 @@ fn nav_link(
                 .gap(rems(0.25))
                 .child(
                     div()
-                        .text_size(rems(0.90625))
+                        .font_family(FONT_UI)
+                        .text_size(rems(NAV_LABEL_TEXT_SIZE_REMS))
                         .font_semibold()
                         .text_color(color)
                         .whitespace_nowrap()
@@ -343,7 +484,7 @@ fn nav_link(
                 )
                 .child(
                     div()
-                        .w(rems(2.25))
+                        .w(rems(NAV_UNDERLINE_WIDTH_REMS))
                         .h(rems(0.125))
                         .rounded_full_style(cx)
                         .bg(underline),
@@ -434,13 +575,20 @@ fn contain_header_button(mut button: Button) -> Button {
     button
 }
 
+#[derive(Clone, Copy, Debug)]
+struct AvatarMenuState {
+    open: bool,
+    show_tooltip: bool,
+}
+
 fn avatar_button(
     profile: &Profile,
-    open: bool,
+    menu: AvatarMenuState,
     focus_handle: &gpui_kit::FocusHandle,
     on_profile_menu: ProfileMenuHandler,
     cx: &mut App,
 ) -> Button {
+    let AvatarMenuState { open, show_tooltip } = menu;
     let initial = profile.initial();
     let color_index = profile.avatar.color_index();
     Button::new("header-profile-menu")
@@ -452,7 +600,7 @@ fn avatar_button(
         .selected(open)
         .aria_expanded(open)
         .accessibility_label(format!("{} profile menu", profile.label()))
-        .tooltip("Profile menu")
+        .when(show_tooltip, |this| this.tooltip("Profile menu"))
         .when(open, |this| {
             this.bg(cx.theme().foreground.alpha(TONAL_HOVER_ALPHA))
         })
@@ -476,11 +624,13 @@ pub(crate) fn render_header(
     inputs: &HeaderInputs<'_>,
     on_navigate: SelectHandler,
     on_profile_menu: ProfileMenuHandler,
+    window: &Window,
     cx: &mut App,
 ) -> AnyElement {
     let show_captions = !cx.platform_info().is_mac() && !is_narrow(inputs.viewport_width);
     let font_size_px = cx.theme().font_size.as_f32();
     let layout = header_layout(
+        window,
         inputs.viewport_width,
         font_size_px,
         show_captions,
@@ -490,7 +640,8 @@ pub(crate) fn render_header(
     let on_avatar = on_profile_menu.clone();
 
     h_flex()
-        .size_full()
+        .w(px(inputs.viewport_width))
+        .min_w_0()
         .h(px(HEADER_HEIGHT_PX))
         .flex_shrink_0()
         .items_center()
@@ -501,7 +652,7 @@ pub(crate) fn render_header(
         .when(inputs.no_vpn, |this| {
             this.child(
                 h_flex()
-                    .w(px(layout.no_vpn_width_px))
+                    .min_w(px(layout.no_vpn_width_px))
                     .flex_none()
                     .items_center()
                     .child(no_vpn_badge("header-no-vpn", gpui_kit::Role::Status, cx)),
@@ -509,30 +660,26 @@ pub(crate) fn render_header(
         })
         .when(!layout.narrow, |this| {
             this.child(
-                div()
-                    .w(px(layout.nav_width_px))
-                    .flex_none()
-                    .overflow_hidden()
-                    .child(
-                        h_flex()
-                            .id("header-nav")
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .gap(px(layout.nav_gap_px))
-                            .restrict_scroll_to_axis()
-                            .overflow_x_scroll()
-                            .children(PRIMARY_NAV.iter().map(|destination| {
-                                contain_header_button(nav_link(
-                                    destination,
-                                    format!("header-nav-{}", destination.id),
-                                    is_active(destination, inputs.current_page),
-                                    on_navigate.clone(),
-                                    cx,
-                                ))
-                            }))
-                            .test_support(),
-                    ),
+                div().flex_1().min_w_0().overflow_hidden().child(
+                    h_flex()
+                        .id("header-nav")
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(layout.nav_gap_px))
+                        .restrict_scroll_to_axis()
+                        .overflow_x_scroll()
+                        .children(PRIMARY_NAV.iter().map(|destination| {
+                            contain_header_button(nav_link(
+                                destination,
+                                is_active(destination, inputs.current_page),
+                                layout.nav_link_padding_px,
+                                on_navigate.clone(),
+                                cx,
+                            ))
+                        }))
+                        .test_support(),
+                ),
             )
         })
         .child(search_field(
@@ -544,11 +691,82 @@ pub(crate) fn render_header(
         ))
         .child(contain_header_button(avatar_button(
             inputs.profile,
-            inputs.profile_menu_open,
+            AvatarMenuState {
+                open: inputs.profile_menu_open,
+                show_tooltip: inputs.current_page != Page::Player && !inputs.profile_menu_open,
+            },
             inputs.avatar_focus,
             on_avatar,
             cx,
         )))
         .when(show_captions, |this| this.child(caption_controls()))
         .into_any_element()
+}
+
+#[cfg(all(test, feature = "vistora-tests"))]
+mod tests {
+    use std::rc::Rc;
+
+    use gpui_kit::base::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, FocusHandle, Render, TestAppContext, Window, div, size,
+    };
+
+    use super::*;
+
+    struct AvatarHarness {
+        profile: Profile,
+        focus: FocusHandle,
+        open: bool,
+        show_tooltip: bool,
+    }
+
+    impl Render for AvatarHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let on_profile_menu: ProfileMenuHandler = Rc::new(|_, _| {});
+            div().size_full().child(avatar_button(
+                &self.profile,
+                AvatarMenuState {
+                    open: self.open,
+                    show_tooltip: self.show_tooltip,
+                },
+                &self.focus,
+                on_profile_menu,
+                cx,
+            ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn avatar_tooltip_is_suppressed_while_player_is_active_or_menu_open(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        for (show_tooltip, expected) in [(true, Some("Profile menu")), (false, None)] {
+            let mut slot = None;
+            let handle = cx.open_window(size(px(1024.0), px(640.0)), |window, cx| {
+                let view = cx.new(|cx| AvatarHarness {
+                    profile: Profile::new(""),
+                    focus: cx.focus_handle(),
+                    open: !show_tooltip,
+                    show_tooltip,
+                });
+                slot = Some(view.clone());
+                Root::new(view, window, cx)
+            });
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                assert_eq!(
+                    window.find("header-profile-menu").description(),
+                    expected,
+                    "show_tooltip={show_tooltip}: avatar tooltip visibility"
+                );
+            })
+            .expect("render avatar tooltip test");
+        }
+    }
 }

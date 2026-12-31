@@ -13,6 +13,11 @@ use super::{
     TransportCapabilities, ab_marker_after_set,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlayerErrorAction {
+    PlayWithoutVpn,
+}
+
 /// Transport command emitted by the player controls (shell executes it).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PlayerCommand {
@@ -42,6 +47,7 @@ pub(crate) enum PlayerCommand {
     /// Retry loading/playing after a temporary failure (the error
     /// panel shown while `error_note` is set).
     Retry,
+    RequestPlayWithoutVpn,
     /// Show or hide the embedded subtitle track.
     ToggleSubtitles,
     /// Shift subtitle cues by this delta in seconds (the shell
@@ -274,6 +280,7 @@ pub struct PlayerUiState {
     /// while `can_embed` is still true. Distinct from `embed_note`:
     /// a temporary failure does not claim the media is unsupported.
     pub error_note: Option<String>,
+    pub(crate) error_action: Option<PlayerErrorAction>,
     /// Whether "Open in external player" may be shown at all:
     /// false in Integrated-player-only mode (no VLC offer anywhere),
     /// true otherwise. The failure-offer panel additionally requires
@@ -414,6 +421,7 @@ impl PlayerUiState {
             embed_note: None,
             fallback_reason: None,
             error_note: None,
+            error_action: None,
             external_allowed: true,
             chrome_progress: 1.0,
             playing: false,
@@ -503,6 +511,7 @@ impl PlayerUiState {
         self.external_allowed = offer;
         self.fallback_reason = if offer { reason } else { None };
         self.error_note = None;
+        self.error_action = None;
         self.buffering = false;
     }
 
@@ -608,7 +617,14 @@ impl PlayerUiState {
     /// again.
     pub fn clear_error_for_retry(&mut self) {
         self.error_note = None;
+        self.error_action = None;
         self.buffering = true;
+    }
+
+    #[must_use]
+    pub(crate) const fn play_without_vpn_offered(&self) -> bool {
+        self.error_note.is_some()
+            && matches!(self.error_action, Some(PlayerErrorAction::PlayWithoutVpn))
     }
 
     #[must_use]

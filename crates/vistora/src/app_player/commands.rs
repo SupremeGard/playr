@@ -159,6 +159,7 @@ enum PlayerCommandGroup {
     Back,
     Escape,
     Retry,
+    RequestPlayWithoutVpn,
     OpenExternal,
 }
 
@@ -275,6 +276,7 @@ impl PlayerCommandGroup {
             Cmd::Back => Self::Back,
             Cmd::Escape => Self::Escape,
             Cmd::Retry => Self::Retry,
+            Cmd::RequestPlayWithoutVpn => Self::RequestPlayWithoutVpn,
             Cmd::OpenExternal => Self::OpenExternal,
         })
     }
@@ -420,6 +422,9 @@ impl VistoraView {
                     self.player_ctl.ui.clear_error_for_retry();
                     self.player_ctl.backend.retry(cx);
                 }
+            }
+            PlayerCommandGroup::RequestPlayWithoutVpn => {
+                self.open_play_without_vpn_dialog(window, cx);
             }
             PlayerCommandGroup::OpenExternal => self.player_command_open_external(cx),
         }

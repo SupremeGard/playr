@@ -10,8 +10,8 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, Entity, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, Role, Size,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas, div, px,
-    rems,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas, deferred,
+    div, px, rems,
 };
 
 use crate::player_backend::MenuPresentation;
@@ -267,11 +267,8 @@ fn goto_time_dialog(
     let panel = goto_time_panel(state, input, on_command, cx);
     let backdrop = goto_time_backdrop(on_command);
     Some(
-        div()
-            .absolute()
-            .inset_0()
-            .child(backdrop)
-            .child(
+        deferred(
+            div().absolute().inset_0().child(backdrop).child(
                 div()
                     .absolute()
                     .inset_0()
@@ -280,8 +277,10 @@ fn goto_time_dialog(
                     .justify_center()
                     .px_4()
                     .child(panel),
-            )
-            .into_any_element(),
+            ),
+        )
+        .with_priority(2)
+        .into_any_element(),
     )
 }
 
@@ -312,15 +311,18 @@ fn feedback_banner(state: &PlayerUiState, cx: &mut App) -> Option<AnyElement> {
         None => pill.into_any_element(),
     };
     Some(
-        div()
-            .absolute()
-            .top(rems(0.75))
-            .left_0()
-            .right_0()
-            .flex()
-            .justify_center()
-            .child(pill)
-            .into_any_element(),
+        deferred(
+            div()
+                .absolute()
+                .top(rems(0.75))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(pill),
+        )
+        .with_priority(1)
+        .into_any_element(),
     )
 }
 
@@ -392,9 +394,14 @@ fn video_area(
             );
         video = video.child(surface);
         if let Some(note) = &state.error_note {
-            video = video.child(temporary_error_panel(note, on_command, cx));
+            video = video.child(deferred(temporary_error_panel(
+                note,
+                state.error_action,
+                on_command,
+                cx,
+            )));
         } else if state.buffering {
-            video = video.child(buffering_indicator(cx));
+            video = video.child(deferred(buffering_indicator(cx)));
         }
     } else {
         video = video.child(
@@ -407,7 +414,7 @@ fn video_area(
                 .overflow_hidden()
                 .child(video_slot),
         );
-        video = video.child(not_embeddable(state, on_command, cx));
+        video = video.child(deferred(not_embeddable(state, on_command, cx)));
     }
     if let Some(feedback) = feedback_banner(state, cx) {
         video = video.child(feedback);
