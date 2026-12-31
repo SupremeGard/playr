@@ -3,7 +3,7 @@
 - Commit: `e1da4b866bda195ae82c8f123efd8f253d36608c` (`e1da4b8`)
 - Date: 2026-12-31 (UTC)
 - Scope: baseline only. No Rust source or test code changed, no commit, no push.
-- Audit reports copied into this folder: `ui-components.md`, `layout-styling.md`, `state-tasks.md`, `tests-formatting.md`.
+- Raw audit report copies were pruned under the approved evidence-retention pass. This folder retains `baseline.md` and `command-results.tsv`.
 
 ## Environment
 
@@ -114,5 +114,5 @@ Screenshots live in `/tmp/opencode/reusability-baseline/screenshots/`. Each imag
 ## Cleanup and repository state
 
 - Stopped only this run's Xvfb and Vistora processes on display `:121`; removed `/tmp/.X121-lock` and `/tmp/.X11-unix/X121`. Existing `:0` was left untouched.
-- No Rust source or test changes. Only files added under `docs/maintainability/evidence/reusability-stage0/`: four copied audit reports, `command-results.tsv`, and this `baseline.md`. Pre-existing untracked `temp/` remains untouched.
+- No Rust source or test changes. Only files added under `docs/maintainability/evidence/reusability-stage0/`: four copied audit reports, `command-results.tsv`, and this `baseline.md`. The approved evidence-retention pass later pruned the four copied audit reports. Pre-existing untracked `temp/` remains untouched.
 - `git diff --check` exited 0; no tracked files modified. No commit or push.

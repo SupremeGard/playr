@@ -2,18 +2,27 @@
 
 - Plan: `temp/files/VISTORA_full_fix_plan.md`
 - Base commit: `e1da4b8` (`e1da4b866bda195ae82c8f123efd8f253d36608c`)
-- Final commit: `4dd756c` (`4dd756cd4f2213a300124eb4f6e30687115770a8`)
+- Final commit in the reported range: `4dd756c` (`4dd756cd4f2213a300124eb4f6e30687115770a8`)
 - Date: 2026-12-31
-- Range: 39 commits in `e1da4b8..HEAD`
+- Range: 39 commits in `e1da4b8..4dd756c`
 - Report status: new evidence file only. No source or test edits, commits, or pushes were made for this report. The working tree retains the new report and the pre-existing untracked `temp/` directory.
 
 This report covers the completed work through Stage 8 and the release-safety items that do not need an owner decision. It records the final verification results, blocked owner decisions, intentionally skipped work, pre-existing open issues, and untested screens and platforms. Optional Stages 9 to 12 were not started.
 
+## Post-completion audit
+
+Two reverts landed after this report:
+
+- `c2abfeb` reverts `d0df5a3`, titled `refactor(vistora): type video framing rows`. The revert keeps adapted behavior tests for framing-default values and GPUI framing-row labels, values, selection, and commands.
+- `5ed5063` reverts `8de9ba5`, titled `refactor(vistora): centralize download status application`. It restores the pre-refactor `poll.rs` status logic, removes `EntryStatusUpdate`, `EntryStatusOutcome`, and `DownloadsState::apply_entry_status_progress`, and keeps the Stage 7 unprotected-registry helpers and callers.
+
+The Stage 2 and Stage 5 rows below mark the reverted items. The commit and line counts cover `e1da4b8..4dd756c`, and the verification results were measured at `9d95128` and `4dd756c`, before the reverts. The evidence retention pass pruned the raw Stage 0 audit copies and the Stage 1 to Stage 6 evidence files. This report records no verification run after the reverts or the retention pass.
+
 ## Commit and line counts
 
-Stage totals sum `git show --numstat --format= <commits>` for the commits in each stage group. The range total comes from `git diff --shortstat e1da4b8..HEAD` and `git diff --numstat e1da4b8..HEAD`.
+Stage totals sum `git show --numstat --format= <commits>` for the commits in each stage group. The range total comes from `git diff --shortstat e1da4b8..4dd756c` and `git diff --numstat e1da4b8..4dd756c`.
 
-The path split follows numstat paths. "Docs" means paths under `docs/`. "Test paths" includes `tests/` directories, `tests.rs`, `test_support.rs`, `_tests.rs`, and `test_*.rs`. "Other source" covers remaining source paths, including inline `#[cfg(test)]` modules added inside production files. It is a path-based count, not an exact production and test line split. Stage evidence files give exact splits for individual items. In Stage 8, rem radii production added 19 and removed 22 for net `-3`, and tests added 173 and removed 5 for net `+168`. Episode skeleton production added 79 and removed 28 for net `+51`, and tests added 429 and removed 10 for net `+419`. Grid pitch production added 133 and removed 31 for net `+102`, including a theme token test block, and test files added 164 and removed 8 for net `+156`. Page padding production added 158 and removed 82 for net `+76`, and test files added 87 and removed 22 for net `+65`.
+The path split follows numstat paths. "Docs" means paths under `docs/`. "Test paths" includes `tests/` directories, `tests.rs`, `test_support.rs`, `_tests.rs`, and `test_*.rs`. "Other source" covers remaining source paths, including inline `#[cfg(test)]` modules added inside production files. It is a path-based count, not an exact production and test line split. Retained Stage 7 and Stage 8 evidence files give exact splits for their items. In Stage 8, rem radii production added 19 and removed 22 for net `-3`, and tests added 173 and removed 5 for net `+168`. Episode skeleton production added 79 and removed 28 for net `+51`, and tests added 429 and removed 10 for net `+419`. Grid pitch production added 133 and removed 31 for net `+102`, including a theme token test block, and test files added 164 and removed 8 for net `+156`. Page padding production added 158 and removed 82 for net `+76`, and test files added 87 and removed 22 for net `+65`.
 
 | Stage | Added | Removed | Net | Docs added | Test paths added, removed | Other source added, removed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -28,15 +37,15 @@ The path split follows numstat paths. "Docs" means paths under `docs/`. "Test pa
 | Stage 7 | 1,309 | 198 | +1,111 | 365 | +682, -18 | +262, -180 |
 | Stage 8 | 2,017 | 236 | +1,781 | 525 | +475, -37 | +1,017, -199 |
 | Sum of per-commit numstat | 17,492 | 4,630 | +12,862 | 7,021 | +4,351, -1,021 | +6,120, -3,609 |
-| Range diff `e1da4b8..HEAD` | 17,324 | 4,462 | +12,862 | 7,021 | +4,320, -990 | +5,983, -3,472 |
+| Range diff `e1da4b8..4dd756c` | 17,324 | 4,462 | +12,862 | 7,021 | +4,320, -990 | +5,983, -3,472 |
 
 The range diff covers 218 files. The 168-line difference between the summed per-commit additions and removals and the range diff comes from intermediate edits that were later changed or removed within the range. Both calculations give the same net change of `+12,862` lines. Documentation and evidence files under `docs/` account for 7,021 added lines, so the code and test net change is much smaller than the total. Many commits add tests, and Stage 8 adds large regression test blocks to production files, so net production lines are smaller than the path-based "Other source" column suggests.
 
 Regenerate the totals with:
 
 ```sh
-git diff --shortstat e1da4b8..HEAD
-git diff --numstat e1da4b8..HEAD
+git diff --shortstat e1da4b8..4dd756c
+git diff --numstat e1da4b8..4dd756c
 git show --numstat --format= <stage commits from the table below>
 ```
 
@@ -44,16 +53,16 @@ git show --numstat --format= <stage commits from the table below>
 
 | Group | Commits | Outcome | Evidence |
 | --- | --- | --- | --- |
-| Stage 0 | `3233b89` | Recorded baseline commands, test counts, existing failures, copied audit reports, and real-window screenshots. No source changes. | `docs/maintainability/evidence/reusability-stage0/baseline.md` |
+| Stage 0 | `3233b89` | Recorded baseline commands, test counts, existing failures, and real-window screenshots. No source changes. Raw audit report copies were pruned under the approved evidence-retention pass. | `docs/maintainability/evidence/reusability-stage0/baseline.md` |
 | Release safety and format fix | `4a105a1`, `e985667` | Added `SAFETY` comments and enabled `clippy::undocumented_unsafe_blocks`. Fixed `format_download_bytes` rounding carry so values promote at KB, MB, GB, and TB boundaries. | `release-safety-unsafe.md`, `format-download-bytes.md` |
-| Stage 1 | `58fea19`, `6ce39ce`, `d7a0aa9`, `972d03b`, `72f2a9d` | Test-only reuse: shared catalog fixtures, merged e2e `ui_helpers` into `support.rs`, reused e2e serve and back hooks, shared app test helpers, consolidated library and download fixtures. | `stage1-*.md` |
-| Stage 2 | `1d5792a`, `6e27825`, `6560abf`, `8de9ba5`, `b0e1cce`, `cff8d89` | Shared settings action handlers and seeding cycle, video adjustments, history page renderer, download status application, text and plural helpers, and player track descriptors. | `stage2-*.md` |
-| Stage 3 | `7c0cecd`, `635bc08`, `efe172b`, `e3ff1f5`, `f7d97a6` | Shared panel surfaces, player menu notes and rows, rail note and episode wrappers, eyebrow and heading helpers, settings row shell, and download dialog cards and error line. | `stage3-*.md` |
-| Stage 4 | `27f37e9`, `6f2188b`, `6a240f1`, `3a203d6`, `d806175` | Typed settings sections, player menu metadata and rows, download action presentation and badge geometry, page-equality navigation and typed profile menu links, watchlist tabs, explore filter toggle, and state region. | `stage4-*.md` |
-| Stage 5 | `12ed76c`, `7c3d142`, `d0df5a3`, `8888322` | Shared layout geometry tokens, named overlay geometry, and typed video framing rows. Evaluated the shared cover helper and skipped it because collection and page chrome covers differ in layout and fallback behavior. | `stage5-*.md` |
-| Stage 6 | `336c44e`, `e3bd02d`, `d675a3a` | Shared idle player state construction, added `lock_running()` in the download runtime, and shared profile mutation tasks. | `stage6-*.md` |
-| Stage 7 | `4687f67`, `8f845bd` | Shared named profile containment check and No-VPN policy predicates. | `stage7-*.md` |
-| Stage 8 | `9c45e6c`, `365c131`, `7d111bd`, `ec1debc`, `9d95128`, `4dd756c` | Rem-based radius scaling, episode skeleton geometry, grid pitch correction, download runtime deferred waker crash fix, responsive page padding, and feature gating for two test-only imports. Final radius, pill, and popover unification remains pending design approval. | `stage8-*.md`, `download-waker-crash-fix.md` |
+| Stage 1 | `58fea19`, `6ce39ce`, `d7a0aa9`, `972d03b`, `72f2a9d` | Test-only reuse: shared catalog fixtures, merged e2e `ui_helpers` into `support.rs`, reused e2e serve and back hooks, shared app test helpers, consolidated library and download fixtures. | Commits in this row |
+| Stage 2 | `1d5792a`, `6e27825`, `6560abf`, `8de9ba5`, `b0e1cce`, `cff8d89` | Shared settings action handlers and seeding cycle, video adjustments, history page renderer, text and plural helpers, and player track descriptors. The `8de9ba5` download status application commit was reverted by `5ed5063`. | Commits in this row and revert `5ed5063` |
+| Stage 3 | `7c0cecd`, `635bc08`, `efe172b`, `e3ff1f5`, `f7d97a6` | Shared panel surfaces, player menu notes and rows, rail note and episode wrappers, eyebrow and heading helpers, settings row shell, and download dialog cards and error line. | Commits in this row |
+| Stage 4 | `27f37e9`, `6f2188b`, `6a240f1`, `3a203d6`, `d806175` | Typed settings sections, player menu metadata and rows, download action presentation and badge geometry, page-equality navigation and typed profile menu links, watchlist tabs, explore filter toggle, and state region. | Commits in this row |
+| Stage 5 | `12ed76c`, `7c3d142`, `d0df5a3`, `8888322` | Shared layout geometry tokens and named overlay geometry. Evaluated the shared cover helper and skipped it because collection and page chrome covers differ in layout and fallback behavior. The `d0df5a3` typed video framing rows commit was reverted by `c2abfeb`. | Commits in this row and revert `c2abfeb` |
+| Stage 6 | `336c44e`, `e3bd02d`, `d675a3a` | Shared idle player state construction, added `lock_running()` in the download runtime, and shared profile mutation tasks. | Commits in this row |
+| Stage 7 | `4687f67`, `8f845bd` | Shared named profile containment check and No-VPN policy predicates. | `stage7-profile-containment.md`, `stage7-no-vpn-predicates.md` |
+| Stage 8 | `9c45e6c`, `365c131`, `7d111bd`, `ec1debc`, `9d95128`, `4dd756c` | Rem-based radius scaling, episode skeleton geometry, grid pitch correction, download runtime deferred waker crash fix, responsive page padding, and feature gating for two test-only imports. Final radius, pill, and popover unification remains pending design approval. | `stage8-episode-skeleton.md`, `stage8-grid-pitch.md`, `stage8-page-padding.md`, `stage8-rem-radii.md`, `download-waker-crash-fix.md` |
 
 ## Final verification
 
@@ -123,13 +132,13 @@ The other release-safety item is complete: `4a105a1` added `SAFETY` comments at 
 
 ## Untested screens and platforms
 
-- Native Wayland `GpuiPanel` real-window panels and overlays: the Stage 0 real-window captures and most stage captures used the default WebView fallback with `PLAYR_VISTORA_NATIVE_PLAYER=0`. Native-player suites ran under Xvfb. The Stage 5 video framing rows were captured with `native-player` builds under Xvfb, not on Wayland.
+- Native Wayland `GpuiPanel` real-window panels and overlays: the Stage 0 real-window captures and most stage captures used the default WebView fallback with `PLAYR_VISTORA_NATIVE_PLAYER=0`. Native-player suites ran under Xvfb. The Stage 5 video framing rows were captured with `native-player` builds under Xvfb, not on Wayland. `c2abfeb` later reverted them.
 - OS fullscreen and platform window chrome: Xvfb has no window manager, so these were not captured.
 - PIN gate and PIN after restart: real-window captures used no protected profile. Automated tests cover these flows only.
 - Real-window text zoom at 125% and 150%: not captured. Real-window screenshots cover 100% scale. Rem and geometry behavior at 150% is covered by GPUI construction and geometry tests at 390, 626, 820, 1280, and 1440 widths.
 - 820px width: Stage 8 grid, pitch, and padding captures include 820x1035. Earlier stage captures mostly use 1440x960 and 390x844, so 820px remains untested for most other screens and panels.
-- Screenshot gaps recorded in stage evidence files: loading skeleton states, below-the-fold settings panels, some player menu panels, the shortcuts overlay, the notifications popover, the narrow go-to dialog, separate 1280px captures, and non-default themes. These paths have automated coverage where noted in the stage files.
+- Screenshot gaps recorded during the plan: loading skeleton states, below-the-fold settings panels, some player menu panels, the shortcuts overlay, the notifications popover, the narrow go-to dialog, separate 1280px captures, and non-default themes. These paths have automated coverage where the plan recorded it.
 - macOS and Windows: not built, tested, or captured. The platform-specific unsafe blocks in `playback_awake.rs` were not compiled here.
 - Other matrix gaps: MSRV 1.100 checks, release builds, GitHub Actions runs, Lua VLC packaging tests, and live-network features were not run. The ignored live-network Wikipedia test stays ignored.
-- Post-fix full matrix: not rerun after `4dd756c`. Only the targeted gates and focused test filters listed above ran.
+- Post-fix full matrix: not rerun after `4dd756c` or the later reverts `c2abfeb` and `5ed5063`. Only the targeted gates and focused test filters listed above ran.
 - Optional Stages 9 to 12 and the final Stage 8 radius, pill, and popover unification were not started or verified.
