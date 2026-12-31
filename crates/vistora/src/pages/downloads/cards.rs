@@ -120,8 +120,23 @@ fn progress_bar(entry_id: &str, percent: u8, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-fn download_artwork(entry: &DownloadEntry, cx: &mut App) -> AnyElement {
+pub(super) fn play_action(entry: &DownloadEntry) -> Option<DownloadAction> {
+    status_actions(entry)
+        .into_iter()
+        .find(|action| matches!(action, DownloadAction::Play(_)))
+}
+
+pub(super) fn below_card_actions(entry: &DownloadEntry) -> Vec<DownloadAction> {
+    status_actions(entry)
+        .into_iter()
+        .filter(|action| !matches!(action, DownloadAction::Play(_)))
+        .collect()
+}
+
+fn download_artwork(entry: &DownloadEntry, on_action: &ActionHandler, cx: &mut App) -> AnyElement {
     let mut artwork = div()
+        .id(format!("download-artwork-{}", entry.id))
+        .test_support()
         .relative()
         .w_full()
         .h(rems(POSTER_WIDTH_REMS * POSTER_HEIGHT_FACTOR))
@@ -138,7 +153,30 @@ fn download_artwork(entry: &DownloadEntry, cx: &mut App) -> AnyElement {
     if let Some(percent) = progress_percent_for_status(&entry.status) {
         artwork = artwork.child(progress_bar(&entry.id, percent, cx));
     }
-    artwork.child(status_badge(entry, cx)).into_any_element()
+    artwork = artwork.child(status_badge(entry, cx));
+    if let Some(action) = play_action(entry) {
+        artwork = artwork.child(card_play_button(entry, action, on_action, cx));
+    }
+    artwork.into_any_element()
+}
+
+fn card_play_button(
+    entry: &DownloadEntry,
+    action: DownloadAction,
+    on_action: &ActionHandler,
+    cx: &mut App,
+) -> AnyElement {
+    div()
+        .id(format!("download-play-overlay-{}", entry.id))
+        .test_support()
+        .absolute()
+        .bottom(rems(0.5))
+        .left(rems(0.5))
+        .rounded(rems(RADIUS_PILL_REMS))
+        .bg(cx.theme().background.alpha(OVERLAY_BACKDROP_ALPHA))
+        .p(rems(0.1875))
+        .child(action_button(&entry.id, action, on_action, cx))
+        .into_any_element()
 }
 
 fn progress_percent_for_status(status: &DownloadStatus) -> Option<u8> {
@@ -311,7 +349,7 @@ fn action_buttons(entry: &DownloadEntry, on_action: &ActionHandler, cx: &mut App
         .items_center()
         .gap(rems(0.375))
         .min_h(rems(1.75));
-    for action in status_actions(entry) {
+    for action in below_card_actions(entry) {
         row = row.child(action_button(&entry.id, action, on_action, cx));
     }
     row.into_any_element()
@@ -465,7 +503,7 @@ pub(super) fn download_card(
         .flex_shrink_0()
         .min_w_0()
         .gap(rems(0.5))
-        .child(download_artwork(entry, cx))
+        .child(download_artwork(entry, on_action, cx))
         .child(download_caption(
             entry,
             status_line,

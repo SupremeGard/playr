@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::cards::status_actions;
+use super::cards::{below_card_actions, play_action, status_actions};
 use super::formatting::{
     bounded_display, clamp_percent, format_download_bytes, format_speed, share_status_text,
     status_text,
@@ -269,9 +269,222 @@ fn completed_torrent_actions_include_export_and_safe_remove() {
     assert!(actions.contains(&DownloadAction::RequestRemove("done1".to_string())));
 }
 
+fn download_entry(id: &str, kind: DownloadKind, status: DownloadStatus) -> DownloadEntry {
+    DownloadEntry {
+        id: id.to_string(),
+        title: format!("Title {id}"),
+        origin: DownloadOrigin::Title {
+            query: "Test query".to_string(),
+        },
+        kind,
+        season: None,
+        episode: None,
+        episode_label: None,
+        poster_path: None,
+        folder: PathBuf::from("/tmp/downloads").join(id),
+        status,
+        session: crate::services::downloads_service::TorrentSessionMeta::default(),
+        seeding_prompt: false,
+    }
+}
+
+#[test]
+fn card_play_overlay_owns_play_action_and_leaves_secondary_actions_below() {
+    let completed_torrent = download_entry(
+        "done1",
+        DownloadKind::Torrent,
+        DownloadStatus::Completed {
+            path: PathBuf::from("/tmp/downloads/done1/Movie.mkv"),
+        },
+    );
+    assert_eq!(
+        play_action(&completed_torrent),
+        Some(DownloadAction::Play("done1".to_string()))
+    );
+    assert_eq!(
+        below_card_actions(&completed_torrent),
+        vec![
+            DownloadAction::ExportTorrent("done1".to_string()),
+            DownloadAction::RequestRemove("done1".to_string()),
+        ]
+    );
+
+    let completed_link = download_entry(
+        "done2",
+        DownloadKind::Link,
+        DownloadStatus::Completed {
+            path: PathBuf::from("/tmp/downloads/done2/Movie.mp4"),
+        },
+    );
+    assert_eq!(
+        play_action(&completed_link),
+        Some(DownloadAction::Play("done2".to_string()))
+    );
+    assert_eq!(
+        below_card_actions(&completed_link),
+        vec![DownloadAction::RequestRemove("done2".to_string())]
+    );
+
+    let seeding = download_entry(
+        "seed1",
+        DownloadKind::Torrent,
+        DownloadStatus::Seeding {
+            path: PathBuf::from("/tmp/downloads/seed1/Movie.mkv"),
+            total_bytes: 100,
+            uploaded_bytes: 10,
+            upload_bps: 5,
+            peers: Some(1),
+        },
+    );
+    assert_eq!(
+        play_action(&seeding),
+        Some(DownloadAction::Play("seed1".to_string()))
+    );
+    assert_eq!(
+        below_card_actions(&seeding),
+        vec![
+            DownloadAction::Pause("seed1".to_string()),
+            DownloadAction::ExportTorrent("seed1".to_string()),
+            DownloadAction::RequestRemove("seed1".to_string()),
+        ]
+    );
+
+    let paused = download_entry(
+        "pause1",
+        DownloadKind::Link,
+        DownloadStatus::Paused {
+            progress_bytes: 1,
+            total_bytes: 2,
+        },
+    );
+    assert_eq!(play_action(&paused), None);
+    assert_eq!(below_card_actions(&paused), status_actions(&paused));
+
+    let failed = download_entry(
+        "fail1",
+        DownloadKind::Torrent,
+        DownloadStatus::Failed {
+            message: "VPN not detected".to_string(),
+        },
+    );
+    assert_eq!(play_action(&failed), None);
+    assert_eq!(below_card_actions(&failed), status_actions(&failed));
+}
+
 #[test]
 fn bounded_display_collapses_whitespace_and_truncates() {
     assert_eq!(bounded_display("  a\n b  ", 10), "a b");
     assert_eq!(bounded_display("0123456789abcdef", 8), "0123456…");
     assert_eq!(bounded_display("short", 10), "short");
+}
+
+#[cfg(feature = "vistora-tests")]
+fn visible_bounds(window: &gpui_kit::Window, id: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
+
+    let element_id = gpui_kit::ElementId::from(id.to_owned());
+    window
+        .find_all(element_id.clone())
+        .into_iter()
+        .find(ElementSnapshot::visible)
+        .unwrap_or_else(|| panic!("no visible element with id {id:?}"))
+        .bounds()
+}
+
+#[cfg(feature = "vistora-tests")]
+fn assert_play_on_artwork(window: &gpui_kit::Window, id: &str) {
+    use gpui_kit::test::TestWindowExt as _;
+
+    let artwork = visible_bounds(window, &format!("download-artwork-{id}"));
+    let play = visible_bounds(window, &format!("download-play-{id}"));
+    let overlay = visible_bounds(window, &format!("download-play-overlay-{id}"));
+    for (name, bounds) in [("play", play), ("overlay", overlay)] {
+        assert!(
+            bounds.left() >= artwork.left()
+                && bounds.right() <= artwork.right()
+                && bounds.top() >= artwork.top()
+                && bounds.bottom() <= artwork.bottom(),
+            "{name} must sit inside the poster card: {name}={bounds:?} artwork={artwork:?}"
+        );
+    }
+    let play_id = gpui_kit::ElementId::from(format!("download-play-{id}"));
+    assert_eq!(
+        window
+            .find_all(play_id.clone())
+            .iter()
+            .filter(|snapshot| snapshot.visible())
+            .count(),
+        1,
+        "exactly one Play action renders for {id}"
+    );
+    assert_eq!(
+        window
+            .try_find(play_id)
+            .and_then(|snapshot| snapshot.label().map(str::to_owned)),
+        Some("Play".to_string()),
+        "the on-card Play control keeps its accessible name"
+    );
+    let export = visible_bounds(window, &format!("download-export-{id}"));
+    assert!(
+        export.top() >= artwork.bottom(),
+        "secondary export action stays below the artwork: export={export:?} artwork={artwork:?}"
+    );
+    let remove = visible_bounds(window, &format!("download-remove-{id}"));
+    assert!(
+        remove.top() >= artwork.bottom(),
+        "secondary remove action stays below the artwork: remove={remove:?} artwork={artwork:?}"
+    );
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn completed_download_play_button_sits_on_card_at_desktop_and_narrow_widths(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, px, size};
+
+    use crate::app_profiles::test_support::open_shell;
+    use crate::navigation::Page;
+
+    let harness = open_shell(cx);
+    let folder = harness.state_root().join("downloads").join("done1");
+    std::fs::create_dir_all(&folder).expect("create download folder");
+    let file = folder.join("Movie.mkv");
+    std::fs::write(&file, b"video").expect("write completed download");
+    let entry = DownloadEntry {
+        id: "done1".to_string(),
+        title: "Downloaded Film".to_string(),
+        origin: DownloadOrigin::Title {
+            query: "Downloaded Film".to_string(),
+        },
+        kind: DownloadKind::Torrent,
+        season: None,
+        episode: None,
+        episode_label: None,
+        poster_path: None,
+        folder,
+        status: DownloadStatus::Completed { path: file },
+        session: crate::services::downloads_service::TorrentSessionMeta::default(),
+        seeding_prompt: false,
+    };
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.page = Page::Downloads;
+            view.downloads_ctl.insert_entry(entry);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_play_on_artwork(window, "done1");
+    })
+    .expect("render desktop downloads");
+    cx.simulate_window_resize(harness.handle.into(), size(px(390.), px(900.)));
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_play_on_artwork(window, "done1");
+    })
+    .expect("render narrow downloads");
 }
