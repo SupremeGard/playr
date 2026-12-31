@@ -5,8 +5,8 @@ use vistora::test_api::{Page, VistoraView};
 use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
-    assert_id_visible, click_expect_page, click_id, element_label, focused_snapshot,
-    open_shell_window, tab_until_focused_label,
+    assert_id_visible, click_expect_page, click_id, element_bounds, element_label,
+    focused_snapshot, open_shell_window, tab_until_focused_label,
 };
 
 #[gpui_kit::test]
@@ -80,18 +80,51 @@ fn avatar_menu_destinations_flow(window: &mut Window, view: &Entity<VistoraView>
         !view.read(cx).profile_menu_is_open(),
         "escape closes avatar menu"
     );
-    for (item, page) in [
-        ("profile-menu-activity", Page::Statistics),
-        ("profile-menu-continue", Page::ContinueWatching),
-        ("profile-menu-history", Page::History),
-        ("profile-menu-library", Page::Library),
-        ("profile-menu-settings", Page::Settings),
-        ("profile-menu-switch", Page::Settings),
+    click_id(window, cx, "header-profile-menu");
+    window.render_frame(cx);
+    let menu_ids = [
+        "profile-menu-activity",
+        "profile-menu-continue",
+        "profile-menu-history",
+        "profile-menu-library",
+        "header-notifications",
+        "profile-menu-settings",
+        "profile-menu-switch",
+    ];
+    let tops: Vec<_> = menu_ids
+        .iter()
+        .map(|id| element_bounds(window, id).top())
+        .collect();
+    assert!(
+        tops.windows(2).all(|pair| pair[0] < pair[1]),
+        "profile menu keeps its exact top-to-bottom order: {tops:?}"
+    );
+    window.press("escape", cx);
+    for (item, label, page) in [
+        (
+            "profile-menu-activity",
+            "Activity and stats",
+            Page::Statistics,
+        ),
+        (
+            "profile-menu-continue",
+            "Continue watching",
+            Page::ContinueWatching,
+        ),
+        ("profile-menu-history", "History", Page::History),
+        ("profile-menu-library", "Local library", Page::Library),
+        ("profile-menu-settings", "My settings", Page::Settings),
+        ("profile-menu-switch", "Switch profile", Page::Settings),
     ] {
         click_id(window, cx, "header-profile-menu");
         window.render_frame(cx);
         assert_id_visible(window, "profile-menu-panel", "profile menu panel");
         assert_id_visible(window, item, "profile menu item");
+        assert_eq!(
+            element_label(window, item).as_deref(),
+            Some(label),
+            "{item} keeps its accessible label"
+        );
         click_expect_page(window, view, cx, item, page);
         assert!(
             !view.read(cx).profile_menu_is_open(),
@@ -102,6 +135,12 @@ fn avatar_menu_destinations_flow(window: &mut Window, view: &Entity<VistoraView>
 
 fn notifications_empty_flow(window: &mut Window, view: &Entity<VistoraView>, cx: &mut App) {
     click_id(window, cx, "header-profile-menu");
+    window.render_frame(cx);
+    assert_eq!(
+        element_label(window, "header-notifications").as_deref(),
+        Some("Notifications"),
+        "notifications entry keeps its accessible label"
+    );
     click_id(window, cx, "header-notifications");
     assert!(view.read(cx).notifications_is_open());
     assert!(!view.read(cx).profile_menu_is_open());
