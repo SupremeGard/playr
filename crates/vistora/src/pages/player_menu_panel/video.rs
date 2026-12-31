@@ -532,14 +532,16 @@ mod tests {
     use gpui_kit::{AppContext as _, Context, IntoElement, Render, Size, px};
 
     use crate::services::playback::player_preferences::VideoAdjustments;
+    use crate::state::player_ui_state::PlayerMenuVideo;
     #[cfg(feature = "vistora-tests")]
-    use crate::state::player_ui_state::PlayerMenuModel;
     use crate::state::player_ui_state::{
-        AspectRatio, CropPreset, FlipMode, PlayerMenuVideo, Rotation, ZoomMode,
+        AspectRatio, CropPreset, FlipMode, PlayerMenuModel, Rotation, ZoomMode,
     };
 
+    #[cfg(feature = "vistora-tests")]
     use super::*;
 
+    #[cfg(feature = "vistora-tests")]
     fn framing_video() -> PlayerMenuVideo {
         PlayerMenuVideo::from_adjustments(
             &VideoAdjustments {
