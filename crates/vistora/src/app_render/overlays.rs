@@ -15,7 +15,7 @@ use super::super::components;
 use super::super::components::controls::{ToastKind, popover_panel, status_toast};
 use super::super::navigation::Page;
 use super::super::pages;
-use super::super::theme::{NOTIFICATIONS_PANEL_WIDTH_REMS, is_narrow};
+use super::super::theme::NOTIFICATIONS_PANEL_WIDTH_REMS;
 use super::{HeaderOverlayInputs, HeaderOverlays};
 
 impl VistoraView {
@@ -25,24 +25,19 @@ impl VistoraView {
         window: &Window,
         cx: &mut App,
     ) -> HeaderOverlays {
-        let show_captions = !cx.platform_info().is_mac() && !is_narrow(inputs.viewport_width);
         let font_size_px = cx.theme().font_size.as_f32();
+        let layout = components::topbar::header_layout(
+            window,
+            inputs.viewport_width,
+            font_size_px,
+            !cx.platform_info().is_mac(),
+            inputs.no_vpn,
+        );
         let header_height = px(components::topbar::HEADER_HEIGHT_PX);
         let search_top = px(components::topbar::search_panel_top_px());
-        let (search_width_px, search_right_px) = components::topbar::search_panel_metrics_px(
-            window,
-            inputs.viewport_width,
-            font_size_px,
-            show_captions,
-            inputs.no_vpn,
-        );
-        let profile_right_px = components::topbar::profile_menu_right_px(
-            window,
-            inputs.viewport_width,
-            font_size_px,
-            show_captions,
-            inputs.no_vpn,
-        );
+        let (search_width_px, search_right_px) =
+            layout.search_panel_metrics_px(inputs.viewport_width);
+        let profile_right_px = layout.profile_right_px;
         let search = (inputs.show_overlays && inputs.search_focused && self.page != Page::Player)
             .then(|| {
                 div()
@@ -186,15 +181,15 @@ impl VistoraView {
         window: &Window,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let show_captions = !cx.platform_info().is_mac() && !is_narrow(viewport_width);
         let font_size_px = cx.theme().font_size.as_f32();
-        let (search_width_px, search_right_px) = components::topbar::search_panel_metrics_px(
+        let layout = components::topbar::header_layout(
             window,
             viewport_width,
             font_size_px,
-            show_captions,
+            !cx.platform_info().is_mac(),
             self.no_vpn_indicator_visible(),
         );
+        let (search_width_px, search_right_px) = layout.search_panel_metrics_px(viewport_width);
         h_flex()
             .w_full()
             .flex_shrink_0()

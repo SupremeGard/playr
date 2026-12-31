@@ -368,7 +368,14 @@ impl Render for VistoraView {
         };
         let viewport_width = window.viewport_size().width.as_f32();
         let viewport_height = window.viewport_size().height.as_f32();
-        let narrow = super::theme::is_narrow(viewport_width);
+        let narrow = components::topbar::header_layout(
+            window,
+            viewport_width,
+            cx.theme().font_size.as_f32(),
+            !cx.platform_info().is_mac(),
+            self.no_vpn_indicator_visible(),
+        )
+        .narrow;
         let padding_rems = super::theme::page_padding_rems(viewport_width);
         let search_focused =
             !pin_gate_active && !fullscreen_player && self.header_search_focused(window, cx);

@@ -494,14 +494,9 @@ fn assert_header_wordmark_unclipped(window: &Window, label: &str) {
     );
 }
 
-fn assert_header_nav_fits_and_clicks(
-    harness: &ShellHarness,
-    window: &mut Window,
-    cx: &mut gpui_kit::App,
-    label: &str,
-) {
+fn assert_header_nav_links_within_nav(window: &Window, label: &str) {
     let nav = visible_bounds(window, "header-nav", label);
-    for (id, page) in HEADER_NAV_LINKS {
+    for (id, _) in HEADER_NAV_LINKS {
         let bounds = visible_bounds(window, id, label);
         assert!(
             bounds.left() >= nav.left() - px(0.5)
@@ -510,6 +505,20 @@ fn assert_header_nav_fits_and_clicks(
                 && bounds.bottom() <= nav.bottom() + px(0.5),
             "{label}: {id} must stay inside header nav bounds: nav={nav:?}, item={bounds:?}"
         );
+    }
+}
+
+fn assert_header_nav_fits_and_clicks(
+    harness: &ShellHarness,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+    label: &str,
+) {
+    assert_header_nav_links_within_nav(window, label);
+    let baseline_sizes: [gpui_kit::Size<Pixels>; HEADER_NAV_LINKS.len()] =
+        std::array::from_fn(|index| visible_bounds(window, HEADER_NAV_LINKS[index].0, label).size);
+    for (id, page) in HEADER_NAV_LINKS {
+        let bounds = visible_bounds(window, id, label);
         assert!(
             bounds.size.width >= px(43.5) && bounds.size.height >= px(43.5),
             "{label}: {id} hit target must be at least 44x44 px, got {:?}",
@@ -522,6 +531,16 @@ fn assert_header_nav_fits_and_clicks(
             page,
             "{label}: clicking {id} navigates"
         );
+        assert_header_nav_links_within_nav(window, label);
+        for (index, (other_id, _)) in HEADER_NAV_LINKS.iter().enumerate() {
+            let size = visible_bounds(window, other_id, label).size;
+            assert!(
+                (size.width - baseline_sizes[index].width).abs() <= px(0.5)
+                    && (size.height - baseline_sizes[index].height).abs() <= px(0.5),
+                "{label}: active tab changed {other_id} width/height: before={:?}, after={size:?}",
+                baseline_sizes[index]
+            );
+        }
     }
 }
 
@@ -594,6 +613,131 @@ fn header_nav_links_stay_fit_and_clickable_at_text_scales(cx: &mut TestAppContex
             assert_header_nav_fits_and_clicks(&harness, window, cx, &label);
         })
         .expect("scaled header geometry");
+    }
+    set_text_scale(&harness, cx, 100);
+}
+
+#[gpui_kit::test]
+fn header_nav_links_fit_and_click_at_compact_desktop_widths(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let cases = [
+        (960.0_f32, true),
+        (940.0, true),
+        (900.0, true),
+        (820.0, false),
+        (820.0, true),
+    ];
+    for (width, no_vpn) in cases {
+        cx.simulate_window_resize(harness.handle.into(), gpui_kit::size(px(width), px(800.)));
+        set_header_no_vpn(&harness, cx, no_vpn);
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let label = format!(
+                "{width}px compact {}",
+                if no_vpn {
+                    "with No VPN badge"
+                } else {
+                    "without No VPN badge"
+                }
+            );
+            assert_header_wordmark_unclipped(window, &label);
+            assert_header_nav_fits_and_clicks(&harness, window, cx, &label);
+            for id in [
+                "header-search-field",
+                "search-input",
+                "header-profile-menu",
+                "window-minimize",
+                "window-zoom",
+                "window-close",
+            ] {
+                assert_within_viewport(window, id, &label);
+            }
+        })
+        .expect("compact desktop header geometry");
+    }
+}
+
+#[gpui_kit::test]
+fn header_with_badge_falls_back_to_bottom_tabs_when_desktop_nav_cannot_fit(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_shell(cx);
+    cx.simulate_window_resize(harness.handle.into(), gpui_kit::size(px(780.), px(800.)));
+    set_header_no_vpn(&harness, cx, true);
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let label = "780px with No VPN badge fallback";
+        assert!(
+            window
+                .find_all(ElementId::from("header-nav-home"))
+                .iter()
+                .all(|snapshot| !snapshot.visible()),
+            "{label}: desktop header nav is replaced instead of clipped"
+        );
+        for tab in [
+            "bottom-nav-home",
+            "bottom-nav-movies",
+            "bottom-nav-tv-shows",
+            "bottom-nav-my-list",
+            "bottom-nav-downloads",
+        ] {
+            assert!(
+                window.find(ElementId::from(tab)).visible(),
+                "{label}: {tab} stays visible"
+            );
+            assert_within_viewport(window, tab, label);
+        }
+        visible_bounds(window, "header-no-vpn", label);
+    })
+    .expect("fallback header geometry");
+}
+
+#[gpui_kit::test]
+fn header_compact_search_scale_and_overlays_align(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let cases = [
+        (940.0_f32, 100_u32, true),
+        (1000.0, 125, true),
+        (1280.0, 130, true),
+    ];
+    for (width, percent, no_vpn) in cases {
+        cx.simulate_window_resize(harness.handle.into(), gpui_kit::size(px(width), px(800.)));
+        set_text_scale(&harness, cx, percent);
+        set_header_no_vpn(&harness, cx, no_vpn);
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let label = format!("{width}px at {percent}% compact header");
+            assert_header_wordmark_unclipped(window, &label);
+            assert_header_nav_fits_and_clicks(&harness, window, cx, &label);
+            window.click(ElementId::from("search-input"), cx);
+            window.render_frame(cx);
+            let field = visible_bounds(window, "header-search-field", &label);
+            let panel = visible_bounds(window, "search-panel", &label);
+            assert!(
+                (panel.right() - field.right()).abs() <= px(1.0),
+                "{label}: search panel right aligns with field: panel={panel:?}, field={field:?}"
+            );
+            assert!(
+                panel.size.width >= px(175.0),
+                "{label}: search panel stays usable when field compacts: panel={panel:?}"
+            );
+            window.press("escape", cx);
+            window.render_frame(cx);
+            window.click(ElementId::from("header-profile-menu"), cx);
+            window.render_frame(cx);
+            let avatar = visible_bounds(window, "header-profile-menu", &label);
+            let menu = visible_bounds(window, "profile-menu-panel", &label);
+            assert!(
+                (menu.right() - avatar.right()).abs() <= px(1.0),
+                "{label}: profile menu right aligns with avatar: menu={menu:?}, avatar={avatar:?}"
+            );
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .expect("compact search scale alignment");
     }
     set_text_scale(&harness, cx, 100);
 }
