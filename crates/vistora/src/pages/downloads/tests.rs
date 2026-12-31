@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use super::cards::{below_card_actions, play_action, status_actions};
+use gpui_kit::assets::IconName;
+
+use super::cards::{action_presentation, below_card_actions, play_action, status_actions};
 use super::formatting::{
     clamp_percent, format_download_bytes, format_speed, share_status_text, status_text,
 };
@@ -298,6 +300,202 @@ fn download_entry(id: &str, kind: DownloadKind, status: DownloadStatus) -> Downl
     }
 }
 
+type PresentationCase = (DownloadAction, &'static str, &'static str, IconName);
+
+fn static_presentation_cases() -> Vec<PresentationCase> {
+    vec![
+        (
+            DownloadAction::Submit,
+            "add",
+            "DOWNLOAD",
+            IconName::Download,
+        ),
+        (
+            DownloadAction::CancelRemoveConfirm,
+            "remove-cancel",
+            "Cancel",
+            IconName::X,
+        ),
+        (
+            DownloadAction::OpenShare,
+            "share-open",
+            "Share…",
+            IconName::FolderOpen,
+        ),
+        (
+            DownloadAction::CloseShare,
+            "share-close",
+            "Close",
+            IconName::X,
+        ),
+        (
+            DownloadAction::SubmitShare,
+            "share-submit",
+            "Share",
+            IconName::FolderOpen,
+        ),
+        (
+            DownloadAction::ConfirmExport,
+            "export-confirm",
+            "Export",
+            IconName::Download,
+        ),
+        (
+            DownloadAction::CancelExport,
+            "export-cancel",
+            "Cancel",
+            IconName::X,
+        ),
+        (
+            DownloadAction::PauseAll,
+            "pause-all",
+            "Pause all",
+            IconName::Pause,
+        ),
+        (
+            DownloadAction::ResumeAll,
+            "resume-all",
+            "Resume all",
+            IconName::Play,
+        ),
+        (
+            DownloadAction::CycleSeedingPolicy,
+            "seeding-policy",
+            "Seeding policy",
+            IconName::Magnet,
+        ),
+        (
+            DownloadAction::AdjustDownloadLimit(false),
+            "download-limit",
+            "Download limit",
+            IconName::Minus,
+        ),
+        (
+            DownloadAction::AdjustUploadLimit(true),
+            "upload-limit",
+            "Upload limit",
+            IconName::Plus,
+        ),
+    ]
+}
+
+fn row_presentation_cases(id: &str) -> Vec<PresentationCase> {
+    let id = id.to_string();
+    vec![
+        (
+            DownloadAction::Play(id.clone()),
+            "play",
+            "Play",
+            IconName::Play,
+        ),
+        (
+            DownloadAction::Pause(id.clone()),
+            "pause",
+            "Pause",
+            IconName::Pause,
+        ),
+        (
+            DownloadAction::Resume(id.clone()),
+            "resume",
+            "Resume",
+            IconName::Play,
+        ),
+        (
+            DownloadAction::Cancel(id.clone()),
+            "cancel",
+            "Cancel",
+            IconName::X,
+        ),
+        (
+            DownloadAction::Retry(id.clone()),
+            "retry",
+            "Retry",
+            IconName::RotateCw,
+        ),
+        (
+            DownloadAction::ExportTorrent(id.clone()),
+            "export",
+            "Export .torrent",
+            IconName::Download,
+        ),
+        (
+            DownloadAction::RequestRemove(id.clone()),
+            "remove",
+            "Remove",
+            IconName::Trash,
+        ),
+        (
+            DownloadAction::RemoveKeep(id.clone()),
+            "remove-keep",
+            "Keep files",
+            IconName::Check,
+        ),
+        (
+            DownloadAction::RemoveDelete(id.clone()),
+            "remove-delete",
+            "Delete files",
+            IconName::Trash,
+        ),
+        (
+            DownloadAction::CopyShareMagnet(id.clone()),
+            "share-copy",
+            "Copy magnet",
+            IconName::Copy,
+        ),
+        (
+            DownloadAction::PauseShare(id.clone()),
+            "share-pause",
+            "Pause",
+            IconName::Pause,
+        ),
+        (
+            DownloadAction::ResumeShare(id.clone()),
+            "share-resume",
+            "Resume",
+            IconName::Play,
+        ),
+        (
+            DownloadAction::StopShare(id.clone()),
+            "share-stop",
+            "Stop",
+            IconName::X,
+        ),
+        (
+            DownloadAction::ExportShare(id.clone()),
+            "share-export",
+            "Export .torrent",
+            IconName::Download,
+        ),
+        (
+            DownloadAction::SeedPromptAccept(id.clone()),
+            "seed-yes",
+            "Seed",
+            IconName::Play,
+        ),
+        (
+            DownloadAction::SeedPromptDecline(id.clone()),
+            "seed-no",
+            "Stop seeding",
+            IconName::X,
+        ),
+    ]
+}
+
+fn assert_presentation_cases(cases: &[PresentationCase]) {
+    for (action, prefix, label, icon) in cases {
+        let got = action_presentation(action);
+        assert_eq!(got.prefix, *prefix, "prefix for {action:?}");
+        assert_eq!(got.label, *label, "label for {action:?}");
+        assert_eq!(got.icon, *icon, "icon for {action:?}");
+    }
+}
+
+#[test]
+fn action_presentation_metadata_covers_every_download_action() {
+    assert_presentation_cases(&static_presentation_cases());
+    assert_presentation_cases(&row_presentation_cases("row"));
+}
+
 #[test]
 fn card_play_overlay_owns_play_action_and_leaves_secondary_actions_below() {
     let completed_torrent = download_entry(
@@ -497,4 +695,375 @@ fn completed_download_play_button_sits_on_card_at_desktop_and_narrow_widths(
         assert_play_on_artwork(window, "done1");
     })
     .expect("render narrow downloads");
+}
+
+#[cfg(feature = "vistora-tests")]
+mod ui {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    use gpui_kit::base::Root;
+    use gpui_kit::component::input::InputState;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Role,
+        Styled as _, TestAppContext, Window, WindowHandle, div, px, size,
+    };
+
+    use super::super::{ActionHandler, DownloadAction, DownloadsRenderInputs, render};
+    use super::download_entry;
+    use crate::components::no_vpn::NO_VPN_ACCESSIBLE_LABEL;
+    use crate::services::downloads_service::{SeedingPolicy, ShareProgress, ShareState};
+    use crate::state::downloads_state::{
+        DownloadEntry, DownloadKind, DownloadStatus, ExportDialog, ExportTarget, RemoveConfirm,
+        ShareEntry,
+    };
+
+    struct DownloadsHarness {
+        entries: Vec<DownloadEntry>,
+        shares: Vec<ShareEntry>,
+        unprotected_entries: HashSet<String>,
+        unprotected_shares: HashSet<String>,
+        add_input: Entity<InputState>,
+        share_input: Entity<InputState>,
+        export_input: Entity<InputState>,
+        add_error: Option<String>,
+        share_dialog_open: bool,
+        share_busy: bool,
+        share_error: Option<String>,
+        share_feedback: Option<String>,
+        export_dialog: Option<ExportDialog>,
+        export_feedback: Option<String>,
+        remove_confirm: Option<RemoveConfirm>,
+        seeding_policy: SeedingPolicy,
+        actions: Rc<RefCell<Vec<DownloadAction>>>,
+    }
+
+    impl DownloadsHarness {
+        fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Self>) {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::theme::apply(cx);
+            });
+            let mut created = None;
+            let handle = cx.open_window(size(px(1280.), px(2600.)), |window, cx| {
+                let add_input = cx.new(|cx| InputState::new(window, cx));
+                let share_input = cx.new(|cx| InputState::new(window, cx));
+                let export_input = cx.new(|cx| InputState::new(window, cx));
+                let view = cx.new(|_| Self {
+                    entries: Vec::new(),
+                    shares: Vec::new(),
+                    unprotected_entries: HashSet::new(),
+                    unprotected_shares: HashSet::new(),
+                    add_input,
+                    share_input,
+                    export_input,
+                    add_error: None,
+                    share_dialog_open: false,
+                    share_busy: false,
+                    share_error: None,
+                    share_feedback: None,
+                    export_dialog: None,
+                    export_feedback: None,
+                    remove_confirm: None,
+                    seeding_policy: SeedingPolicy::Ask,
+                    actions: Rc::new(RefCell::new(Vec::new())),
+                });
+                created = Some(view.clone());
+                Root::new(view, window, cx)
+            });
+            cx.run_until_parked();
+            (handle, created.expect("window builder ran"))
+        }
+    }
+
+    impl Render for DownloadsHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let actions = Rc::clone(&self.actions);
+            let on_action: ActionHandler =
+                Rc::new(move |action, _, _| actions.borrow_mut().push(action));
+            let inputs = DownloadsRenderInputs {
+                entries: &self.entries,
+                shares: &self.shares,
+                unprotected_entries: &self.unprotected_entries,
+                unprotected_shares: &self.unprotected_shares,
+                add_input: &self.add_input,
+                share_input: &self.share_input,
+                export_input: &self.export_input,
+                add_error: self.add_error.as_deref(),
+                share_dialog_open: self.share_dialog_open,
+                share_busy: self.share_busy,
+                share_error: self.share_error.as_deref(),
+                share_feedback: self.share_feedback.as_deref(),
+                export_dialog: self.export_dialog.as_ref(),
+                export_feedback: self.export_feedback.as_deref(),
+                remove_confirm: self.remove_confirm.as_ref(),
+                download_dir_label: "Downloads",
+                seeding_policy: self.seeding_policy,
+                download_limit_bps: 0,
+                upload_limit_bps: 0,
+                columns: 3,
+                on_action,
+            };
+            div()
+                .size_full()
+                .child(render(&inputs, cx).into_any_element())
+        }
+    }
+
+    fn completed_entry(id: &str) -> DownloadEntry {
+        let mut entry = download_entry(
+            id,
+            DownloadKind::Torrent,
+            DownloadStatus::Completed {
+                path: PathBuf::from(format!("/tmp/{id}.mkv")),
+            },
+        );
+        entry.seeding_prompt = true;
+        entry
+    }
+
+    fn quiet_entry(id: &str) -> DownloadEntry {
+        download_entry(
+            id,
+            DownloadKind::Torrent,
+            DownloadStatus::Completed {
+                path: PathBuf::from(format!("/tmp/{id}.mkv")),
+            },
+        )
+    }
+
+    fn share(id: &str, state: ShareState) -> ShareEntry {
+        ShareEntry {
+            id: id.to_string(),
+            name: format!("Shared {id}"),
+            source: PathBuf::from(format!("/tmp/{id}")),
+            infohash: "a".repeat(40),
+            magnet: format!("magnet:?xt=urn:btih:{}", "a".repeat(40)),
+            progress: ShareProgress {
+                state,
+                total_bytes: 100,
+                verified_bytes: 100,
+                uploaded_bytes: 10,
+                upload_bps: 5,
+                peers: Some(1),
+                error: None,
+            },
+        }
+    }
+
+    fn assert_button(window: &Window, id: &'static str, label: &str) {
+        let snapshot = window.find(id);
+        assert!(snapshot.visible(), "{id} visible");
+        assert_eq!(snapshot.role(), Some(Role::Button), "{id} role");
+        assert_eq!(snapshot.label(), Some(label), "{id} label");
+    }
+
+    fn assert_status(window: &Window, id: &'static str, label: &str) {
+        let snapshot = window.find(id);
+        assert!(snapshot.visible(), "{id} visible");
+        assert_eq!(snapshot.role(), Some(Role::Status), "{id} role");
+        assert_eq!(snapshot.label(), Some(label), "{id} label");
+    }
+
+    fn assert_toolbar_copy(window: &Window) {
+        assert_button(window, "downloads-share-open", "Share…");
+        assert_button(window, "downloads-pause-all", "Pause all");
+        assert_button(window, "downloads-resume-all", "Resume all");
+        assert_eq!(
+            window.find("downloads-seeding-toggle").label(),
+            Some("Seeding: Always")
+        );
+        assert_eq!(
+            window.find("downloads-limit-download-down").label(),
+            Some("Decrease Download limit")
+        );
+        assert_eq!(
+            window.find("downloads-limit-download-up").label(),
+            Some("Increase Download limit")
+        );
+        assert_eq!(
+            window.find("downloads-limit-upload-down").label(),
+            Some("Decrease Upload limit")
+        );
+        assert_eq!(
+            window.find("downloads-limit-upload-up").label(),
+            Some("Increase Upload limit")
+        );
+    }
+
+    fn assert_card_and_prompt_copy(window: &Window) {
+        assert_button(window, "download-play-done", "Play");
+        assert_button(window, "download-export-done", "Export .torrent");
+        assert_button(window, "download-remove-done", "Remove");
+        assert_button(window, "download-seed-yes-done", "Seed");
+        assert_button(window, "download-seed-no-done", "Stop seeding");
+        assert_eq!(
+            window.find("download-seed-prompt-done").role(),
+            Some(Role::Group)
+        );
+        assert_eq!(
+            window.find("download-seed-prompt-done").label(),
+            Some("Keep seeding Title done?")
+        );
+        assert!(window.try_find("download-seed-prompt-quiet").is_none());
+        assert_eq!(
+            window.find("download-no-vpn-done").role(),
+            Some(Role::Status)
+        );
+        assert_eq!(
+            window.find("download-no-vpn-done").label(),
+            Some(NO_VPN_ACCESSIBLE_LABEL)
+        );
+        assert!(window.try_find("download-no-vpn-quiet").is_none());
+    }
+
+    fn assert_share_copy(window: &Window) {
+        assert_eq!(window.find("share-no-vpn-seed").role(), Some(Role::Status));
+        assert_eq!(
+            window.find("share-no-vpn-seed").label(),
+            Some(NO_VPN_ACCESSIBLE_LABEL)
+        );
+        assert!(window.try_find("share-no-vpn-paused").is_none());
+        assert_button(window, "share-copy-seed", "Copy magnet");
+        assert_button(window, "share-export-seed", "Export .torrent");
+        assert_button(window, "share-pause-seed", "Pause");
+        assert!(window.try_find("share-resume-seed").is_none());
+        assert_button(window, "share-copy-paused", "Copy magnet");
+        assert_button(window, "share-resume-paused", "Resume");
+        assert_button(window, "share-stop-paused", "Stop");
+        assert!(window.try_find("share-pause-paused").is_none());
+        assert_status(
+            window,
+            "share-status-seed",
+            "Seeding · uploaded 10 B (10%) · ↑ 5 B/s · 1 peer",
+        );
+    }
+
+    fn assert_dialog_copy(window: &Window) {
+        assert_eq!(
+            window.find("downloads-share-dialog").role(),
+            Some(Role::Dialog)
+        );
+        assert_button(window, "downloads-share-submit", "Share");
+        assert_button(window, "downloads-share-close", "Cancel");
+        assert_status(window, "downloads-share-error", "Couldn't share");
+        assert_status(window, "downloads-share-feedback", "Copied magnet");
+        assert_eq!(
+            window.find("downloads-export-dialog").role(),
+            Some(Role::Dialog)
+        );
+        assert_button(window, "downloads-export-confirm", "Export");
+        assert_button(window, "downloads-export-cancel", "Cancel");
+        assert_status(window, "downloads-export-error", "Couldn't export");
+        assert_status(window, "downloads-export-feedback", "Exported .torrent");
+        assert_eq!(
+            window.find("downloads-remove-confirm").role(),
+            Some(Role::Dialog)
+        );
+        assert_button(window, "downloads-remove-keep", "Keep files");
+        assert_button(window, "downloads-remove-delete", "Delete files");
+        assert_eq!(
+            window.find("downloads-remove-delete").disabled(),
+            Some(true)
+        );
+        assert_button(window, "downloads-remove-cancel", "Cancel");
+        assert_status(window, "downloads-remove-error", "Couldn't remove");
+        assert_status(window, "downloads-add-error", "Paste a magnet or URL");
+    }
+
+    #[gpui_kit::test]
+    fn rendered_download_actions_keep_ids_labels_and_policy_gates(cx: &mut TestAppContext) {
+        let (handle, page) = DownloadsHarness::open(cx);
+        cx.update(|cx| {
+            page.update(cx, |page, _| {
+                page.entries.push(completed_entry("done"));
+                page.entries.push(quiet_entry("quiet"));
+                page.shares.push(share("seed", ShareState::Seeding));
+                page.shares.push(share("paused", ShareState::Paused));
+                page.unprotected_entries.insert("done".to_string());
+                page.unprotected_shares.insert("seed".to_string());
+                page.share_dialog_open = true;
+                page.share_error = Some("Couldn't share".to_string());
+                page.share_feedback = Some("Copied magnet".to_string());
+                page.add_error = Some("Paste a magnet or URL".to_string());
+                page.export_dialog = Some(ExportDialog {
+                    target: ExportTarget::Entry("done".to_string()),
+                    title: "Downloaded Film".to_string(),
+                    error: Some("Couldn't export".to_string()),
+                });
+                page.export_feedback = Some("Exported .torrent".to_string());
+                page.remove_confirm = Some(RemoveConfirm {
+                    entry_id: "done".to_string(),
+                    title: "Downloaded Film".to_string(),
+                    paths: vec![PathBuf::from("/tmp/done.mkv")],
+                    error: Some("Couldn't remove".to_string()),
+                });
+                page.seeding_policy = SeedingPolicy::Seed;
+            });
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_toolbar_copy(window);
+            assert_card_and_prompt_copy(window);
+            assert_share_copy(window);
+            assert_dialog_copy(window);
+        })
+        .expect("render downloads");
+    }
+
+    #[gpui_kit::test]
+    fn share_busy_status_takes_precedence_over_error_copy(cx: &mut TestAppContext) {
+        let (handle, page) = DownloadsHarness::open(cx);
+        cx.update(|cx| {
+            page.update(cx, |page, _| {
+                page.share_dialog_open = true;
+                page.share_busy = true;
+                page.share_error = Some("ignored while busy".to_string());
+            });
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_status(window, "downloads-share-status", "Preparing share…");
+            assert!(window.try_find("downloads-share-error").is_none());
+        })
+        .expect("render busy share");
+    }
+
+    #[gpui_kit::test]
+    fn download_status_badge_keeps_artwork_inset_and_accessibility(cx: &mut TestAppContext) {
+        let (handle, page) = DownloadsHarness::open(cx);
+        cx.update(|cx| {
+            page.update(cx, |page, _| {
+                page.entries.push(quiet_entry("badge"));
+            });
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let artwork = window.find("download-artwork-badge").bounds();
+            let badge = window.find("download-badge-badge");
+            assert!(badge.visible());
+            assert_eq!(badge.role(), Some(Role::Label));
+            assert_eq!(badge.label(), Some("Completed"));
+            let bounds = badge.bounds();
+            let inset = px(0.625 * window.rem_size().as_f32());
+            let top_inset = bounds.top() - artwork.top();
+            let right_inset = artwork.right() - bounds.right();
+            assert!(
+                (top_inset - inset).abs() <= px(2.),
+                "badge top inset {top_inset:?} stays close to rem inset {inset:?}"
+            );
+            assert!(
+                (right_inset - inset).abs() <= px(2.),
+                "badge right inset {right_inset:?} stays close to rem inset {inset:?}"
+            );
+            assert!(
+                bounds.left() >= artwork.left() && bounds.bottom() <= artwork.bottom(),
+                "badge sits inside artwork: badge={bounds:?} artwork={artwork:?}"
+            );
+        })
+        .expect("render download badge");
+    }
 }

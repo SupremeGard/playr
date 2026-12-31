@@ -4,8 +4,8 @@ mod card;
 mod labels;
 
 pub(crate) use artwork::{
-    artwork_hover_layer, artwork_layer, artwork_scrim, caption_zone, hover_play_overlay,
-    render_progress,
+    BadgeCorner, artwork_badge_shell, artwork_hover_layer, artwork_layer, artwork_scrim,
+    caption_zone, hover_play_overlay, render_progress,
 };
 pub(crate) use buttons::{card_focus_handle, cream_button, quick_play_button, watchlist_button};
 pub(crate) use card::{

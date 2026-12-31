@@ -11,7 +11,8 @@ use gpui_kit::{
 
 use crate::components::no_vpn::no_vpn_badge;
 use crate::components::poster_card::{
-    OVERLAY_BACKDROP_ALPHA, POSTER_HEIGHT_FACTOR, POSTER_WIDTH_REMS, artwork_scrim,
+    BadgeCorner, OVERLAY_BACKDROP_ALPHA, POSTER_HEIGHT_FACTOR, POSTER_WIDTH_REMS,
+    artwork_badge_shell, artwork_scrim,
 };
 use crate::state::downloads_state::{
     DownloadEntry, DownloadKind, DownloadStatus, can_cancel_entry,
@@ -56,23 +57,19 @@ fn artwork_layer(entry: &DownloadEntry, cx: &mut App) -> AnyElement {
 
 fn status_badge(entry: &DownloadEntry, cx: &mut App) -> AnyElement {
     let label = entry.status.badge_label();
-    div()
-        .id(format!("download-badge-{}", entry.id))
-        .role(Role::Label)
-        .aria_label(label)
-        .test_support()
-        .absolute()
-        .top(rems(0.625))
-        .right(rems(0.625))
-        .rounded(rems(RADIUS_PILL_REMS))
-        .bg(cx.theme().background.alpha(OVERLAY_BACKDROP_ALPHA))
-        .px(rems(0.5))
-        .py(rems(0.125))
-        .text_size(rems(0.75))
-        .font_semibold()
-        .text_color(status_color(&entry.status, cx))
-        .child(label)
-        .into_any_element()
+    artwork_badge_shell(
+        BadgeCorner::TopRight,
+        cx.theme().background.alpha(OVERLAY_BACKDROP_ALPHA),
+    )
+    .id(format!("download-badge-{}", entry.id))
+    .role(Role::Label)
+    .aria_label(label)
+    .test_support()
+    .text_size(rems(0.75))
+    .font_semibold()
+    .text_color(status_color(&entry.status, cx))
+    .child(label)
+    .into_any_element()
 }
 
 fn percent_chip(entry: &DownloadEntry, cx: &mut App) -> Option<AnyElement> {
@@ -87,19 +84,15 @@ fn percent_chip(entry: &DownloadEntry, cx: &mut App) -> Option<AnyElement> {
     }
     let percent = progress_percent_for_status(&entry.status)?;
     Some(
-        div()
-            .absolute()
-            .top(rems(0.625))
-            .left(rems(0.625))
-            .rounded(rems(RADIUS_PILL_REMS))
-            .bg(cx.theme().background.alpha(OVERLAY_BACKDROP_ALPHA))
-            .px(rems(0.5))
-            .py(rems(0.125))
-            .text_size(rems(0.75))
-            .font_semibold()
-            .text_color(cx.theme().foreground)
-            .child(format!("{percent}%"))
-            .into_any_element(),
+        artwork_badge_shell(
+            BadgeCorner::TopLeft,
+            cx.theme().background.alpha(OVERLAY_BACKDROP_ALPHA),
+        )
+        .text_size(rems(0.75))
+        .font_semibold()
+        .text_color(cx.theme().foreground)
+        .child(format!("{percent}%"))
+        .into_any_element(),
     )
 }
 
@@ -271,40 +264,56 @@ pub(super) fn status_actions(entry: &DownloadEntry) -> Vec<DownloadAction> {
     }
 }
 
-const fn action_presentation(action: &DownloadAction) -> (&'static str, &'static str, IconName) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ActionPresentation {
+    pub(super) prefix: &'static str,
+    pub(super) label: &'static str,
+    pub(super) icon: IconName,
+}
+
+pub(super) const fn action_presentation(action: &DownloadAction) -> ActionPresentation {
+    const fn new(prefix: &'static str, label: &'static str, icon: IconName) -> ActionPresentation {
+        ActionPresentation {
+            prefix,
+            label,
+            icon,
+        }
+    }
     match action {
-        DownloadAction::Submit => ("add", "DOWNLOAD", IconName::Download),
-        DownloadAction::Play(_) => ("play", "Play", IconName::Play),
-        DownloadAction::Pause(_) => ("pause", "Pause", IconName::Pause),
-        DownloadAction::Resume(_) => ("resume", "Resume", IconName::Play),
-        DownloadAction::Cancel(_) => ("cancel", "Cancel", IconName::X),
-        DownloadAction::Retry(_) => ("retry", "Retry", IconName::RotateCw),
-        DownloadAction::ExportTorrent(_) => ("export", "Export .torrent", IconName::Download),
-        DownloadAction::RequestRemove(_) => ("remove", "Remove", IconName::Trash),
-        DownloadAction::RemoveKeep(_) => ("remove-keep", "Keep files", IconName::Check),
-        DownloadAction::RemoveDelete(_) => ("remove-delete", "Delete files", IconName::Trash),
-        DownloadAction::CancelRemoveConfirm => ("remove-cancel", "Cancel", IconName::X),
-        DownloadAction::OpenShare => ("share-open", "Share…", IconName::FolderOpen),
-        DownloadAction::CloseShare => ("share-close", "Close", IconName::X),
-        DownloadAction::SubmitShare => ("share-submit", "Share", IconName::FolderOpen),
-        DownloadAction::CopyShareMagnet(_) => ("share-copy", "Copy magnet", IconName::Copy),
-        DownloadAction::PauseShare(_) => ("share-pause", "Pause", IconName::Pause),
-        DownloadAction::ResumeShare(_) => ("share-resume", "Resume", IconName::Play),
-        DownloadAction::StopShare(_) => ("share-stop", "Stop", IconName::X),
-        DownloadAction::ExportShare(_) => ("share-export", "Export .torrent", IconName::Download),
-        DownloadAction::ConfirmExport => ("export-confirm", "Export", IconName::Download),
-        DownloadAction::CancelExport => ("export-cancel", "Cancel", IconName::X),
-        DownloadAction::SeedPromptAccept(_) => ("seed-yes", "Seed", IconName::Play),
-        DownloadAction::SeedPromptDecline(_) => ("seed-no", "Stop seeding", IconName::X),
-        DownloadAction::PauseAll => ("pause-all", "Pause all", IconName::Pause),
-        DownloadAction::ResumeAll => ("resume-all", "Resume all", IconName::Play),
+        DownloadAction::Submit => new("add", "DOWNLOAD", IconName::Download),
+        DownloadAction::Play(_) => new("play", "Play", IconName::Play),
+        DownloadAction::Pause(_) => new("pause", "Pause", IconName::Pause),
+        DownloadAction::Resume(_) => new("resume", "Resume", IconName::Play),
+        DownloadAction::Cancel(_) => new("cancel", "Cancel", IconName::X),
+        DownloadAction::Retry(_) => new("retry", "Retry", IconName::RotateCw),
+        DownloadAction::ExportTorrent(_) => new("export", "Export .torrent", IconName::Download),
+        DownloadAction::RequestRemove(_) => new("remove", "Remove", IconName::Trash),
+        DownloadAction::RemoveKeep(_) => new("remove-keep", "Keep files", IconName::Check),
+        DownloadAction::RemoveDelete(_) => new("remove-delete", "Delete files", IconName::Trash),
+        DownloadAction::CancelRemoveConfirm => new("remove-cancel", "Cancel", IconName::X),
+        DownloadAction::OpenShare => new("share-open", "Share…", IconName::FolderOpen),
+        DownloadAction::CloseShare => new("share-close", "Close", IconName::X),
+        DownloadAction::SubmitShare => new("share-submit", "Share", IconName::FolderOpen),
+        DownloadAction::CopyShareMagnet(_) => new("share-copy", "Copy magnet", IconName::Copy),
+        DownloadAction::PauseShare(_) => new("share-pause", "Pause", IconName::Pause),
+        DownloadAction::ResumeShare(_) => new("share-resume", "Resume", IconName::Play),
+        DownloadAction::StopShare(_) => new("share-stop", "Stop", IconName::X),
+        DownloadAction::ExportShare(_) => {
+            new("share-export", "Export .torrent", IconName::Download)
+        }
+        DownloadAction::ConfirmExport => new("export-confirm", "Export", IconName::Download),
+        DownloadAction::CancelExport => new("export-cancel", "Cancel", IconName::X),
+        DownloadAction::SeedPromptAccept(_) => new("seed-yes", "Seed", IconName::Play),
+        DownloadAction::SeedPromptDecline(_) => new("seed-no", "Stop seeding", IconName::X),
+        DownloadAction::PauseAll => new("pause-all", "Pause all", IconName::Pause),
+        DownloadAction::ResumeAll => new("resume-all", "Resume all", IconName::Play),
         DownloadAction::CycleSeedingPolicy => {
-            ("seeding-policy", "Seeding policy", IconName::Magnet)
+            new("seeding-policy", "Seeding policy", IconName::Magnet)
         }
         DownloadAction::AdjustDownloadLimit(_) => {
-            ("download-limit", "Download limit", IconName::Minus)
+            new("download-limit", "Download limit", IconName::Minus)
         }
-        DownloadAction::AdjustUploadLimit(_) => ("upload-limit", "Upload limit", IconName::Plus),
+        DownloadAction::AdjustUploadLimit(_) => new("upload-limit", "Upload limit", IconName::Plus),
     }
 }
 
@@ -314,7 +323,7 @@ fn action_button(
     on_action: &ActionHandler,
     cx: &mut App,
 ) -> Button {
-    let (prefix, label, icon) = action_presentation(&action);
+    let presentation = action_presentation(&action);
     let primary = matches!(
         action,
         DownloadAction::Play(_) | DownloadAction::Resume(_) | DownloadAction::Retry(_)
@@ -323,7 +332,7 @@ fn action_button(
         action,
         DownloadAction::Play(_) | DownloadAction::ExportTorrent(_)
     );
-    let id = format!("download-{prefix}-{row_id}");
+    let id = format!("download-{}-{row_id}", presentation.prefix);
     let on_action = on_action.clone();
     let button = if primary {
         Button::new(id).primary().small()
@@ -332,11 +341,11 @@ fn action_button(
     };
     let mut button = button
         .rounded_full_style(cx)
-        .icon(icon)
-        .accessibility_label(label)
+        .icon(presentation.icon)
+        .accessibility_label(presentation.label)
         .on_click(move |_, window, cx| on_action(action.clone(), window, cx));
     if show_label {
-        button = button.label(label);
+        button = button.label(presentation.label);
     } else {
         button = button.size(rems(1.75)).p_0();
     }
@@ -365,6 +374,8 @@ fn seeding_prompt(
     }
     let accept_action = DownloadAction::SeedPromptAccept(entry.id.clone());
     let decline_action = DownloadAction::SeedPromptDecline(entry.id.clone());
+    let accept = action_presentation(&accept_action);
+    let decline = action_presentation(&decline_action);
     Some(
         v_flex()
             .id(format!("download-seed-prompt-{}", entry.id))
@@ -390,10 +401,10 @@ fn seeding_prompt(
                     .child({
                         let on_action = on_action.clone();
                         let accept_action = accept_action.clone();
-                        Button::new(format!("download-seed-yes-{}", entry.id))
+                        Button::new(format!("download-{}-{}", accept.prefix, entry.id))
                             .primary()
                             .xsmall()
-                            .label("Seed")
+                            .label(accept.label)
                             .on_click(move |_, window, cx| {
                                 on_action(accept_action.clone(), window, cx);
                             })
@@ -401,10 +412,10 @@ fn seeding_prompt(
                     .child({
                         let on_action = on_action.clone();
                         let decline_action = decline_action.clone();
-                        Button::new(format!("download-seed-no-{}", entry.id))
+                        Button::new(format!("download-{}-{}", decline.prefix, entry.id))
                             .ghost()
                             .xsmall()
-                            .label("Stop seeding")
+                            .label(decline.label)
                             .on_click(move |_, window, cx| {
                                 on_action(decline_action.clone(), window, cx);
                             })
