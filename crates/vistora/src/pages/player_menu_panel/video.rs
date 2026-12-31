@@ -160,6 +160,113 @@ pub(super) fn video_panel(
     menu_panel_root(PlayerMenuKind::Video, placement, children, cx)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VideoFramingKind {
+    Aspect,
+    Crop,
+    Zoom,
+    Rotation,
+    Flip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VideoFramingRow {
+    kind: VideoFramingKind,
+    id: &'static str,
+    label: &'static str,
+    aria_label: &'static str,
+    value_id: &'static str,
+    icon: IconName,
+}
+
+const VIDEO_FRAMING_ROWS: [VideoFramingRow; 5] = [
+    VideoFramingRow {
+        kind: VideoFramingKind::Aspect,
+        id: "player-video-aspect",
+        label: "Aspect ratio",
+        aria_label: "Aspect ratio",
+        value_id: "player-video-aspect-value",
+        icon: IconName::MonitorPlay,
+    },
+    VideoFramingRow {
+        kind: VideoFramingKind::Crop,
+        id: "player-video-crop",
+        label: "Crop",
+        aria_label: "Crop",
+        value_id: "player-video-crop-value",
+        icon: IconName::Square,
+    },
+    VideoFramingRow {
+        kind: VideoFramingKind::Zoom,
+        id: "player-video-zoom",
+        label: "Zoom",
+        aria_label: "Zoom",
+        value_id: "player-video-zoom-value",
+        icon: IconName::Maximize,
+    },
+    VideoFramingRow {
+        kind: VideoFramingKind::Rotation,
+        id: "player-video-rotation",
+        label: "Rotate",
+        aria_label: "Rotate",
+        value_id: "player-video-rotation-value",
+        icon: IconName::RotateCw,
+    },
+    VideoFramingRow {
+        kind: VideoFramingKind::Flip,
+        id: "player-video-flip",
+        label: "Flip / mirror",
+        aria_label: "Flip or mirror",
+        value_id: "player-video-flip-value",
+        icon: IconName::SlidersHorizontal,
+    },
+];
+
+impl VideoFramingRow {
+    fn value<'a>(&self, video: &'a PlayerMenuVideo) -> &'a str {
+        match self.kind {
+            VideoFramingKind::Aspect => &video.aspect_label,
+            VideoFramingKind::Crop => &video.crop_label,
+            VideoFramingKind::Zoom => &video.zoom_label,
+            VideoFramingKind::Rotation => &video.rotation_label,
+            VideoFramingKind::Flip => &video.flip_label,
+        }
+    }
+
+    const fn selected(&self, video: &PlayerMenuVideo) -> bool {
+        match self.kind {
+            VideoFramingKind::Aspect => video.aspect_selected,
+            VideoFramingKind::Crop => video.crop_selected,
+            VideoFramingKind::Zoom => video.zoom_selected,
+            VideoFramingKind::Rotation => video.rotation_selected,
+            VideoFramingKind::Flip => video.flip_selected,
+        }
+    }
+
+    const fn command(&self) -> PlayerCommand {
+        match self.kind {
+            VideoFramingKind::Aspect => PlayerCommand::CycleVideoAspect,
+            VideoFramingKind::Crop => PlayerCommand::CycleVideoCrop,
+            VideoFramingKind::Zoom => PlayerCommand::CycleVideoZoom,
+            VideoFramingKind::Rotation => PlayerCommand::CycleVideoRotation,
+            VideoFramingKind::Flip => PlayerCommand::CycleVideoFlip,
+        }
+    }
+
+    fn choice_spec<'a>(&self, video: &'a PlayerMenuVideo) -> VideoChoiceSpec<'a> {
+        VideoChoiceSpec {
+            id: self.id,
+            label: self.label,
+            aria_label: self.aria_label,
+            value_id: self.value_id,
+            value: self.value(video),
+            selected: self.selected(video),
+            icon: self.icon,
+            command: self.command(),
+        }
+    }
+}
+
 fn video_framing_rows(
     video: &PlayerMenuVideo,
     model: &PlayerMenuModel,
@@ -167,81 +274,14 @@ fn video_framing_rows(
     cx: &App,
 ) -> Vec<AnyElement> {
     let mut children = vec![section_label("Framing", cx)];
-    children.push(video_choice_row(
-        VideoChoiceSpec {
-            id: "player-video-aspect",
-            label: "Aspect ratio",
-            aria_label: "Aspect ratio",
-            value_id: "player-video-aspect-value",
-            value: &video.aspect_label,
-            selected: video.aspect_selected,
-            icon: IconName::MonitorPlay,
-            command: PlayerCommand::CycleVideoAspect,
-        },
-        model,
-        on_command,
-        cx,
-    ));
-    children.push(video_choice_row(
-        VideoChoiceSpec {
-            id: "player-video-crop",
-            label: "Crop",
-            aria_label: "Crop",
-            value_id: "player-video-crop-value",
-            value: &video.crop_label,
-            selected: video.crop_selected,
-            icon: IconName::Square,
-            command: PlayerCommand::CycleVideoCrop,
-        },
-        model,
-        on_command,
-        cx,
-    ));
-    children.push(video_choice_row(
-        VideoChoiceSpec {
-            id: "player-video-zoom",
-            label: "Zoom",
-            aria_label: "Zoom",
-            value_id: "player-video-zoom-value",
-            value: &video.zoom_label,
-            selected: video.zoom_selected,
-            icon: IconName::Maximize,
-            command: PlayerCommand::CycleVideoZoom,
-        },
-        model,
-        on_command,
-        cx,
-    ));
-    children.push(video_choice_row(
-        VideoChoiceSpec {
-            id: "player-video-rotation",
-            label: "Rotate",
-            aria_label: "Rotate",
-            value_id: "player-video-rotation-value",
-            value: &video.rotation_label,
-            selected: video.rotation_selected,
-            icon: IconName::RotateCw,
-            command: PlayerCommand::CycleVideoRotation,
-        },
-        model,
-        on_command,
-        cx,
-    ));
-    children.push(video_choice_row(
-        VideoChoiceSpec {
-            id: "player-video-flip",
-            label: "Flip / mirror",
-            aria_label: "Flip or mirror",
-            value_id: "player-video-flip-value",
-            value: &video.flip_label,
-            selected: video.flip_selected,
-            icon: IconName::SlidersHorizontal,
-            command: PlayerCommand::CycleVideoFlip,
-        },
-        model,
-        on_command,
-        cx,
-    ));
+    for row in &VIDEO_FRAMING_ROWS {
+        children.push(video_choice_row(
+            row.choice_spec(video),
+            model,
+            on_command,
+            cx,
+        ));
+    }
     children
 }
 
@@ -515,4 +555,235 @@ fn video_color_rows(video: &PlayerMenuVideo) -> [VideoStepSpec<'_>; 5] {
             step: VIDEO_HUE_STEP,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(feature = "vistora-tests")]
+    use std::cell::RefCell;
+    #[cfg(feature = "vistora-tests")]
+    use std::rc::Rc;
+
+    #[cfg(feature = "vistora-tests")]
+    use gpui_kit::base::Root;
+    #[cfg(feature = "vistora-tests")]
+    use gpui_kit::test::TestWindowExt as _;
+    #[cfg(feature = "vistora-tests")]
+    use gpui_kit::{AppContext as _, Context, IntoElement, Render, Size, px};
+
+    use crate::services::playback::player_preferences::VideoAdjustments;
+    #[cfg(feature = "vistora-tests")]
+    use crate::state::player_ui_state::PlayerMenuModel;
+    use crate::state::player_ui_state::{
+        AspectRatio, CropPreset, FlipMode, PlayerMenuVideo, Rotation, ZoomMode,
+    };
+
+    use super::*;
+
+    fn framing_video() -> PlayerMenuVideo {
+        PlayerMenuVideo::from_adjustments(
+            &VideoAdjustments {
+                aspect: AspectRatio::Standard16x9,
+                crop: CropPreset::Standard4x3,
+                zoom: ZoomMode::Double,
+                rotation: Rotation::Clockwise90,
+                flip: FlipMode::Horizontal,
+                ..VideoAdjustments::default()
+            },
+            None,
+        )
+    }
+
+    #[test]
+    fn framing_rows_pin_labels_values_and_commands() {
+        let video = framing_video();
+        let specs: Vec<_> = VIDEO_FRAMING_ROWS
+            .iter()
+            .map(|row| row.choice_spec(&video))
+            .collect();
+        let expected = [
+            (
+                "player-video-aspect",
+                "Aspect ratio",
+                "Aspect ratio",
+                "player-video-aspect-value",
+                "16:9",
+                IconName::MonitorPlay,
+                PlayerCommand::CycleVideoAspect,
+            ),
+            (
+                "player-video-crop",
+                "Crop",
+                "Crop",
+                "player-video-crop-value",
+                "4:3",
+                IconName::Square,
+                PlayerCommand::CycleVideoCrop,
+            ),
+            (
+                "player-video-zoom",
+                "Zoom",
+                "Zoom",
+                "player-video-zoom-value",
+                "2:1",
+                IconName::Maximize,
+                PlayerCommand::CycleVideoZoom,
+            ),
+            (
+                "player-video-rotation",
+                "Rotate",
+                "Rotate",
+                "player-video-rotation-value",
+                "90°",
+                IconName::RotateCw,
+                PlayerCommand::CycleVideoRotation,
+            ),
+            (
+                "player-video-flip",
+                "Flip / mirror",
+                "Flip or mirror",
+                "player-video-flip-value",
+                "Horizontal",
+                IconName::SlidersHorizontal,
+                PlayerCommand::CycleVideoFlip,
+            ),
+        ];
+        assert_eq!(specs.len(), expected.len());
+        for (spec, (id, label, aria_label, value_id, value, icon, command)) in
+            specs.iter().zip(expected)
+        {
+            assert_eq!(spec.id, id, "{id} row id");
+            assert_eq!(spec.label, label, "{id} visible label");
+            assert_eq!(spec.aria_label, aria_label, "{id} aria label");
+            assert_eq!(spec.value_id, value_id, "{id} value id");
+            assert_eq!(spec.value, value, "{id} current value");
+            assert!(spec.selected, "{id} selected");
+            assert_eq!(spec.icon, icon, "{id} icon");
+            assert_eq!(spec.command, command, "{id} command");
+        }
+    }
+
+    #[test]
+    fn framing_rows_clear_selection_at_defaults() {
+        let video = PlayerMenuVideo::from_adjustments(&VideoAdjustments::default(), None);
+        let values: Vec<_> = VIDEO_FRAMING_ROWS
+            .iter()
+            .map(|row| row.value(&video))
+            .collect();
+        assert_eq!(values, ["Auto", "Off", "Fit", "None", "None"]);
+        assert!(
+            VIDEO_FRAMING_ROWS.iter().all(|row| !row.selected(&video)),
+            "default framing values are unselected"
+        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    struct FramingRowsHarness {
+        video: PlayerMenuVideo,
+        can_embed: bool,
+        commands: Rc<RefCell<Vec<PlayerCommand>>>,
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    impl Render for FramingRowsHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui_kit::Window,
+            cx: &mut Context<Self>,
+        ) -> impl IntoElement {
+            let commands = Rc::clone(&self.commands);
+            let handler: PlayerHandler = Rc::new(move |command, _, _| {
+                commands.borrow_mut().push(command);
+            });
+            let model = PlayerMenuModel {
+                can_embed: self.can_embed,
+                ..PlayerMenuModel::default()
+            };
+            gpui_kit::base::v_flex().children(video_framing_rows(&self.video, &model, &handler, cx))
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn gpui_video_framing_rows_preserve_ids_labels_values_and_commands(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::theme::apply(app);
+        });
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let view_commands = Rc::clone(&commands);
+        let video = framing_video();
+        let handle = cx.open_window(Size::new(px(600.), px(800.)), |window, cx| {
+            let view = cx.new(|_| FramingRowsHarness {
+                video,
+                can_embed: true,
+                commands: view_commands,
+            });
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let expected = [
+                (
+                    "player-video-aspect",
+                    "Aspect ratio",
+                    "player-video-aspect-value",
+                    "16:9",
+                ),
+                (
+                    "player-video-crop",
+                    "Crop",
+                    "player-video-crop-value",
+                    "4:3",
+                ),
+                (
+                    "player-video-zoom",
+                    "Zoom",
+                    "player-video-zoom-value",
+                    "2:1",
+                ),
+                (
+                    "player-video-rotation",
+                    "Rotate",
+                    "player-video-rotation-value",
+                    "90°",
+                ),
+                (
+                    "player-video-flip",
+                    "Flip or mirror",
+                    "player-video-flip-value",
+                    "Horizontal",
+                ),
+            ];
+            for (id, label, value_id, value) in expected {
+                assert_eq!(window.find(id).label(), Some(label), "{id} aria label");
+                assert_eq!(
+                    window.find(value_id).label(),
+                    Some(value),
+                    "{value_id} value"
+                );
+                assert_eq!(window.find(id).checked(), Some(true), "{id} selected");
+                assert_ne!(window.find(id).disabled(), Some(true), "{id} enabled");
+            }
+            for (id, ..) in expected {
+                window.click(id, cx);
+                window.render_frame(cx);
+            }
+        })
+        .expect("render framing rows test");
+        assert_eq!(
+            *commands.borrow(),
+            vec![
+                PlayerCommand::CycleVideoAspect,
+                PlayerCommand::CycleVideoCrop,
+                PlayerCommand::CycleVideoZoom,
+                PlayerCommand::CycleVideoRotation,
+                PlayerCommand::CycleVideoFlip,
+            ]
+        );
+    }
 }
