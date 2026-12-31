@@ -12,6 +12,7 @@ use crate::services::playback::player_accessibility::AccessibilitySettings;
 use crate::theme::HIT_TARGET_MIN_PX;
 
 use super::SettingsHandler;
+use super::section::SettingsSection;
 
 pub(super) const ACCESSIBILITY_HELP: &str = "Text size scales the whole interface from 85% to 150% (default 100%). High contrast strengthens text, controls, and borders for WCAG AA readability. Reduce motion follows the system GPUI setting by default, can be forced on, or set to full motion; the VISTORA reduce-motion environment override still wins. Changes preview immediately and are saved with SAVE SETTINGS.";
 
@@ -92,7 +93,7 @@ pub(super) fn render_accessibility(
     let reduce_motion = settings.reduce_motion;
     super::section::retained_panel(cx)
         .child(super::section::section_header(
-            "Accessibility",
+            SettingsSection::Accessibility,
             ACCESSIBILITY_HELP,
             cx,
         ))

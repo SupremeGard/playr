@@ -12,7 +12,7 @@ use crate::services::storage_service;
 use crate::state::settings_form_state::StorageConfirm;
 
 use super::confirmations::storage_confirm_panel;
-use super::section;
+use super::section::{self, SettingsSection};
 
 pub(super) const STORAGE_HELP: &str = "Poster and backdrop artwork is cached in this directory and swept automatically, oldest first and never touching files modified within the last 24 hours, when the total grows past the cap below (default 512 MiB; 16–8192 MiB; a changed cap applies from the next startup's sweep). Clearing is manual and confirmed: it removes only this app's own cache files — for TVMaze only its episode-cache files — and never history, settings, watchlist or media. “Clean expired temps” removes only entries older than 24 hours under this app's own temp folders (playr-remux, playr-torrent, playr-moderation, player HTML and merged-download leftovers); the same sweep also runs automatically at startup. Backup exports the active profile's history, watchlist, settings, search recents, collections, ratings, command recents and profile details to the file below with API keys and PIN material stripped (the profile PIN stays local); importing replaces those files after confirmation. Backups cover the active profile only.";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +89,7 @@ pub(super) fn render_storage_section(
     let mut body = v_flex()
         .gap_3()
         .child(section::section_header(
-            section::SECTION_TITLES[7],
+            SettingsSection::Storage,
             STORAGE_HELP,
             cx,
         ))

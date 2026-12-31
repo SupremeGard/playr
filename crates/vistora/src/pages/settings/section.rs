@@ -16,41 +16,81 @@ use crate::state::settings_form_state::{SettingsNavigationState, SettingsTab};
 
 use super::SettingsHandler;
 
-pub(super) const SECTION_TITLES: [&str; 9] = [
-    "Profiles",
-    "Playback",
-    "Subtitles",
-    "Library",
-    "Discovery",
-    "Network",
-    "Security",
-    "Storage",
-    "Diagnostics",
-];
-fn help_summary(title: &str) -> &'static str {
-    match title {
-        "Profiles" => "Per-profile history, watchlist, settings, and optional PIN protection.",
-        "Playback" => "Default player, transport defaults, autoplay, repeat, and seeking.",
-        "Subtitles" => "Language, size, style, delay, and online subtitle search.",
-        "Audio" => "Output device, volume ceiling, ReplayGain, channels, and passthrough.",
-        "Capture" => "Screenshot format, capture folders, and capture transport buttons.",
-        "Accessibility" => "Text size, high contrast, and reduced motion.",
-        "Shortcuts" => "Player key bindings, presets, and per-action resets.",
-        "Library" => "Library folders and duplicate candidate hashing.",
-        "Discovery" => "TMDB metadata and artwork enrichment.",
-        "Network" => "yt-dlp, VPN routing, torrent discovery, seeding, and transfer limits.",
-        "Security" => "Adult blocking and moderation status.",
-        "Storage" => "Cache limits, cleanup, and profile backup or restore.",
-        "Diagnostics" => "Detected tools, VPN route checks, and player diagnostics.",
-        _ => "",
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum SettingsSection {
+    Profiles,
+    Playback,
+    Subtitles,
+    Audio,
+    Capture,
+    Accessibility,
+    Shortcuts,
+    Library,
+    Discovery,
+    Network,
+    Security,
+    Storage,
+    Diagnostics,
+}
+
+impl SettingsSection {
+    #[must_use]
+    pub(super) const fn title(self) -> &'static str {
+        match self {
+            Self::Profiles => "Profiles",
+            Self::Playback => "Playback",
+            Self::Subtitles => "Subtitles",
+            Self::Audio => "Audio",
+            Self::Capture => "Capture",
+            Self::Accessibility => "Accessibility",
+            Self::Shortcuts => "Shortcuts",
+            Self::Library => "Library",
+            Self::Discovery => "Discovery",
+            Self::Network => "Network",
+            Self::Security => "Security",
+            Self::Storage => "Storage",
+            Self::Diagnostics => "Diagnostics",
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn summary(self) -> &'static str {
+        match self {
+            Self::Profiles => {
+                "Per-profile history, watchlist, settings, and optional PIN protection."
+            }
+            Self::Playback => "Default player, transport defaults, autoplay, repeat, and seeking.",
+            Self::Subtitles => "Language, size, style, delay, and online subtitle search.",
+            Self::Audio => "Output device, volume ceiling, ReplayGain, channels, and passthrough.",
+            Self::Capture => "Screenshot format, capture folders, and capture transport buttons.",
+            Self::Accessibility => "Text size, high contrast, and reduced motion.",
+            Self::Shortcuts => "Player key bindings, presets, and per-action resets.",
+            Self::Library => "Library folders and duplicate candidate hashing.",
+            Self::Discovery => "TMDB metadata and artwork enrichment.",
+            Self::Network => {
+                "yt-dlp, VPN routing, torrent discovery, seeding, and transfer limits."
+            }
+            Self::Security => "Adult blocking and moderation status.",
+            Self::Storage => "Cache limits, cleanup, and profile backup or restore.",
+            Self::Diagnostics => "Detected tools, VPN route checks, and player diagnostics.",
+        }
+    }
+
+    pub(super) fn help_toggle_id(self) -> String {
+        format!("settings-help-toggle-{}", self.title())
+    }
+
+    pub(super) fn help_body_id(self) -> String {
+        format!("settings-help-body-{}", self.title())
     }
 }
 
 pub(super) fn section_header(
-    title: &'static str,
+    section: SettingsSection,
     help: &'static str,
     cx: &mut App,
 ) -> impl IntoElement {
+    let title = section.title();
     let expanded = SettingsNavigationState::help_expanded(cx, title);
     let toggle_label = if expanded { "Hide details" } else { "Details" };
     let mut header = v_flex()
@@ -70,7 +110,7 @@ pub(super) fn section_header(
                         .child(title.to_string()),
                 )
                 .child(
-                    Button::new(format!("settings-help-toggle-{title}"))
+                    Button::new(section.help_toggle_id())
                         .ghost()
                         .small()
                         .label(toggle_label)
@@ -85,12 +125,12 @@ pub(super) fn section_header(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(help_summary(title)),
+                .child(section.summary()),
         );
     if expanded {
         header = header.child(
             div()
-                .id(format!("settings-help-body-{title}"))
+                .id(section.help_body_id())
                 .test_support()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
@@ -364,35 +404,74 @@ pub(super) fn overview_panels(inputs: FrameHeadingInputs<'_>, cx: &mut App) -> i
 mod tests {
     use super::*;
 
+    const SETTINGS_SECTIONS: [SettingsSection; 13] = [
+        SettingsSection::Profiles,
+        SettingsSection::Playback,
+        SettingsSection::Subtitles,
+        SettingsSection::Audio,
+        SettingsSection::Capture,
+        SettingsSection::Accessibility,
+        SettingsSection::Shortcuts,
+        SettingsSection::Library,
+        SettingsSection::Discovery,
+        SettingsSection::Network,
+        SettingsSection::Security,
+        SettingsSection::Storage,
+        SettingsSection::Diagnostics,
+    ];
+
+    const EXPECTED_TITLES: [&str; 13] = [
+        "Profiles",
+        "Playback",
+        "Subtitles",
+        "Audio",
+        "Capture",
+        "Accessibility",
+        "Shortcuts",
+        "Library",
+        "Discovery",
+        "Network",
+        "Security",
+        "Storage",
+        "Diagnostics",
+    ];
+
     #[test]
-    fn section_titles_are_in_s14_order_without_general() {
+    fn section_order_and_titles_match_the_existing_page() {
         assert_eq!(
-            SECTION_TITLES,
-            [
-                "Profiles",
-                "Playback",
-                "Subtitles",
-                "Library",
-                "Discovery",
-                "Network",
-                "Security",
-                "Storage",
-                "Diagnostics",
-            ]
+            SETTINGS_SECTIONS.map(SettingsSection::title),
+            EXPECTED_TITLES
+        );
+        let mut seen_titles = std::collections::HashSet::new();
+        for (section, title) in SETTINGS_SECTIONS.into_iter().zip(EXPECTED_TITLES) {
+            assert!(seen_titles.insert(title), "{title} must not be duplicated");
+            assert_eq!(
+                section.help_toggle_id(),
+                format!("settings-help-toggle-{title}")
+            );
+            assert_eq!(
+                section.help_body_id(),
+                format!("settings-help-body-{title}")
+            );
+        }
+        assert_eq!(
+            SettingsSection::Accessibility.help_toggle_id(),
+            "settings-help-toggle-Accessibility"
+        );
+        assert_eq!(
+            SettingsSection::Accessibility.help_body_id(),
+            "settings-help-body-Accessibility"
         );
     }
 
     #[test]
     fn every_settings_section_has_a_concise_summary() {
-        for title in
-            SECTION_TITLES
-                .into_iter()
-                .chain(["Accessibility", "Shortcuts", "Audio", "Capture"])
-        {
-            let summary = help_summary(title);
+        for section in SETTINGS_SECTIONS {
+            let summary = section.summary();
             assert!(
                 !summary.is_empty() && summary.len() < 100,
-                "{title} summary must stay concise; got {summary:?}"
+                "{} summary must stay concise; got {summary:?}",
+                section.title()
             );
         }
     }

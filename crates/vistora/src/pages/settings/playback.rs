@@ -19,7 +19,7 @@ use crate::state::player_ui_state::{
 };
 
 use super::SettingsHandler;
-use super::section;
+use super::section::{self, SettingsSection};
 
 pub(super) const PLAYBACK_HELP: &str = "Player may embed arguments (e.g. “mpv --fs”; split on whitespace, so quoted paths with spaces will break). Quality cycles Auto → 720p → 1080p → 2160p. Playback cycles Integrated only → Integrated + VLC fallback → Always external: the integrated player plays first, VLC is only offered when the integrated player can’t play the stream, and Always external is the compatibility mode that always launches the external player. Autoplay next episode applies to integrated playback only and plays the verified next episode when playback ends. Repeat file, seek step (5/10/15/30 s), and exact vs keyframe seeking are saved defaults applied at native playback start; native playback supports 0.25×–16× speed, repeat file, frame stepping, J/K/L shuttle, go-to-time, and chapter keys, while the WebView fallback clamps speed to 0.25×–4× and hides unsupported transport controls. On Linux, the WebView needs an X11 window; PLAYR_VISTORA_WAYLAND=1 opts into native Wayland (the WebView integrated player falls back to the external offer), and a Linux build with the native-player feature uses the platform default (Wayland when available) when PLAYR_VISTORA_NATIVE_PLAYER selects the native player.";
 pub(super) const SUBTITLES_HELP: &str = "Subtitle language applies to torrent plays and same-stem sidecar subtitles for local videos, including direct and remuxed playback: a matching language sidecar is used when present, otherwise an untagged sidecar, and no subtitles are attached when neither exists. When set, it overrides any per-title remembered choice. Subtitle size cycles 100% → 125% → 150% and subtitle delay steps within ±10s in 0.1s steps; both are starting defaults for each player session. Style, delay, and secondary-track changes made during playback stay with that video. Subtitle color, background, position, outline, shadow, and ASS override defaults apply to native playback; the WebView fallback keeps the size and delay subset. The OpenSubtitles API key enables “Find subtitles online…” in the native player panel; it is stored in plaintext in vistora-settings.json, the PLAYR_VISTORA_OPENSUBTITLES_KEY environment variable works too without being saved, and backups strip the key.";
@@ -172,7 +172,7 @@ fn playback_section_rows(inputs: &RetainedPlaybackInputs<'_>, cx: &mut App) -> V
     let settings = inputs.settings;
     let playback_prefs = settings.player_preferences.playback.sanitized();
     vec![
-        section::section_header(section::SECTION_TITLES[1], PLAYBACK_HELP, cx).into_any_element(),
+        section::section_header(SettingsSection::Playback, PLAYBACK_HELP, cx).into_any_element(),
         section::edit_row("Default player", inputs.player_input, cx).into_any_element(),
         section::cycle_row(
             "settings-playback",
@@ -229,7 +229,7 @@ fn subtitle_section_rows(inputs: &RetainedPlaybackInputs<'_>, cx: &mut App) -> V
     let settings = inputs.settings;
     let subtitle_style = settings.player_preferences.subtitle_style.sanitized();
     let mut rows = vec![
-        section::section_header(section::SECTION_TITLES[2], SUBTITLES_HELP, cx).into_any_element(),
+        section::section_header(SettingsSection::Subtitles, SUBTITLES_HELP, cx).into_any_element(),
         section::anchored_row(
             "settings-row-subtitle-language",
             inputs.subtitle_anchor.clone(),
@@ -265,7 +265,7 @@ fn subtitle_section_rows(inputs: &RetainedPlaybackInputs<'_>, cx: &mut App) -> V
 fn audio_section_rows(inputs: &RetainedPlaybackInputs<'_>, cx: &mut App) -> Vec<AnyElement> {
     let audio_prefs = inputs.settings.player_preferences.audio.sanitized();
     vec![
-        section::section_header("Audio", AUDIO_HELP, cx).into_any_element(),
+        section::section_header(SettingsSection::Audio, AUDIO_HELP, cx).into_any_element(),
         section::cycle_row(
             "settings-audio-output-device",
             "Output device",
@@ -319,7 +319,7 @@ fn audio_section_rows(inputs: &RetainedPlaybackInputs<'_>, cx: &mut App) -> Vec<
 fn capture_section_rows(inputs: &RetainedPlaybackInputs<'_>, cx: &mut App) -> Vec<AnyElement> {
     let capture_prefs = inputs.settings.player_preferences.capture.sanitized();
     vec![
-        section::section_header("Capture", CAPTURE_HELP, cx).into_any_element(),
+        section::section_header(SettingsSection::Capture, CAPTURE_HELP, cx).into_any_element(),
         section::cycle_row(
             "settings-capture-format",
             "Screenshot format",
