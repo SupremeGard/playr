@@ -5,9 +5,7 @@ use gpui_kit::Entity;
 use gpui_kit::Task;
 use gpui_kit::component::input::InputState;
 
-use crate::services::downloads_service::{
-    DownloadProgress, SeedingPolicy, ShareProgress, ShareState,
-};
+use crate::services::downloads_service::{SeedingPolicy, ShareProgress, ShareState};
 
 pub(crate) use crate::services::downloads_service::{
     DownloadEntry, DownloadKind, DownloadOrigin, DownloadStatus,
@@ -50,24 +48,6 @@ pub(crate) struct RemoveConfirm {
     pub(crate) title: String,
     pub(crate) paths: Vec<PathBuf>,
     pub(crate) error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct EntryStatusUpdate {
-    pub(crate) old_status: DownloadStatus,
-    pub(crate) new_status: DownloadStatus,
-    pub(crate) title: String,
-    pub(crate) kind: DownloadKind,
-    pub(crate) session_changed: bool,
-    pub(crate) status_changed: bool,
-    pub(crate) terminal: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum EntryStatusOutcome {
-    Updated(EntryStatusUpdate),
-    MissingEntry,
-    StatusNotDerivable,
 }
 
 pub(crate) struct DownloadsState {
@@ -193,50 +173,6 @@ impl DownloadsState {
 
     pub(crate) fn entry_index(&self, id: &str) -> Option<usize> {
         self.entries.iter().position(|entry| entry.id == id)
-    }
-
-    pub(crate) fn apply_entry_status_progress(
-        &mut self,
-        id: &str,
-        progress: &DownloadProgress,
-        derive_status: impl FnOnce(&DownloadEntry) -> Option<DownloadStatus>,
-    ) -> EntryStatusOutcome {
-        let Some(index) = self.entry_index(id) else {
-            return EntryStatusOutcome::MissingEntry;
-        };
-        let old_entry = &self.entries[index];
-        let Some(new_status) = derive_status(old_entry) else {
-            return EntryStatusOutcome::StatusNotDerivable;
-        };
-        let old_status = old_entry.status.clone();
-        let old_session = old_entry.session.clone();
-        let title = old_entry.title.clone();
-        let kind = old_entry.kind;
-        let entry = &mut self.entries[index];
-        entry.session.apply_progress(progress);
-        if let DownloadStatus::Completed { path } | DownloadStatus::Seeding { path, .. } =
-            &new_status
-        {
-            entry.session.completed_path = Some(path.clone());
-        }
-        let session_changed = entry.session != old_session;
-        let status_changed = entry.status != new_status;
-        if status_changed {
-            entry.status = new_status.clone();
-        }
-        let terminal = new_status.is_terminal();
-        if terminal {
-            self.set_entry_unprotected(id, false);
-        }
-        EntryStatusOutcome::Updated(EntryStatusUpdate {
-            old_status,
-            new_status,
-            title,
-            kind,
-            session_changed,
-            status_changed,
-            terminal,
-        })
     }
 }
 
@@ -528,125 +464,6 @@ mod tests {
             session: crate::services::downloads_service::TorrentSessionMeta::default(),
             seeding_prompt: false,
         }
-    }
-
-    #[cfg(feature = "vistora-tests")]
-    fn progress(file_len: Option<u64>) -> DownloadProgress {
-        DownloadProgress {
-            state: crate::services::downloads_service::EngineDownloadState::Downloading,
-            progress_bytes: 0,
-            total_bytes: 0,
-            download_bps: 0,
-            upload_bps: 0,
-            uploaded_bytes: 0,
-            peers: None,
-            file_index: Some(2),
-            file_len,
-            file_path: None,
-            error: None,
-        }
-    }
-
-    #[cfg(feature = "vistora-tests")]
-    #[gpui_kit::test]
-    fn apply_entry_status_progress_updates_session_completed_path_and_flags(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
-        let mut state = downloads_state_fixture(cx);
-        let old_status = DownloadStatus::Checking {
-            progress_bytes: 1,
-            total_bytes: 2,
-        };
-        state.insert_entry(entry("dl-1", old_status.clone()));
-        let path = PathBuf::from("/tmp/downloads/dl-1/Movie.mkv");
-        let new_status = DownloadStatus::Seeding {
-            path: path.clone(),
-            total_bytes: 2,
-            uploaded_bytes: 0,
-            upload_bps: 0,
-            peers: Some(1),
-        };
-
-        let outcome = state
-            .apply_entry_status_progress("dl-1", &progress(Some(64)), |_| Some(new_status.clone()));
-
-        let EntryStatusOutcome::Updated(update) = outcome else {
-            panic!("expected updated status, got {outcome:?}");
-        };
-        assert_eq!(update.old_status, old_status);
-        assert_eq!(update.new_status, new_status);
-        assert!(update.session_changed);
-        assert!(update.status_changed);
-        assert!(!update.terminal);
-        let current = state.entry("dl-1").expect("entry exists");
-        assert_eq!(current.status, new_status);
-        assert_eq!(current.session.file_index, Some(2));
-        assert_eq!(current.session.file_len, Some(64));
-        assert_eq!(
-            current.session.completed_path.as_deref(),
-            Some(path.as_path())
-        );
-
-        let outcome = state
-            .apply_entry_status_progress("dl-1", &progress(None), |_| Some(new_status.clone()));
-        let EntryStatusOutcome::Updated(update) = outcome else {
-            panic!("expected repeated update, got {outcome:?}");
-        };
-        assert!(!update.session_changed);
-        assert!(!update.status_changed);
-        assert!(!update.terminal);
-    }
-
-    #[cfg(feature = "vistora-tests")]
-    #[gpui_kit::test]
-    fn apply_entry_status_progress_handles_missing_non_derivable_and_terminal(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
-        let mut state = downloads_state_fixture(cx);
-        state.insert_entry(entry(
-            "dl-2",
-            DownloadStatus::Downloading {
-                progress_bytes: 1,
-                total_bytes: 2,
-                download_bps: 0,
-                upload_bps: 0,
-                uploaded_bytes: 0,
-                peers: None,
-            },
-        ));
-        state.unprotected_entries.insert("dl-2".to_string());
-        state.unprotected_entries.insert("other".to_string());
-
-        let outcome = state.apply_entry_status_progress("dl-2", &progress(None), |_| None);
-        assert_eq!(outcome, EntryStatusOutcome::StatusNotDerivable);
-        assert!(state.unprotected_entries.contains("dl-2"));
-        assert!(matches!(
-            state.entry("dl-2").map(|entry| &entry.status),
-            Some(DownloadStatus::Downloading { .. })
-        ));
-
-        let completed = DownloadStatus::Completed {
-            path: PathBuf::from("/tmp/downloads/dl-2/Movie.mkv"),
-        };
-        let outcome = state
-            .apply_entry_status_progress("dl-2", &progress(Some(8)), |_| Some(completed.clone()));
-        let EntryStatusOutcome::Updated(update) = outcome else {
-            panic!("expected terminal update, got {outcome:?}");
-        };
-        assert!(update.terminal);
-        assert!(update.session_changed);
-        assert!(update.status_changed);
-        assert!(!state.unprotected_entries.contains("dl-2"));
-        assert!(state.unprotected_entries.contains("other"));
-        assert_eq!(
-            state.entry("dl-2").map(|entry| &entry.status),
-            Some(&completed)
-        );
-
-        let missing = state.apply_entry_status_progress("missing", &progress(None), |_| {
-            panic!("missing entry must not derive status")
-        });
-        assert_eq!(missing, EntryStatusOutcome::MissingEntry);
     }
 
     #[cfg(feature = "vistora-tests")]

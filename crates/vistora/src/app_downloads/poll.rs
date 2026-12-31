@@ -6,7 +6,7 @@ use crate::services::ProfileContext;
 use crate::services::downloads_service::{
     self, DownloadProgress, EngineDownloadState, ShareProgress, ShareState,
 };
-use crate::state::downloads_state::{DownloadKind, DownloadStatus, EntryStatusOutcome};
+use crate::state::downloads_state::{DownloadKind, DownloadStatus};
 
 use super::{DOWNLOAD_POLL_INTERVAL, VistoraView};
 
@@ -251,46 +251,58 @@ impl VistoraView {
         new_status: DownloadStatus,
         cx: &mut Context<Self>,
     ) {
-        let outcome = self
-            .downloads_ctl
-            .apply_entry_status_progress(id, &progress, |_| Some(new_status));
-        let update = match outcome {
-            EntryStatusOutcome::Updated(update) => update,
-            EntryStatusOutcome::MissingEntry => {
-                self.downloads_runtime.release_active(id);
-                return;
-            }
-            EntryStatusOutcome::StatusNotDerivable => return,
+        let Some(entry_snapshot) = self.downloads_ctl.entry(id).cloned() else {
+            self.downloads_runtime.release_active(id);
+            return;
         };
-        let old_badge = update.old_status.badge_label();
+        let old_badge = entry_snapshot.status.badge_label();
         let old_was_completed = matches!(
-            update.old_status,
+            entry_snapshot.status,
             DownloadStatus::Completed { .. } | DownloadStatus::Seeding { .. }
         );
-        let old_was_completed_only = matches!(update.old_status, DownloadStatus::Completed { .. });
-        let session_or_status_changed = update.session_changed || update.status_changed;
-        let persist = session_or_status_changed
-            || old_badge != update.new_status.badge_label()
-            || update.terminal;
-        if update.terminal {
-            self.downloads_runtime.release_active(id);
+        let old_was_completed_only =
+            matches!(entry_snapshot.status, DownloadStatus::Completed { .. });
+        let mut session_changed = false;
+        let mut status_changed = false;
+        if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+            let old_session = entry.session.clone();
+            entry.session.apply_progress(&progress);
+            match &new_status {
+                DownloadStatus::Completed { path } | DownloadStatus::Seeding { path, .. } => {
+                    entry.session.completed_path = Some(path.clone());
+                }
+                _ => {}
+            }
+            session_changed = entry.session != old_session;
+            if entry.status != new_status {
+                entry.status = new_status.clone();
+                status_changed = true;
+            }
         }
-        let should_check_seeding = matches!(update.new_status, DownloadStatus::Completed { .. })
+        let terminal = new_status.is_terminal();
+        let session_or_status_changed = session_changed || status_changed;
+        let persist =
+            session_or_status_changed || old_badge != new_status.badge_label() || terminal;
+        if terminal {
+            self.downloads_runtime.release_active(id);
+            self.downloads_ctl.set_entry_unprotected(id, false);
+        }
+        let should_check_seeding = matches!(new_status, DownloadStatus::Completed { .. })
             && !old_was_completed_only
-            && update.kind == DownloadKind::Torrent;
+            && entry_snapshot.kind == DownloadKind::Torrent;
         let newly_completed =
-            matches!(update.new_status, DownloadStatus::Completed { .. }) && !old_was_completed;
+            matches!(new_status, DownloadStatus::Completed { .. }) && !old_was_completed;
         if persist {
             self.persist_downloads(cx);
         }
         if newly_completed {
-            self.set_status(format!("Download complete · {}", update.title), cx);
+            self.set_status(format!("Download complete · {}", entry_snapshot.title), cx);
             self.load_library(cx);
         }
         if should_check_seeding {
             let _ = self.handle_completed_torrent_seeding(id, cx);
         }
-        if session_or_status_changed || old_badge != update.new_status.badge_label() {
+        if session_or_status_changed || old_badge != new_status.badge_label() {
             cx.notify();
         }
     }
@@ -301,29 +313,41 @@ impl VistoraView {
         progress: &DownloadProgress,
         poll: &mut PollUpdate,
     ) {
-        match self
-            .downloads_ctl
-            .apply_entry_status_progress(id, progress, |entry| {
-                let expected_len = progress.file_len.or(entry.session.file_len);
-                DownloadStatus::from_progress_with_expected(progress, expected_len)
-            }) {
-            EntryStatusOutcome::Updated(update) => {
-                let old_badge = update.old_status.badge_label();
-                if update.session_changed || update.status_changed {
-                    poll.changed = true;
-                }
-                if update.session_changed || old_badge != update.new_status.badge_label() {
-                    poll.persist = true;
-                }
-                if update.terminal {
-                    self.downloads_runtime.release_active(id);
-                    poll.persist = true;
-                }
+        let Some(entry_snapshot) = self.downloads_ctl.entry(id).cloned() else {
+            self.downloads_runtime.release_active(id);
+            return;
+        };
+        let expected_len = progress.file_len.or(entry_snapshot.session.file_len);
+        let Some(new_status) = DownloadStatus::from_progress_with_expected(progress, expected_len)
+        else {
+            return;
+        };
+        let terminal = new_status.is_terminal();
+        let old_badge = entry_snapshot.status.badge_label();
+        let mut session_changed = false;
+        let mut status_changed = false;
+        if let Some(entry) = self.downloads_ctl.entry_mut(id) {
+            let old_session = entry.session.clone();
+            entry.session.apply_progress(progress);
+            if let DownloadStatus::Seeding { path, .. } = &new_status {
+                entry.session.completed_path = Some(path.clone());
             }
-            EntryStatusOutcome::MissingEntry => {
-                self.downloads_runtime.release_active(id);
+            session_changed = entry.session != old_session;
+            if entry.status != new_status {
+                entry.status = new_status.clone();
+                status_changed = true;
             }
-            EntryStatusOutcome::StatusNotDerivable => {}
+        }
+        if session_changed || status_changed {
+            poll.changed = true;
+        }
+        if session_changed || old_badge != new_status.badge_label() {
+            poll.persist = true;
+        }
+        if terminal {
+            self.downloads_runtime.release_active(id);
+            self.downloads_ctl.set_entry_unprotected(id, false);
+            poll.persist = true;
         }
     }
 
