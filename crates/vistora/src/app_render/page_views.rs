@@ -239,13 +239,14 @@ impl VistoraView {
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
+        let pool = self.enrichment_refs();
         let stats = self.history_ctl.stats_now();
         pages::history::render(
             &pages::history::HistoryRenderInputs {
                 items: &self.history_ctl.history,
                 state: &self.history_ctl.history_state,
                 continue_only: false,
-                pool: &[],
+                pool: &pool,
                 snapshot: &stats,
                 watchlisted,
                 on_open: handlers.open.clone(),

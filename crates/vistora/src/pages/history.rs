@@ -5,113 +5,47 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div};
+use gpui_kit::{
+    AnyElement, App, IntoElement, ParentElement as _, Styled as _, TestSupportExt as _, div, rems,
+};
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use crate::components::page_chrome::{heading_block, stat_card, tracked_entries_sub};
 use crate::components::poster_card::{
-    OpenHandler, PlayHandler, WatchlistHandler, media_from_title, poster_card,
+    OpenHandler, POSTER_WIDTH_REMS, PlayHandler, WatchlistHandler, poster_card,
 };
+use crate::components::poster_row::rail_heading;
 use crate::components::states::{LoadState, empty_state_with_icon, loading_state};
-use crate::services::display_title::clean_stored_display_title;
-use crate::services::history_service::{
-    HistoryItem, format_position, is_in_progress, resumable_position_secs,
-};
+use crate::services::MediaRef;
+use crate::services::history_service::{HistoryItem, is_in_progress};
 use crate::services::stats_service::{StatsSnapshot, format_tracked_duration};
-use crate::services::{MediaKind, MediaRef};
 use crate::state::ui_copy::{
-    CONTINUE_WATCHING_LABEL, NOTHING_TO_CONTINUE_LABEL, TRACKED_PLAYS_LABEL,
+    CONTINUE_WATCHING_LABEL, NOTHING_TO_CONTINUE_LABEL, TRACKED_PLAYS_LABEL, play_aria_label,
 };
 
 mod featured;
 
 use featured::{enriched_media, featured_panel};
 
-fn play_pill(play_count: u32, cx: &mut App) -> impl IntoElement {
-    let label = if play_count == 1 {
-        "1 play".to_string()
-    } else {
-        format!("{play_count} plays")
+fn history_card_facts(item: &HistoryItem) -> Vec<String> {
+    let plays = match item.play_count {
+        0 => "Not tracked".to_string(),
+        1 => "1 play".to_string(),
+        count => format!("{count} plays"),
     };
-    div()
-        .rounded_full()
-        .bg(cx.theme().background)
-        .border_1()
-        .border_color(cx.theme().border)
-        .px_2()
-        .py_0p5()
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().primary)
-                .child(label),
-        )
+    vec![item.kind_text().to_string(), plays]
 }
 
-fn history_row_meta(item: &HistoryItem) -> Vec<String> {
-    let mut meta = vec![item.kind_text().to_string()];
-    if let Some(episode) = &item.episode_label {
-        meta.push(episode.clone());
-    }
-    if let Some(position) = resumable_position_secs(item) {
-        meta.push(format!("Resumes at {}", format_position(Some(position))));
-    }
-    meta
+fn split_history(items: &[HistoryItem]) -> (Vec<&HistoryItem>, Vec<&HistoryItem>) {
+    items.iter().partition(|item| item.play_count > 0)
 }
 
-fn history_row_media(item: &HistoryItem) -> MediaRef {
-    let mut media = media_from_title(&item.title, "History");
-    media.title = clean_stored_display_title(&item.title);
-    media.episode_label.clone_from(&item.episode_label);
-    if item.kind == MediaKind::Episode {
-        media.kind = MediaKind::Episode;
-    }
-    media
-}
-
-fn history_row(
-    item: &HistoryItem,
-    show_pill: bool,
-    on_play: &PlayHandler,
-    cx: &mut App,
-) -> impl IntoElement {
-    let media = history_row_media(item);
-    let play_media = media.clone();
-    let play = on_play.clone();
-    let meta = history_row_meta(item);
-    let mut row = h_flex()
-        .items_center()
-        .gap_3()
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().foreground)
-                        .child(media.title.clone()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(meta.join(" · ")),
-                ),
-        )
-        .child(
-            Button::new(format!("history-play-{}", item.title))
-                .primary()
-                .small()
-                .label("Play")
-                .on_click(move |_, window, cx| play(play_media.clone(), window, cx)),
-        );
-    if show_pill {
-        row = row.child(play_pill(item.play_count, cx));
-    }
-    row
+struct HistoryCardInputs<'a> {
+    pool: &'a [&'a MediaRef],
+    watchlisted: &'a dyn Fn(&str) -> bool,
+    on_open: &'a OpenHandler,
+    on_toggle_watchlist: &'a WatchlistHandler,
+    on_play: &'a PlayHandler,
 }
 
 struct ContinueBodyInputs<'a> {
@@ -196,18 +130,89 @@ fn continue_body(inputs: &ContinueBodyInputs<'_>, cx: &mut App) -> Vec<AnyElemen
     body
 }
 
-fn group_header(title: &str, note: &str, cx: &mut App) -> impl IntoElement {
-    h_flex()
-        .items_center()
+fn history_card(item: &HistoryItem, inputs: &HistoryCardInputs<'_>, cx: &mut App) -> AnyElement {
+    let HistoryCardInputs {
+        pool,
+        watchlisted,
+        on_open,
+        on_toggle_watchlist,
+        on_play,
+    } = inputs;
+    let on_open = *on_open;
+    let on_toggle_watchlist = *on_toggle_watchlist;
+    let on_play = *on_play;
+    let media = enriched_media(item, pool);
+    let play_media = media.clone();
+    let play = on_play.clone();
+    let facts = history_card_facts(item).join(" · ");
+    let play_label = play_aria_label(&media.title);
+    v_flex()
+        .w(rems(POSTER_WIDTH_REMS))
+        .min_w_0()
+        .flex_shrink_0()
         .justify_between()
-        .gap_3()
+        .gap_2()
         .child(
-            div()
-                .text_base()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(title.to_string()),
+            poster_card(
+                media.clone(),
+                watchlisted(&media.id),
+                on_open.clone(),
+                on_toggle_watchlist.clone(),
+            )
+            .with_focus_key(format!("history-card-{}", media.id)),
         )
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(facts),
+                )
+                .child(
+                    Button::new(format!("history-play-{}", item.title))
+                        .primary()
+                        .small()
+                        .label("Play")
+                        .accessibility_label(play_label)
+                        .on_click(move |_, window, cx| play(play_media.clone(), window, cx)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn history_card_grid(
+    items: &[&HistoryItem],
+    inputs: &HistoryCardInputs<'_>,
+    cx: &mut App,
+) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
+        .items_stretch()
+        .gap_3()
+        .children(
+            items
+                .iter()
+                .copied()
+                .map(|item| history_card(item, inputs, cx)),
+        )
+}
+
+fn group_header(title: &str, note: &str, cx: &mut App) -> impl IntoElement {
+    v_flex()
+        .w_full()
+        .gap(rems(0.25))
+        .child(rail_heading(title, None, cx))
         .child(
             div()
                 .text_xs()
@@ -216,17 +221,42 @@ fn group_header(title: &str, note: &str, cx: &mut App) -> impl IntoElement {
         )
 }
 
+fn history_section(
+    id: &str,
+    title: &str,
+    note: &str,
+    items: &[&HistoryItem],
+    inputs: &HistoryCardInputs<'_>,
+    cx: &mut App,
+) -> impl IntoElement {
+    v_flex()
+        .id(id.to_string())
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .gap_3()
+        .child(group_header(title, note, cx))
+        .child(history_card_grid(items, inputs, cx))
+}
+
+fn stat_cell(card: impl IntoElement) -> impl IntoElement {
+    v_flex().flex_1().min_w(rems(12.)).child(card)
+}
+
 fn stat_cards_row(snapshot: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
     h_flex()
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
         .items_stretch()
         .gap_4()
-        .child(stat_card(
+        .child(stat_cell(stat_card(
             TRACKED_PLAYS_LABEL,
             snapshot.total_plays_tracked.to_string(),
             tracked_entries_sub(snapshot.tracked_entries),
             cx,
-        ))
-        .child(stat_card(
+        )))
+        .child(stat_cell(stat_card(
             "HISTORY ENTRIES",
             snapshot.total_entries.to_string(),
             format!(
@@ -234,59 +264,48 @@ fn stat_cards_row(snapshot: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
                 snapshot.tracked_entries, snapshot.untracked_entries
             ),
             cx,
-        ))
-        .child(stat_card(
+        )))
+        .child(stat_cell(stat_card(
             "WATCH TIME",
             format_tracked_duration(snapshot.total_watched_secs),
             "Tracked playback".to_string(),
             cx,
-        ))
-}
-
-fn history_panel(items: &[HistoryItem], on_play: &PlayHandler, cx: &mut App) -> impl IntoElement {
-    let tracked: Vec<&HistoryItem> = items.iter().filter(|item| item.play_count > 0).collect();
-    let untracked: Vec<&HistoryItem> = items.iter().filter(|item| item.play_count == 0).collect();
-    let mut panel = v_flex()
-        .gap_3()
-        .p_5()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border);
-    if !tracked.is_empty() {
-        panel = panel
-            .child(group_header("RECENT ACTIVITY", "Tracked", cx))
-            .children(
-                tracked
-                    .iter()
-                    .map(|item| history_row(item, true, on_play, cx).into_any_element()),
-            );
-    }
-    if !untracked.is_empty() {
-        if !tracked.is_empty() {
-            panel = panel.child(div().h_1().w_full().bg(cx.theme().border));
-        }
-        panel = panel
-            .child(group_header("OLDER OR EXTERNAL", "Not tracked", cx))
-            .children(
-                untracked
-                    .iter()
-                    .map(|item| history_row(item, false, on_play, cx).into_any_element()),
-            );
-    }
-    panel
+        )))
 }
 
 fn history_body(
     items: &[HistoryItem],
     snapshot: &StatsSnapshot,
-    on_play: &PlayHandler,
+    inputs: &HistoryCardInputs<'_>,
     cx: &mut App,
 ) -> Vec<AnyElement> {
-    vec![
-        stat_cards_row(snapshot, cx).into_any_element(),
-        history_panel(items, on_play, cx).into_any_element(),
-    ]
+    let (tracked, untracked) = split_history(items);
+    let mut body = v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(rems(1.5))
+        .child(stat_cards_row(snapshot, cx));
+    if !tracked.is_empty() {
+        body = body.child(history_section(
+            "history-section-tracked",
+            "Recent activity",
+            "Tracked",
+            &tracked,
+            inputs,
+            cx,
+        ));
+    }
+    if !untracked.is_empty() {
+        body = body.child(history_section(
+            "history-section-untracked",
+            "Older or external",
+            "Not tracked",
+            &untracked,
+            inputs,
+            cx,
+        ));
+    }
+    vec![body.into_any_element()]
 }
 
 pub(crate) struct HistoryRenderInputs<'a> {
@@ -311,7 +330,7 @@ pub(crate) fn render(inputs: &HistoryRenderInputs<'_>, cx: &mut App) -> impl Int
     let on_open = &inputs.on_open;
     let on_toggle_watchlist = &inputs.on_toggle_watchlist;
     let on_play = &inputs.on_play;
-    let mut page = v_flex().gap_4().p_6();
+    let mut page = v_flex().w_full().min_w_0().gap_4().p_6().pb(rems(4.0));
     page = page.child(if continue_only {
         heading_block(
             "IN PROGRESS",
@@ -353,7 +372,14 @@ pub(crate) fn render(inputs: &HistoryRenderInputs<'_>, cx: &mut App) -> impl Int
             cx,
         ));
     }
-    page = page.children(history_body(items, snapshot, on_play, cx));
+    let card_inputs = HistoryCardInputs {
+        pool,
+        watchlisted,
+        on_open,
+        on_toggle_watchlist,
+        on_play,
+    };
+    page = page.children(history_body(items, snapshot, &card_inputs, cx));
     page
 }
 
