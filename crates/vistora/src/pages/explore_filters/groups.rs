@@ -177,50 +177,73 @@ pub(super) fn status_group(inputs: &AdvancedFiltersInputs<'_>, cx: &mut App) -> 
     filter_group("Genre & status", chips, cx)
 }
 
-fn toggle_spec(id: &str, name: &str, on: bool, filters: &CatalogFilters) -> FilterChipSpec {
-    let mut next = filters.clone();
-    match id {
-        "explore-missing-metadata" => next.missing_metadata_only = !on,
-        "explore-missing-artwork" => next.missing_artwork_only = !on,
-        "explore-local-only" => next.local_only = !on,
-        _ => next.available_only = !on,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FilterToggle {
+    MissingMetadata,
+    MissingArtwork,
+    LocalOnly,
+    AvailableOnly,
+}
+
+impl FilterToggle {
+    pub(super) const ALL: [Self; 4] = [
+        Self::MissingMetadata,
+        Self::MissingArtwork,
+        Self::LocalOnly,
+        Self::AvailableOnly,
+    ];
+
+    pub(super) const fn id(self) -> &'static str {
+        match self {
+            Self::MissingMetadata => "explore-missing-metadata",
+            Self::MissingArtwork => "explore-missing-artwork",
+            Self::LocalOnly => "explore-local-only",
+            Self::AvailableOnly => "explore-available-only",
+        }
     }
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::MissingMetadata => MISSING_METADATA_TOGGLE_NAME,
+            Self::MissingArtwork => MISSING_ARTWORK_TOGGLE_NAME,
+            Self::LocalOnly => LOCAL_ONLY_TOGGLE_NAME,
+            Self::AvailableOnly => AVAILABLE_ONLY_TOGGLE_NAME,
+        }
+    }
+
+    pub(super) const fn is_on(self, filters: &CatalogFilters) -> bool {
+        match self {
+            Self::MissingMetadata => filters.missing_metadata_only,
+            Self::MissingArtwork => filters.missing_artwork_only,
+            Self::LocalOnly => filters.local_only,
+            Self::AvailableOnly => filters.available_only,
+        }
+    }
+
+    pub(super) const fn toggle(self, filters: &mut CatalogFilters) {
+        match self {
+            Self::MissingMetadata => filters.missing_metadata_only = !filters.missing_metadata_only,
+            Self::MissingArtwork => filters.missing_artwork_only = !filters.missing_artwork_only,
+            Self::LocalOnly => filters.local_only = !filters.local_only,
+            Self::AvailableOnly => filters.available_only = !filters.available_only,
+        }
+    }
+}
+
+pub(super) fn toggle_spec(toggle: FilterToggle, filters: &CatalogFilters) -> FilterChipSpec {
+    let mut next = filters.clone();
+    toggle.toggle(&mut next);
     FilterChipSpec {
-        id: id.to_string(),
-        label: name.to_string(),
-        selected: on,
+        id: toggle.id().to_string(),
+        label: toggle.label().to_string(),
+        selected: toggle.is_on(filters),
         next,
     }
 }
 
 pub(super) fn availability_group(inputs: &AdvancedFiltersInputs<'_>, cx: &mut App) -> AnyElement {
     let filters = inputs.filters;
-    let specs = [
-        toggle_spec(
-            "explore-missing-metadata",
-            MISSING_METADATA_TOGGLE_NAME,
-            filters.missing_metadata_only,
-            filters,
-        ),
-        toggle_spec(
-            "explore-missing-artwork",
-            MISSING_ARTWORK_TOGGLE_NAME,
-            filters.missing_artwork_only,
-            filters,
-        ),
-        toggle_spec(
-            "explore-local-only",
-            LOCAL_ONLY_TOGGLE_NAME,
-            filters.local_only,
-            filters,
-        ),
-        toggle_spec(
-            "explore-available-only",
-            AVAILABLE_ONLY_TOGGLE_NAME,
-            filters.available_only,
-            filters,
-        ),
-    ];
+    let specs = FilterToggle::ALL.map(|toggle| toggle_spec(toggle, filters));
     let mut rows = v_flex().w_full().min_w_0().gap(rems(0.5));
     let mut pending: Option<FilterChipSpec> = None;
     for spec in specs {

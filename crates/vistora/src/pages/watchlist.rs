@@ -20,8 +20,6 @@ use crate::state::watchlist_state::WatchlistTab;
 pub(crate) type SetTabHandler = Rc<dyn Fn(WatchlistTab, &mut Window, &mut App)>;
 
 struct TabButtonInputs<'a> {
-    id: &'static str,
-    label: &'a str,
     tab: WatchlistTab,
     current: WatchlistTab,
     on_set_tab: &'a SetTabHandler,
@@ -29,8 +27,6 @@ struct TabButtonInputs<'a> {
 
 fn tab_button(inputs: &TabButtonInputs<'_>, cx: &mut App) -> impl IntoElement {
     let TabButtonInputs {
-        id,
-        label,
         tab,
         current,
         on_set_tab,
@@ -38,10 +34,10 @@ fn tab_button(inputs: &TabButtonInputs<'_>, cx: &mut App) -> impl IntoElement {
     let tab = *tab;
     let selected = tab == *current;
     let handler = (*on_set_tab).clone();
-    let mut button = Button::new(*id)
+    let mut button = Button::new(tab.id())
         .ghost()
         .small()
-        .label((*label).to_string())
+        .label(tab.label().to_string())
         .text_color(if selected {
             cx.theme().primary
         } else {
@@ -60,41 +56,19 @@ fn tab_button(inputs: &TabButtonInputs<'_>, cx: &mut App) -> impl IntoElement {
 }
 
 fn tabs_row(tab: WatchlistTab, on_set_tab: &SetTabHandler, cx: &mut App) -> impl IntoElement {
-    h_flex().gap_2().children([
-        tab_button(
-            &TabButtonInputs {
-                id: "watchlist-tab-all",
-                label: "All titles",
-                tab: WatchlistTab::All,
-                current: tab,
-                on_set_tab,
-            },
-            cx,
-        )
-        .into_any_element(),
-        tab_button(
-            &TabButtonInputs {
-                id: "watchlist-tab-movies",
-                label: "Movies",
-                tab: WatchlistTab::Movies,
-                current: tab,
-                on_set_tab,
-            },
-            cx,
-        )
-        .into_any_element(),
-        tab_button(
-            &TabButtonInputs {
-                id: "watchlist-tab-recent",
-                label: "Recently added",
-                tab: WatchlistTab::Recent,
-                current: tab,
-                on_set_tab,
-            },
-            cx,
-        )
-        .into_any_element(),
-    ])
+    h_flex()
+        .gap_2()
+        .children(WatchlistTab::ALL.map(|candidate| {
+            tab_button(
+                &TabButtonInputs {
+                    tab: candidate,
+                    current: tab,
+                    on_set_tab,
+                },
+                cx,
+            )
+            .into_any_element()
+        }))
 }
 
 fn saved_header(count: usize, cx: &mut App) -> impl IntoElement {

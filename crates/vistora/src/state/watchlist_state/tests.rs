@@ -457,6 +457,33 @@ fn watchlist_enriched_items_skips_completed_and_near_end_history_rows() {
 }
 
 #[test]
+fn watchlist_tabs_cover_every_variant_with_stable_labels_and_ids() {
+    assert_eq!(
+        WatchlistTab::ALL,
+        [
+            WatchlistTab::All,
+            WatchlistTab::Movies,
+            WatchlistTab::Recent
+        ],
+        "the tab row lists All, Movies and Recently added in order"
+    );
+    let rows: Vec<(&str, &str)> = WatchlistTab::ALL
+        .into_iter()
+        .map(|tab| (tab.id(), tab.label()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("watchlist-tab-all", "All titles"),
+            ("watchlist-tab-movies", "Movies"),
+            ("watchlist-tab-recent", "Recently added"),
+        ],
+        "labels and element IDs stay stable for every tab"
+    );
+    assert_eq!(WatchlistTab::default(), WatchlistTab::All);
+}
+
+#[test]
 fn tabs_filter_and_sort_by_the_a20_rules() {
     fn item(id: &str, kind_label: &str, added_at: u64) -> WatchlistItem {
         WatchlistItem {

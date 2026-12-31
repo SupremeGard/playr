@@ -13,6 +13,28 @@ pub(crate) enum WatchlistTab {
     Recent,
 }
 
+impl WatchlistTab {
+    pub(crate) const ALL: [Self; 3] = [Self::All, Self::Movies, Self::Recent];
+
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::All => "All titles",
+            Self::Movies => "Movies",
+            Self::Recent => "Recently added",
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn id(self) -> &'static str {
+        match self {
+            Self::All => "watchlist-tab-all",
+            Self::Movies => "watchlist-tab-movies",
+            Self::Recent => "watchlist-tab-recent",
+        }
+    }
+}
+
 #[must_use]
 pub(crate) fn visible_items(items: &[WatchlistItem], tab: WatchlistTab) -> Vec<WatchlistItem> {
     match tab {

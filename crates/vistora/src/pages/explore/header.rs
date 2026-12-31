@@ -117,20 +117,3 @@ pub(super) fn page_header(subtitle: &str, viewport_width: f32, cx: &App) -> AnyE
         )
         .into_any_element()
 }
-
-pub(super) fn keyed_state(
-    id: &str,
-    label: &str,
-    role: Role,
-    child: impl IntoElement,
-) -> AnyElement {
-    div()
-        .id(id.to_string())
-        .role(role)
-        .aria_label(label.to_string())
-        .test_support()
-        .w_full()
-        .min_w_0()
-        .child(child)
-        .into_any_element()
-}

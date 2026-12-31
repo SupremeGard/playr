@@ -7,14 +7,15 @@ use gpui_kit::{
     TestSupportExt as _, rems,
 };
 
-use super::header::keyed_state;
 use super::types::ExploreRenderInputs;
 use super::{
     MOVIES_GRID_GAP_REMS, MOVIES_GRID_ROW_GAP_REMS, RECENT_NEW_LIMIT, movies_card_width_rems,
     movies_grid_columns,
 };
 use crate::components::poster_card::poster_card;
-use crate::components::states::{LoadState, empty_state, empty_state_with_icon, loading_state};
+use crate::components::states::{
+    LoadState, empty_state, empty_state_with_icon, loading_state, state_region,
+};
 use crate::services::MediaRef;
 use crate::services::catalog_service::SortOrder;
 use crate::services::library_service;
@@ -92,7 +93,7 @@ pub(super) fn library_body(
     cx: &mut App,
 ) -> AnyElement {
     if *inputs.library_state == LoadState::Loading && inputs.library.is_empty() {
-        return keyed_state(
+        return state_region(
             "explore-library-loading",
             "Loading your library",
             Role::Status,
@@ -100,7 +101,7 @@ pub(super) fn library_body(
         );
     }
     if inputs.library.is_empty() {
-        return keyed_state(
+        return state_region(
             "explore-library-empty",
             "Your library is empty",
             Role::Status,
@@ -114,7 +115,7 @@ pub(super) fn library_body(
         );
     }
     if visible.is_empty() {
-        return keyed_state(
+        return state_region(
             "explore-filtered-empty",
             "Nothing matches these filters",
             Role::Status,

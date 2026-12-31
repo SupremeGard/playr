@@ -2,7 +2,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{ActiveTheme as _, Icon};
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div, rems};
+use gpui_kit::{
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, rems,
+};
 
 use crate::components::controls::{panel, skeleton};
 use crate::theme::{FONT_DISPLAY, PANEL_PADDING_REMS, RADIUS_CARD_REMS};
@@ -157,10 +160,29 @@ pub(crate) fn error_state(message: &str, cx: &mut App) -> impl IntoElement {
         )
 }
 
+pub(crate) fn state_region(
+    id: &str,
+    label: &str,
+    role: Role,
+    child: impl IntoElement,
+) -> AnyElement {
+    div()
+        .id(id.to_string())
+        .role(role)
+        .aria_label(label.to_string())
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .child(child)
+        .into_any_element()
+}
+
 pub(crate) use crate::state::load_state::LoadState;
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::ParentElement as _;
+
     use super::{episode_card_width_rems, skeleton_dims};
 
     #[test]
@@ -188,6 +210,14 @@ mod tests {
             }
             {
                 let _error = super::error_state("Could not load", app);
+            }
+            {
+                let _region = super::state_region(
+                    "test-state",
+                    "Test state",
+                    gpui_kit::Role::Status,
+                    gpui_kit::div().child("Body"),
+                );
             }
         });
     }
