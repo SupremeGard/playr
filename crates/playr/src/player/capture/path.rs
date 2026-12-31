@@ -79,6 +79,7 @@ fn ipc_token() -> String {
 fn unix_ipc_socket_path() -> PathBuf {
     let runtime = xdg_runtime_dir();
     let temp = std::env::temp_dir();
+    let fallback = Path::new("/tmp");
     let mut last = temp.clone();
     for attempt in 0..IPC_PATH_ATTEMPTS {
         let token = ipc_token();
@@ -88,12 +89,18 @@ fn unix_ipc_socket_path() -> PathBuf {
         {
             return socket;
         }
-        let dir = temp.join(format!("{IPC_SESSION_DIR_PREFIX}{token}"));
-        let socket = dir.join(format!("{MPV_SOCKET_PREFIX}{token}.sock"));
-        if unix_socket_path_fits(&socket) && create_private_dir_exclusive(&dir).is_ok() {
-            return socket;
+        let bases: [Option<&Path>; 2] = [
+            Some(temp.as_path()),
+            (temp.as_path() != fallback).then_some(fallback),
+        ];
+        for base in bases.into_iter().flatten() {
+            let dir = base.join(format!("{IPC_SESSION_DIR_PREFIX}{token}"));
+            let socket = dir.join(format!("{MPV_SOCKET_PREFIX}{token}.sock"));
+            if unix_socket_path_fits(&socket) && create_private_dir_exclusive(&dir).is_ok() {
+                return socket;
+            }
+            last = socket;
         }
-        last = socket;
     }
     last
 }
@@ -237,6 +244,7 @@ fn remove_empty_session_dir(path: &Path) {
         return;
     };
     let allowed_base = base == std::env::temp_dir().as_path()
+        || base == Path::new("/tmp")
         || xdg_runtime_dir().is_some_and(|runtime| runtime.as_path() == base);
     if !allowed_base {
         return;
