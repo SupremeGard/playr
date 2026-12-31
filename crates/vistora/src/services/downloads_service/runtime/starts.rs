@@ -77,11 +77,8 @@ pub(super) fn run_share_start<F>(
 where
     F: FnOnce() -> Result<PreparedShare, String>,
 {
-    {
-        let state = shared.state.lock().expect("download runtime lock poisoned");
-        if state.shutting_down {
-            return ShareStartOutcome::Unavailable;
-        }
+    if shared.lock_running().is_none() {
+        return ShareStartOutcome::Unavailable;
     }
     match start() {
         Ok(prepared) => finish_share_start(shared, id, profile_ctx, prepared),
