@@ -110,9 +110,7 @@ mod tests {
 
     #[test]
     fn ensure_space_for_fails_closed_when_free_space_query_fails() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let missing = dir.path().join("does-not-exist");
-        let error = ensure_space_for(&missing, 1).expect_err("missing path must fail closed");
+        let error = ensure_space_for(Path::new(""), 1).expect_err("invalid path must fail closed");
         assert!(!error.is_usage());
         assert!(matches!(error, Error::TorrentFailed { .. }), "{error:?}");
         assert!(error.to_string().contains("free disk space"), "{error}");
