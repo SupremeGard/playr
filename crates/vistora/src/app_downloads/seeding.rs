@@ -395,12 +395,8 @@ impl VistoraView {
     }
 
     pub(super) fn cycle_seeding_policy(&mut self, cx: &mut Context<Self>) {
-        let next = match self.settings_ctl.settings.seeding_policy {
-            SeedingPolicy::Ask => SeedingPolicy::Seed,
-            SeedingPolicy::Seed => SeedingPolicy::Stop,
-            SeedingPolicy::Stop => SeedingPolicy::Ask,
-        };
-        self.settings_ctl.settings.seeding_policy = next;
+        self.settings_ctl.settings.seeding_policy =
+            settings_service::next_seeding_policy(self.settings_ctl.settings.seeding_policy);
         self.apply_seeding_policy(cx);
         self.persist_settings_quiet(cx);
         cx.notify();

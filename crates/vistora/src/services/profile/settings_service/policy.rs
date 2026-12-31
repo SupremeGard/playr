@@ -1,6 +1,4 @@
-//! Manual and automatic torrent-start VPN policy mapping.
-
-use playr::backend::download::VpnPolicy;
+use playr::backend::download::{SeedingPolicy, VpnPolicy};
 
 /// Why a torrent operation is starting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,9 +21,27 @@ pub(crate) const fn torrent_vpn_policy(
     }
 }
 
+#[must_use]
+pub(crate) const fn next_seeding_policy(policy: SeedingPolicy) -> SeedingPolicy {
+    match policy {
+        SeedingPolicy::Ask => SeedingPolicy::Seed,
+        SeedingPolicy::Seed => SeedingPolicy::Stop,
+        SeedingPolicy::Stop => SeedingPolicy::Ask,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seeding_policy_cycles_ask_seed_stop() {
+        let mut policy = SeedingPolicy::Ask;
+        for expected in [SeedingPolicy::Seed, SeedingPolicy::Stop, SeedingPolicy::Ask] {
+            policy = next_seeding_policy(policy);
+            assert_eq!(policy, expected);
+        }
+    }
 
     #[test]
     fn automatic_starts_always_require_vpn() {
