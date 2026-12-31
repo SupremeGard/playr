@@ -35,8 +35,9 @@ fn main() -> ExitCode {
 )]
 fn reset_sigpipe() {
     #[cfg(unix)]
+    // SAFETY: `SIG_DFL` is a constant signal disposition, not a handler function
+    // pointer, and this runs at the start of `main` before any other thread exists.
     unsafe {
-        // SAFETY: SIG_DFL is the default signal disposition (no handler
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 }

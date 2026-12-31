@@ -252,12 +252,17 @@ mod platform {
         let Ok(text) = std::ffi::CString::new(reason) else {
             return None;
         };
+        // SAFETY: `text` is a live NUL-terminated CString for this call; a null
+        // allocator selects CoreFoundation's default, and the result is null-checked.
         let name =
             unsafe { CFStringCreateWithCString(std::ptr::null(), text.as_ptr(), UTF8_ENCODING) };
         if name.is_null() {
             return None;
         }
         let mut assertion_id = 0_u32;
+        // SAFETY: `name` is a non-null CFString returned by CFStringCreateWithCString and
+        // not yet released; `assertion_id` is a valid out-pointer; the IOKit assertion
+        // type is a static CFStringRef provided by the linked framework.
         let status = unsafe {
             IOPMAssertionCreateWithName(
                 kIOPMAssertionTypeNoDisplaySleep,
@@ -266,12 +271,16 @@ mod platform {
                 &mut assertion_id,
             )
         };
+        // SAFETY: `name` is an owned non-null CFString from CFStringCreateWithCString
+        // (Create rule) and this is its single CFRelease.
         unsafe { CFRelease(name) };
         (status == 0).then_some(assertion_id)
     }
 
     #[expect(unsafe_code, reason = "IOKit display-sleep assertion release FFI")]
     fn release_assertion(cookie: u32) {
+        // SAFETY: `cookie` is an IOPMAssertionID from a successful
+        // IOPMAssertionCreateWithName; PlaybackAwakeController releases it at most once.
         unsafe {
             IOPMAssertionRelease(cookie);
         }
@@ -319,6 +328,8 @@ mod platform {
 
     #[expect(unsafe_code, reason = "SetThreadExecutionState display-awake FFI")]
     fn set_awake(flags: u32) -> bool {
+        // SAFETY: `flags` is built only from the documented ES_* constants; the call takes
+        // no pointers and affects the calling thread's execution state.
         unsafe { SetThreadExecutionState(flags) != 0 }
     }
 
