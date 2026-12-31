@@ -172,15 +172,25 @@ struct HeaderWidths {
     nav_content_widths_px: [f32; PRIMARY_NAV_LINK_COUNT],
 }
 
+struct HeaderWidthsInputs {
+    viewport_width: f32,
+    font_size_px: f32,
+    captions_visible: bool,
+    no_vpn: bool,
+    metrics: HeaderTextMetrics,
+    mode: HeaderMode,
+}
+
 impl HeaderWidths {
-    fn new(
-        viewport_width: f32,
-        font_size_px: f32,
-        captions_visible: bool,
-        no_vpn: bool,
-        metrics: HeaderTextMetrics,
-        mode: HeaderMode,
-    ) -> Self {
+    fn new(inputs: HeaderWidthsInputs) -> Self {
+        let HeaderWidthsInputs {
+            viewport_width,
+            font_size_px,
+            captions_visible,
+            no_vpn,
+            metrics,
+            mode,
+        } = inputs;
         let narrow = mode == HeaderMode::Narrow;
         let gap_count = if narrow {
             2.0
@@ -355,15 +365,14 @@ pub(crate) fn header_layout(
         HeaderMode::Compact
     };
     if mode != HeaderMode::Narrow {
-        let captions_visible = captions_allowed;
-        let mut widths = HeaderWidths::new(
+        let mut widths = HeaderWidths::new(HeaderWidthsInputs {
             viewport_width,
             font_size_px,
-            captions_visible,
+            captions_visible: captions_allowed,
             no_vpn,
             metrics,
             mode,
-        );
+        });
         let full_padding_px = widths
             .padding_px
             .min(PAGE_PADDING_TABLET_REMS * font_size_px);
@@ -373,14 +382,14 @@ pub(crate) fn header_layout(
         }
         mode = HeaderMode::Narrow;
     }
-    let widths = HeaderWidths::new(
+    let widths = HeaderWidths::new(HeaderWidthsInputs {
         viewport_width,
         font_size_px,
-        captions_allowed && mode != HeaderMode::Narrow,
+        captions_visible: captions_allowed && mode != HeaderMode::Narrow,
         no_vpn,
         metrics,
         mode,
-    );
+    });
     widths.into_layout(mode)
 }
 

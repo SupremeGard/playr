@@ -221,22 +221,26 @@ fn group_header(title: &str, note: &str, cx: &mut App) -> impl IntoElement {
         )
 }
 
+struct HistorySectionInputs<'a> {
+    id: &'a str,
+    title: &'a str,
+    note: &'a str,
+    items: &'a [&'a HistoryItem],
+}
+
 fn history_section(
-    id: &str,
-    title: &str,
-    note: &str,
-    items: &[&HistoryItem],
+    section: HistorySectionInputs<'_>,
     inputs: &HistoryCardInputs<'_>,
     cx: &mut App,
 ) -> impl IntoElement {
     v_flex()
-        .id(id.to_string())
+        .id(section.id.to_string())
         .test_support()
         .w_full()
         .min_w_0()
         .gap_3()
-        .child(group_header(title, note, cx))
-        .child(history_card_grid(items, inputs, cx))
+        .child(group_header(section.title, section.note, cx))
+        .child(history_card_grid(section.items, inputs, cx))
 }
 
 fn stat_cell(card: impl IntoElement) -> impl IntoElement {
@@ -287,20 +291,24 @@ fn history_body(
         .child(stat_cards_row(snapshot, cx));
     if !tracked.is_empty() {
         body = body.child(history_section(
-            "history-section-tracked",
-            "Recent activity",
-            "Tracked",
-            &tracked,
+            HistorySectionInputs {
+                id: "history-section-tracked",
+                title: "Recent activity",
+                note: "Tracked",
+                items: &tracked,
+            },
             inputs,
             cx,
         ));
     }
     if !untracked.is_empty() {
         body = body.child(history_section(
-            "history-section-untracked",
-            "Older or external",
-            "Not tracked",
-            &untracked,
+            HistorySectionInputs {
+                id: "history-section-untracked",
+                title: "Older or external",
+                note: "Not tracked",
+                items: &untracked,
+            },
             inputs,
             cx,
         ));

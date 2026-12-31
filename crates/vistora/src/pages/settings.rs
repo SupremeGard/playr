@@ -88,9 +88,11 @@ pub(crate) struct SettingsRenderInputs<'a> {
 pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
     let active_tab = SettingsNavigationState::active_tab(cx);
     let page_scroll = inputs.page_scroll.clone();
-    let subtitle_anchor = ScrollAnchor::for_handle(page_scroll.clone());
-    let library_anchor = ScrollAnchor::for_handle(page_scroll.clone());
-    let tmdb_anchor = ScrollAnchor::for_handle(page_scroll.clone());
+    let anchors = SettingsTabAnchors {
+        subtitle: ScrollAnchor::for_handle(page_scroll.clone()),
+        library: ScrollAnchor::for_handle(page_scroll.clone()),
+        tmdb: ScrollAnchor::for_handle(page_scroll.clone()),
+    };
 
     let header = h_flex()
         .items_end()
@@ -105,15 +107,7 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
         ))
         .child(general::save_button(inputs.on_save.clone()));
 
-    let tab_content = settings_tab_body(
-        inputs,
-        active_tab,
-        subtitle_anchor,
-        library_anchor,
-        tmdb_anchor,
-        &page_scroll,
-        cx,
-    );
+    let tab_content = settings_tab_body(inputs, active_tab, anchors, &page_scroll, cx);
 
     v_flex()
         .gap_4()
@@ -128,15 +122,24 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
         .child(tab_content)
 }
 
+struct SettingsTabAnchors {
+    subtitle: ScrollAnchor,
+    library: ScrollAnchor,
+    tmdb: ScrollAnchor,
+}
+
 fn settings_tab_body<'a>(
     inputs: &'a SettingsRenderInputs<'a>,
     active_tab: SettingsTab,
-    subtitle_anchor: ScrollAnchor,
-    library_anchor: ScrollAnchor,
-    tmdb_anchor: ScrollAnchor,
+    anchors: SettingsTabAnchors,
     page_scroll: &ScrollHandle,
     cx: &mut App,
 ) -> gpui_kit::AnyElement {
+    let SettingsTabAnchors {
+        subtitle: subtitle_anchor,
+        library: library_anchor,
+        tmdb: tmdb_anchor,
+    } = anchors;
     match active_tab {
         SettingsTab::General => v_flex()
             .gap_4()
