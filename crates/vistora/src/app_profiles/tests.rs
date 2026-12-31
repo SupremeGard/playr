@@ -37,6 +37,11 @@ fn seed_corrupt_bob(root: &Path) {
     write_corrupt_pin_metadata(root, "bob", "Bob");
 }
 
+fn seed_pin_bob(root: &Path) {
+    profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    profile_service::set_pin(Some(root), "bob", "2468").expect("protect bob with PIN");
+}
+
 fn click_settings_tab(window: &mut Window, cx: &mut gpui_kit::App, label: &str) {
     window.render_frame(cx);
     let snapshot = window.find_by_label(label);
@@ -76,6 +81,33 @@ fn set_pin_inputs(
     });
 }
 
+fn assert_pin_inputs(harness: &ShellHarness, cx: &gpui_kit::App, expected: (&str, &str, &str)) {
+    let view = harness.view.read(cx);
+    assert_eq!(
+        view.profiles_ctl
+            .profile_pin_current
+            .read(cx)
+            .value()
+            .trim(),
+        expected.0,
+        "current PIN input value"
+    );
+    assert_eq!(
+        view.profiles_ctl.profile_pin_new.read(cx).value().trim(),
+        expected.1,
+        "new PIN input value"
+    );
+    assert_eq!(
+        view.profiles_ctl
+            .profile_pin_confirm
+            .read(cx)
+            .value()
+            .trim(),
+        expected.2,
+        "confirm PIN input value"
+    );
+}
+
 #[gpui_kit::test]
 fn profile_create_runs_off_thread_and_refreshes_the_list_after_completion(cx: &mut TestAppContext) {
     let harness = open_shell(cx);
@@ -97,6 +129,34 @@ fn profile_create_runs_off_thread_and_refreshes_the_list_after_completion(cx: &m
             .any(|profile| profile.slug == "bob"),
         "profile create must not mutate disk synchronously on the UI path"
     );
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            view.profiles_ctl.pin_panel_busy,
+            "create claims the busy guard before spawning"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_message, None,
+            "create success message is set only on completion"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_new_slug.read(cx).value().trim(),
+            "bob",
+            "slug input is cleared only on completion"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_new_name.read(cx).value().trim(),
+            "Bob",
+            "name input is cleared only on completion"
+        );
+        assert!(
+            view.profiles_ctl
+                .profiles
+                .iter()
+                .all(|profile| profile.slug != "bob"),
+            "profile list refreshes only on completion"
+        );
+    });
     cx.run_until_parked();
     let listed = profile_service::list(Some(&state_root));
     assert!(
@@ -127,6 +187,18 @@ fn profile_create_runs_off_thread_and_refreshes_the_list_after_completion(cx: &m
                 .is_empty(),
             "successful create clears the slug input"
         );
+        assert!(
+            view.profiles_ctl
+                .profile_new_name
+                .read(cx)
+                .value()
+                .is_empty(),
+            "successful create clears the name input"
+        );
+        assert!(
+            !view.profiles_ctl.pin_panel_busy,
+            "create completion releases the busy guard"
+        );
     });
 }
 
@@ -148,6 +220,17 @@ fn profile_create_double_submit_is_ignored_while_in_flight(cx: &mut TestAppConte
     assert!(
         !harness.profile_dir("bob").exists(),
         "neither rapid click may mutate disk synchronously"
+    );
+    cx.update(|cx| {
+        assert!(
+            harness.view.read(cx).profiles_ctl.pin_panel_busy,
+            "in-flight create keeps the busy guard"
+        );
+    });
+    let (foreground, _) = cx.dispatcher.scheduler().pending_task_counts();
+    assert_eq!(
+        foreground, 1,
+        "the ignored duplicate submit must not spawn a second task"
     );
     cx.run_until_parked();
     let listed = profile_service::list(Some(&state_root));
@@ -178,8 +261,18 @@ fn profile_avatar_cycle_runs_off_thread_and_ignores_rapid_repeat(cx: &mut TestAp
     let state_root = harness.state_root().to_path_buf();
     cx.update_window(harness.handle.into(), |_, window, cx| {
         harness.view.update(cx, |view, cx| {
+            view.profiles_ctl.profile_message = Some("stale".to_string());
             view.handle_profile_action(ProfileAction::CycleAvatar("bob".to_string()), window, cx);
             view.handle_profile_action(ProfileAction::CycleAvatar("bob".to_string()), window, cx);
+            assert!(
+                view.profiles_ctl.pin_panel_busy,
+                "avatar cycle claims the busy guard before spawning"
+            );
+            assert_eq!(
+                view.profiles_ctl.profile_message.as_deref(),
+                Some("stale"),
+                "avatar completion resets the message only off-thread"
+            );
         });
     })
     .expect("update_window failed");
@@ -206,12 +299,19 @@ fn profile_avatar_cycle_runs_off_thread_and_ignores_rapid_repeat(cx: &mut TestAp
             .find(|profile| profile.slug == "bob")
             .expect("bob listed");
         assert_eq!(listed.avatar, Avatar::Ember);
-        assert_eq!(view.profiles_ctl.profile_message, None);
+        assert_eq!(
+            view.profiles_ctl.profile_message, None,
+            "successful avatar cycle resets a stale message"
+        );
+        assert!(
+            !view.profiles_ctl.pin_panel_busy,
+            "avatar completion releases the busy guard"
+        );
     });
 }
 
 #[gpui_kit::test]
-fn profile_rename_and_delete_run_off_thread_and_apply_results(cx: &mut TestAppContext) {
+fn profile_rename_runs_off_thread_and_applies_result(cx: &mut TestAppContext) {
     let harness = open_shell_with(cx, |root| {
         profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
     });
@@ -232,6 +332,38 @@ fn profile_rename_and_delete_run_off_thread_and_apply_results(cx: &mut TestAppCo
         "Bob",
         "rename must not mutate disk synchronously"
     );
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            view.profiles_ctl.pin_panel_busy,
+            "rename claims the busy guard before spawning"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_rename_target.as_deref(),
+            Some("bob"),
+            "rename keeps the target pending while in flight"
+        );
+        assert_eq!(
+            view.profiles_ctl
+                .profile_rename_input
+                .read(cx)
+                .value()
+                .trim(),
+            "Robert",
+            "rename input is cleared only on completion"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_message, None,
+            "rename message is set only on completion"
+        );
+        assert!(
+            view.profiles_ctl
+                .profiles
+                .iter()
+                .any(|profile| profile.slug == "bob" && profile.label() == "Bob"),
+            "profile list refresh waits for completion"
+        );
+    });
     cx.run_until_parked();
     assert_eq!(
         profile_service::load(Some(&state_root), "bob")
@@ -252,8 +384,26 @@ fn profile_rename_and_delete_run_off_thread_and_apply_results(cx: &mut TestAppCo
                 .iter()
                 .any(|profile| profile.slug == "bob" && profile.label() == "Robert")
         );
+        assert!(
+            view.profiles_ctl
+                .profile_rename_input
+                .read(cx)
+                .value()
+                .is_empty(),
+            "successful rename clears the rename input"
+        );
+        assert!(
+            !view.profiles_ctl.pin_panel_busy,
+            "rename completion releases the busy guard"
+        );
     });
+}
 
+#[gpui_kit::test]
+fn profile_delete_runs_off_thread_and_applies_result(cx: &mut TestAppContext) {
+    let harness = open_shell_with(cx, |root| {
+        profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    });
     cx.update_window(harness.handle.into(), |_, window, cx| {
         harness.view.update(cx, |view, cx| {
             view.handle_profile_action(ProfileAction::BeginDelete("bob".to_string()), window, cx);
@@ -267,6 +417,34 @@ fn profile_rename_and_delete_run_off_thread_and_apply_results(cx: &mut TestAppCo
         harness.profile_dir("bob").is_dir(),
         "delete must not mutate disk synchronously"
     );
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            view.profiles_ctl.pin_panel_busy,
+            "delete claims the busy guard before spawning"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_delete_target.as_deref(),
+            Some("bob"),
+            "delete keeps the target pending while in flight"
+        );
+        assert_eq!(
+            view.profiles_ctl
+                .profile_delete_input
+                .read(cx)
+                .value()
+                .trim(),
+            "bob",
+            "delete input is cleared only on completion"
+        );
+        assert!(
+            view.profiles_ctl
+                .profiles
+                .iter()
+                .any(|profile| profile.slug == "bob"),
+            "profile list refresh waits for completion"
+        );
+    });
     cx.run_until_parked();
     assert!(
         !harness.profile_dir("bob").exists(),
@@ -292,6 +470,10 @@ fn profile_rename_and_delete_run_off_thread_and_apply_results(cx: &mut TestAppCo
                 .value()
                 .is_empty()
         );
+        assert!(
+            !view.profiles_ctl.pin_panel_busy,
+            "delete completion releases the busy guard"
+        );
     });
 }
 
@@ -312,10 +494,14 @@ fn profile_failure_surfaces_message_and_releases_busy_for_retry(cx: &mut TestApp
     })
     .expect("update_window failed");
     cx.update(|cx| {
+        let view = harness.view.read(cx);
         assert_eq!(
-            harness.view.read(cx).profiles_ctl.profile_message,
-            None,
+            view.profiles_ctl.profile_message, None,
             "profile errors surface only after the background completion"
+        );
+        assert!(
+            view.profiles_ctl.pin_panel_busy,
+            "failed-path create claims the busy guard first"
         );
     });
     cx.run_until_parked();
@@ -338,6 +524,20 @@ fn profile_failure_surfaces_message_and_releases_busy_for_retry(cx: &mut TestApp
                 .count(),
             1,
             "failed create leaves the existing profile untouched"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_new_slug.read(cx).value().trim(),
+            "bob",
+            "failed create keeps the slug input for retry"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_new_name.read(cx).value().trim(),
+            "Duplicate",
+            "failed create keeps the name input for retry"
+        );
+        assert!(
+            !view.profiles_ctl.pin_panel_busy,
+            "failed create releases the busy guard for the retry"
         );
     });
     cx.update_window(harness.handle.into(), |_, window, cx| {
@@ -362,6 +562,341 @@ fn profile_failure_surfaces_message_and_releases_busy_for_retry(cx: &mut TestApp
             .any(|profile| profile.slug == "carol" && profile.label() == "Carol"),
         "retry create succeeds after failure"
     );
+}
+
+#[gpui_kit::test]
+fn profile_actions_are_refused_while_pin_locked(cx: &mut TestAppContext) {
+    let harness = open_shell_with(cx, seed_locked_alice);
+    let state_root = harness.state_root().to_path_buf();
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            let slug = view.profiles_ctl.profile_new_slug.clone();
+            let name = view.profiles_ctl.profile_new_name.clone();
+            set_field(&slug, "bob", window, cx);
+            set_field(&name, "Bob", window, cx);
+            view.handle_profile_action(ProfileAction::Create, window, cx);
+            view.handle_profile_action(ProfileAction::BeginRename("alice".to_string()), window, cx);
+            view.handle_profile_action(ProfileAction::BeginDelete("alice".to_string()), window, cx);
+            view.handle_profile_action(ProfileAction::CycleAvatar("alice".to_string()), window, cx);
+            view.handle_profile_action(ProfileAction::BeginPin("alice".to_string()), window, cx);
+            assert_eq!(
+                view.profiles_ctl.profile_message.as_deref(),
+                Some("Unlock the profile PIN first"),
+                "locked profile actions report the unlock-first guard"
+            );
+            assert!(
+                !view.profiles_ctl.pin_panel_busy,
+                "locked profile actions never claim the busy guard"
+            );
+            assert_eq!(view.profiles_ctl.profile_rename_target, None);
+            assert_eq!(view.profiles_ctl.profile_delete_target, None);
+            assert_eq!(view.profiles_ctl.profile_pin_target, None);
+            assert_eq!(
+                view.profiles_ctl.profile_new_slug.read(cx).value().trim(),
+                "bob",
+                "locked profile actions leave inputs untouched"
+            );
+        });
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    assert!(
+        !harness.profile_dir("bob").exists(),
+        "locked create writes nothing"
+    );
+    let alice = profile_service::load(Some(&state_root), "alice").expect("alice");
+    assert_eq!(
+        alice.avatar,
+        Avatar::Orbit,
+        "locked avatar cycle writes nothing"
+    );
+    assert_eq!(
+        profile_service::verify_pin(Some(&state_root), "alice", "2468").expect("verify alice PIN"),
+        PinVerify::Correct,
+        "locked PIN action leaves the stored PIN unchanged"
+    );
+}
+
+#[gpui_kit::test]
+fn profile_rename_target_change_skips_ui_completion_but_refreshes_list(cx: &mut TestAppContext) {
+    let harness = open_shell_with(cx, |root| {
+        profile_service::create(Some(root), "alice", "Alice", Avatar::Orbit).expect("seed alice");
+        profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    });
+    let state_root = harness.state_root().to_path_buf();
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.handle_profile_action(ProfileAction::BeginRename("bob".to_string()), window, cx);
+            let rename = view.profiles_ctl.profile_rename_input.clone();
+            set_field(&rename, "Robert", window, cx);
+            view.handle_profile_action(ProfileAction::ApplyRename, window, cx);
+            view.profiles_ctl.profile_rename_target = Some("alice".to_string());
+            view.profiles_ctl.profile_message = Some("kept".to_string());
+            assert!(
+                view.profiles_ctl.pin_panel_busy,
+                "rename is still in flight"
+            );
+        });
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    assert_eq!(
+        profile_service::load(Some(&state_root), "bob")
+            .expect("renamed bob")
+            .display_name,
+        "Robert",
+        "service completes the rename for the original target"
+    );
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert_eq!(
+            view.profiles_ctl.profile_rename_target.as_deref(),
+            Some("alice"),
+            "changed target skips rename completion and stays pending"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_message.as_deref(),
+            Some("kept"),
+            "changed target skips the rename completion message"
+        );
+        assert_eq!(
+            view.profiles_ctl
+                .profile_rename_input
+                .read(cx)
+                .value()
+                .trim(),
+            "Robert",
+            "changed target keeps the rename input"
+        );
+        assert!(
+            view.profiles_ctl
+                .profiles
+                .iter()
+                .any(|profile| profile.slug == "bob" && profile.label() == "Robert"),
+            "successful result still refreshes the profile list"
+        );
+        assert!(!view.profiles_ctl.pin_panel_busy);
+    });
+}
+
+#[gpui_kit::test]
+fn profile_delete_target_change_skips_ui_completion_but_refreshes_list(cx: &mut TestAppContext) {
+    let harness = open_shell_with(cx, |root| {
+        profile_service::create(Some(root), "alice", "Alice", Avatar::Orbit).expect("seed alice");
+        profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    });
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.handle_profile_action(ProfileAction::BeginDelete("bob".to_string()), window, cx);
+            let delete = view.profiles_ctl.profile_delete_input.clone();
+            set_field(&delete, "bob", window, cx);
+            view.handle_profile_action(ProfileAction::ConfirmDelete, window, cx);
+            view.profiles_ctl.profile_delete_target = Some("alice".to_string());
+            view.profiles_ctl.profile_message = Some("kept".to_string());
+            assert!(
+                view.profiles_ctl.pin_panel_busy,
+                "delete is still in flight"
+            );
+        });
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    assert!(
+        !harness.profile_dir("bob").exists(),
+        "service completes the delete for the original target"
+    );
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert_eq!(
+            view.profiles_ctl.profile_delete_target.as_deref(),
+            Some("alice"),
+            "changed target skips delete completion and stays pending"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_message.as_deref(),
+            Some("kept"),
+            "changed target skips the delete completion message"
+        );
+        assert_eq!(
+            view.profiles_ctl
+                .profile_delete_input
+                .read(cx)
+                .value()
+                .trim(),
+            "bob",
+            "changed target keeps the delete input"
+        );
+        assert!(
+            view.profiles_ctl
+                .profiles
+                .iter()
+                .any(|profile| profile.slug == "alice")
+        );
+        assert!(
+            view.profiles_ctl
+                .profiles
+                .iter()
+                .all(|profile| profile.slug != "bob"),
+            "successful result still refreshes the profile list"
+        );
+        assert!(!view.profiles_ctl.pin_panel_busy);
+    });
+}
+
+#[gpui_kit::test]
+fn profile_rename_failure_keeps_target_and_input_without_refreshing_list(cx: &mut TestAppContext) {
+    let harness = open_shell_with(cx, |root| {
+        profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    });
+    std::fs::remove_dir_all(harness.profile_dir("bob")).expect("remove seeded profile");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.handle_profile_action(ProfileAction::BeginRename("bob".to_string()), window, cx);
+            let rename = view.profiles_ctl.profile_rename_input.clone();
+            set_field(&rename, "Robert", window, cx);
+            view.handle_profile_action(ProfileAction::ApplyRename, window, cx);
+            assert!(
+                view.profiles_ctl.pin_panel_busy,
+                "failing rename still claims the busy guard"
+            );
+        });
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        let message = view
+            .profiles_ctl
+            .profile_message
+            .as_deref()
+            .expect("rename failure message");
+        assert!(
+            message.contains("does not exist"),
+            "rename failure reports the service error: {message}"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_rename_target.as_deref(),
+            Some("bob"),
+            "failed rename keeps the target pending for retry"
+        );
+        assert_eq!(
+            view.profiles_ctl
+                .profile_rename_input
+                .read(cx)
+                .value()
+                .trim(),
+            "Robert",
+            "failed rename keeps the input for retry"
+        );
+        assert!(
+            view.profiles_ctl
+                .profiles
+                .iter()
+                .any(|profile| profile.slug == "bob"),
+            "failed rename does not refresh the list"
+        );
+        assert!(!view.profiles_ctl.pin_panel_busy);
+    });
+}
+
+#[gpui_kit::test]
+fn profile_delete_failure_keeps_target_and_input_without_refreshing_list(cx: &mut TestAppContext) {
+    let harness = open_shell_with(cx, |root| {
+        profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    });
+    std::fs::remove_dir_all(harness.profile_dir("bob")).expect("remove seeded profile");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.handle_profile_action(ProfileAction::BeginDelete("bob".to_string()), window, cx);
+            let delete = view.profiles_ctl.profile_delete_input.clone();
+            set_field(&delete, "bob", window, cx);
+            view.handle_profile_action(ProfileAction::ConfirmDelete, window, cx);
+            assert!(
+                view.profiles_ctl.pin_panel_busy,
+                "failing delete still claims the busy guard"
+            );
+        });
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        let message = view
+            .profiles_ctl
+            .profile_message
+            .as_deref()
+            .expect("delete failure message");
+        assert!(
+            message.contains("does not exist"),
+            "delete failure reports the service error: {message}"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_delete_target.as_deref(),
+            Some("bob"),
+            "failed delete keeps the target pending for retry"
+        );
+        assert_eq!(
+            view.profiles_ctl
+                .profile_delete_input
+                .read(cx)
+                .value()
+                .trim(),
+            "bob",
+            "failed delete keeps the input for retry"
+        );
+        assert!(
+            view.profiles_ctl
+                .profiles
+                .iter()
+                .any(|profile| profile.slug == "bob"),
+            "failed delete does not refresh the list"
+        );
+        assert!(!view.profiles_ctl.pin_panel_busy);
+    });
+}
+
+#[gpui_kit::test]
+fn profile_avatar_failure_reports_error_and_keeps_list(cx: &mut TestAppContext) {
+    let harness = open_shell_with(cx, |root| {
+        profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    });
+    std::fs::remove_dir_all(harness.profile_dir("bob")).expect("remove seeded profile");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            view.profiles_ctl.profile_message = Some("stale".to_string());
+            view.handle_profile_action(ProfileAction::CycleAvatar("bob".to_string()), window, cx);
+            assert!(
+                view.profiles_ctl.pin_panel_busy,
+                "failing avatar cycle still claims the busy guard"
+            );
+        });
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        let message = view
+            .profiles_ctl
+            .profile_message
+            .as_deref()
+            .expect("avatar failure message");
+        assert!(
+            message.contains("does not exist"),
+            "avatar failure replaces the stale message with the service error: {message}"
+        );
+        let bob = view
+            .profiles_ctl
+            .profiles
+            .iter()
+            .find(|profile| profile.slug == "bob")
+            .expect("stale list keeps bob");
+        assert_eq!(
+            bob.avatar,
+            Avatar::Orbit,
+            "failed avatar cycle does not refresh the list"
+        );
+        assert!(!view.profiles_ctl.pin_panel_busy);
+    });
 }
 
 fn seed_locked_alice(root: &Path) {
@@ -441,11 +976,25 @@ fn boot_lock_busy_blocks_state_writes_and_surfaces_boot_error(cx: &mut TestAppCo
             "boot error explains the lock: {message}"
         );
     });
-    cx.update_window(harness.handle.into(), |_, _window, cx| {
+    cx.update_window(harness.handle.into(), |_, window, cx| {
         harness.view.update(cx, |view, cx| {
             view.toggle_watchlist_direct("blocked-movie", cx);
             view.rate_media_direct("blocked-movie", true, cx);
             view.save_settings_direct(cx);
+            let slug = view.profiles_ctl.profile_new_slug.clone();
+            let name = view.profiles_ctl.profile_new_name.clone();
+            set_field(&slug, "bob", window, cx);
+            set_field(&name, "Bob", window, cx);
+            view.handle_profile_action(ProfileAction::Create, window, cx);
+            assert!(
+                !view.profiles_ctl.pin_panel_busy,
+                "boot-blocked profile create never claims the busy guard"
+            );
+            assert_eq!(
+                view.profiles_ctl.profile_new_slug.read(cx).value().trim(),
+                "bob",
+                "boot-blocked profile create leaves inputs untouched"
+            );
         });
     })
     .expect("update_window failed");
@@ -461,6 +1010,10 @@ fn boot_lock_busy_blocks_state_writes_and_surfaces_boot_error(cx: &mut TestAppCo
         std::fs::read_to_string(&settings_path).expect("settings unchanged"),
         before_settings,
         "boot-blocked view must leave state files untouched"
+    );
+    assert!(
+        !harness.profile_dir("bob").exists(),
+        "boot-blocked profile create writes no profile directory"
     );
     let mut names: Vec<String> = std::fs::read_dir(&playr_dir)
         .expect("read dir")
@@ -931,6 +1484,10 @@ fn corrupt_profile_pin_reset_requires_confirmation_and_validates_inputs(cx: &mut
         metadata_after.contains("$argon2id$"),
         "confirmed reset stores an Argon2id hash: {metadata_after}"
     );
+    assert!(
+        !metadata_after.contains("1357") && !metadata_after.contains("2468"),
+        "confirmed reset never stores the plaintext PIN: {metadata_after}"
+    );
     assert_eq!(
         profile_service::load(Some(&root), "bob")
             .expect("reload bob")
@@ -955,11 +1512,42 @@ fn corrupt_profile_pin_reset_requires_confirmation_and_validates_inputs(cx: &mut
         );
         assert!(
             view.profiles_ctl
+                .profile_pin_current
+                .read(cx)
+                .value()
+                .is_empty(),
+            "successful reset clears the current PIN input"
+        );
+        assert!(
+            view.profiles_ctl
                 .profile_pin_new
                 .read(cx)
                 .value()
                 .is_empty(),
-            "successful reset clears PIN inputs"
+            "successful reset clears the new PIN input"
+        );
+        assert!(
+            view.profiles_ctl
+                .profile_pin_confirm
+                .read(cx)
+                .value()
+                .is_empty(),
+            "successful reset clears the confirm PIN input"
+        );
+        assert!(
+            !view.profiles_ctl.pin_panel_busy,
+            "successful reset releases the busy guard"
+        );
+        let listed = view
+            .profiles_ctl
+            .profiles
+            .iter()
+            .find(|profile| profile.slug == "bob")
+            .expect("bob listed after reset");
+        assert_eq!(
+            listed.pin_status,
+            PinStatus::Protected,
+            "successful reset refreshes the profile list"
         );
     });
     cx.update_window(harness.handle.into(), |_, window, cx| {
@@ -972,4 +1560,403 @@ fn corrupt_profile_pin_reset_requires_confirmation_and_validates_inputs(cx: &mut
         );
     })
     .expect("update_window failed");
+}
+
+#[gpui_kit::test]
+fn pin_panel_set_pin_success_clears_inputs_refreshes_status_and_never_stores_plaintext(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_shell_with(cx, |root| {
+        profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    });
+    let root = harness.state_root().to_path_buf();
+    open_settings_and_pin_panel(&harness, cx, "bob");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        set_pin_inputs(&harness, window, cx, "2468", "2468");
+        click_revealed(window, cx, "profile-pin-apply");
+        let view = harness.view.read(cx);
+        assert!(
+            view.profiles_ctl.pin_panel_busy,
+            "PIN set claims the busy guard before spawning"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_message, None,
+            "PIN submit clears stale messages synchronously"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_pin_target.as_deref(),
+            Some("bob"),
+            "target stays open while in flight"
+        );
+        assert_pin_inputs(&harness, cx, ("", "2468", "2468"));
+        let listed = view
+            .profiles_ctl
+            .profiles
+            .iter()
+            .find(|profile| profile.slug == "bob")
+            .expect("bob listed");
+        assert_eq!(
+            listed.pin_status,
+            PinStatus::Unprotected,
+            "profile status refreshes only on completion"
+        );
+    })
+    .expect("update_window failed");
+    assert_eq!(
+        profile_service::load(Some(&root), "bob")
+            .expect("bob")
+            .pin_status,
+        PinStatus::Unprotected,
+        "PIN set must not write synchronously"
+    );
+    cx.run_until_parked();
+    let metadata = std::fs::read_to_string(harness.profile_dir("bob").join("profile.json"))
+        .expect("read profile metadata");
+    assert!(
+        metadata.contains("$argon2id$"),
+        "set PIN stores an Argon2id hash: {metadata}"
+    );
+    assert!(
+        !metadata.contains("2468"),
+        "plaintext PIN never reaches disk: {metadata}"
+    );
+    assert_eq!(
+        profile_service::verify_pin(Some(&root), "bob", "2468").expect("verify PIN"),
+        PinVerify::Correct
+    );
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            !view.profiles_ctl.pin_panel_busy,
+            "completion releases the busy guard"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_pin_target, None,
+            "successful set closes the PIN panel"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_message.as_deref(),
+            Some("PIN updated for Bob")
+        );
+        assert_pin_inputs(&harness, cx, ("", "", ""));
+        let listed = view
+            .profiles_ctl
+            .profiles
+            .iter()
+            .find(|profile| profile.slug == "bob")
+            .expect("bob listed");
+        assert_eq!(
+            listed.pin_status,
+            PinStatus::Protected,
+            "successful PIN set refreshes the profile list"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn pin_panel_change_pin_success_rotates_hash_and_clears_inputs(cx: &mut TestAppContext) {
+    let harness = open_shell_with(cx, seed_pin_bob);
+    let root = harness.state_root().to_path_buf();
+    let metadata_path = harness.profile_dir("bob").join("profile.json");
+    let metadata_before = std::fs::read_to_string(&metadata_path).expect("read metadata");
+    open_settings_and_pin_panel(&harness, cx, "bob");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            let current = view.profiles_ctl.profile_pin_current.clone();
+            set_field(&current, "2468", window, cx);
+        });
+        set_pin_inputs(&harness, window, cx, "1357", "1357");
+        click_revealed(window, cx, "profile-pin-apply");
+        let view = harness.view.read(cx);
+        assert!(
+            view.profiles_ctl.pin_panel_busy,
+            "PIN change claims the busy guard before spawning"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_message, None,
+            "PIN change clears stale messages synchronously"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_pin_target.as_deref(),
+            Some("bob"),
+            "target stays open while in flight"
+        );
+        assert_pin_inputs(&harness, cx, ("2468", "1357", "1357"));
+    })
+    .expect("update_window failed");
+    assert_eq!(
+        profile_service::verify_pin(Some(&root), "bob", "2468").expect("verify old PIN"),
+        PinVerify::Correct,
+        "PIN change must not write synchronously"
+    );
+    cx.run_until_parked();
+    let metadata_after = std::fs::read_to_string(&metadata_path).expect("read metadata after");
+    assert_ne!(
+        metadata_after, metadata_before,
+        "change rewrites metadata with a new hash"
+    );
+    assert!(
+        metadata_after.contains("$argon2id$"),
+        "changed PIN stores an Argon2id hash: {metadata_after}"
+    );
+    assert!(
+        !metadata_after.contains("1357") && !metadata_after.contains("2468"),
+        "changed PIN never stores plaintext: {metadata_after}"
+    );
+    assert_eq!(
+        profile_service::verify_pin(Some(&root), "bob", "2468").expect("verify old PIN"),
+        PinVerify::Incorrect,
+        "old PIN stops working after change"
+    );
+    assert_eq!(
+        profile_service::verify_pin(Some(&root), "bob", "1357").expect("verify new PIN"),
+        PinVerify::Correct,
+        "new PIN works after change"
+    );
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            !view.profiles_ctl.pin_panel_busy,
+            "completion releases the busy guard"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_pin_target, None,
+            "successful change closes the PIN panel"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_message.as_deref(),
+            Some("PIN updated for Bob")
+        );
+        assert_pin_inputs(&harness, cx, ("", "", ""));
+        let listed = view
+            .profiles_ctl
+            .profiles
+            .iter()
+            .find(|profile| profile.slug == "bob")
+            .expect("bob listed");
+        assert_eq!(
+            listed.pin_status,
+            PinStatus::Protected,
+            "successful PIN change refreshes the profile list"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn pin_panel_change_pin_failure_keeps_panel_open_and_does_not_leak_pin(cx: &mut TestAppContext) {
+    let harness = open_shell_with(cx, seed_pin_bob);
+    let root = harness.state_root().to_path_buf();
+    let metadata_path = harness.profile_dir("bob").join("profile.json");
+    let metadata_before = std::fs::read(&metadata_path).expect("read metadata");
+    open_settings_and_pin_panel(&harness, cx, "bob");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            let current = view.profiles_ctl.profile_pin_current.clone();
+            set_field(&current, "0000", window, cx);
+        });
+        set_pin_inputs(&harness, window, cx, "1357", "1357");
+        click_revealed(window, cx, "profile-pin-apply");
+        let view = harness.view.read(cx);
+        assert!(
+            view.profiles_ctl.pin_panel_busy,
+            "failing PIN change claims the busy guard first"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_message, None,
+            "PIN change clears stale messages before the result arrives"
+        );
+        assert_pin_inputs(&harness, cx, ("0000", "1357", "1357"));
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read(&metadata_path).expect("metadata after failure"),
+        metadata_before,
+        "wrong current PIN leaves metadata byte-identical"
+    );
+    assert_eq!(
+        profile_service::verify_pin(Some(&root), "bob", "2468").expect("verify old PIN"),
+        PinVerify::Correct
+    );
+    assert_eq!(
+        profile_service::verify_pin(Some(&root), "bob", "1357").expect("verify rejected PIN"),
+        PinVerify::Incorrect
+    );
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            !view.profiles_ctl.pin_panel_busy,
+            "failure releases the busy guard"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_pin_target.as_deref(),
+            Some("bob"),
+            "failed change keeps the PIN panel open"
+        );
+        let message = view
+            .profiles_ctl
+            .profile_message
+            .as_deref()
+            .expect("change failure message");
+        assert_eq!(
+            message,
+            profile_service::PIN_INCORRECT_MESSAGE,
+            "wrong current PIN reports the generic refusal"
+        );
+        assert!(
+            !message.contains("0000") && !message.contains("1357"),
+            "error message never leaks typed PIN values: {message}"
+        );
+        assert_pin_inputs(&harness, cx, ("0000", "1357", "1357"));
+        let listed = view
+            .profiles_ctl
+            .profiles
+            .iter()
+            .find(|profile| profile.slug == "bob")
+            .expect("bob listed");
+        assert_eq!(
+            listed.pin_status,
+            PinStatus::Protected,
+            "profile list status stays protected"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn pin_panel_success_refreshes_list_before_target_guard_and_skips_ui_when_target_changed(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_shell_with(cx, |root| {
+        profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    });
+    let root = harness.state_root().to_path_buf();
+    open_settings_and_pin_panel(&harness, cx, "bob");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        set_pin_inputs(&harness, window, cx, "2468", "2468");
+        click_revealed(window, cx, "profile-pin-apply");
+        harness.view.update(cx, |view, _cx| {
+            view.profiles_ctl.profile_pin_target = Some("alice".to_string());
+            view.profiles_ctl.profile_message = Some("kept".to_string());
+            assert!(
+                view.profiles_ctl.pin_panel_busy,
+                "PIN set is still in flight"
+            );
+        });
+    })
+    .expect("update_window failed");
+    cx.run_until_parked();
+    assert_eq!(
+        profile_service::verify_pin(Some(&root), "bob", "2468").expect("verify PIN"),
+        PinVerify::Correct,
+        "service completes the PIN set for the original target"
+    );
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            !view.profiles_ctl.pin_panel_busy,
+            "completion releases the busy guard"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_pin_target.as_deref(),
+            Some("alice"),
+            "target guard preserves the changed target"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_message.as_deref(),
+            Some("kept"),
+            "target guard skips apply_pin_success and error mapping"
+        );
+        assert_pin_inputs(&harness, cx, ("", "2468", "2468"));
+        let listed = view
+            .profiles_ctl
+            .profiles
+            .iter()
+            .find(|profile| profile.slug == "bob")
+            .expect("bob listed");
+        assert_eq!(
+            listed.pin_status,
+            PinStatus::Protected,
+            "successful result refreshes the list before the target guard"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn pin_panel_remove_pin_success_clears_secret_and_inputs(cx: &mut TestAppContext) {
+    let harness = open_shell_with(cx, seed_pin_bob);
+    let root = harness.state_root().to_path_buf();
+    open_settings_and_pin_panel(&harness, cx, "bob");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            let current = view.profiles_ctl.profile_pin_current.clone();
+            set_field(&current, "2468", window, cx);
+        });
+        click_revealed(window, cx, "profile-pin-remove");
+        let view = harness.view.read(cx);
+        assert!(
+            view.profiles_ctl.pin_panel_busy,
+            "PIN remove claims the busy guard before spawning"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_message, None,
+            "PIN remove clears stale messages synchronously"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_pin_target.as_deref(),
+            Some("bob"),
+            "target stays open while in flight"
+        );
+        assert_pin_inputs(&harness, cx, ("2468", "", ""));
+    })
+    .expect("update_window failed");
+    assert_eq!(
+        profile_service::load(Some(&root), "bob")
+            .expect("bob")
+            .pin_status,
+        PinStatus::Protected,
+        "PIN remove must not write synchronously"
+    );
+    cx.run_until_parked();
+    let metadata = std::fs::read_to_string(harness.profile_dir("bob").join("profile.json"))
+        .expect("read profile metadata");
+    assert!(
+        !metadata.contains("pin_phc"),
+        "remove deletes the stored credential: {metadata}"
+    );
+    assert!(
+        !metadata.contains("2468"),
+        "remove never writes the plaintext PIN: {metadata}"
+    );
+    assert_eq!(
+        profile_service::verify_pin(Some(&root), "bob", "2468").expect("verify removed PIN"),
+        PinVerify::Unprotected,
+        "removed PIN leaves the profile unprotected"
+    );
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(
+            !view.profiles_ctl.pin_panel_busy,
+            "completion releases the busy guard"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_pin_target, None,
+            "successful remove closes the PIN panel"
+        );
+        assert_eq!(
+            view.profiles_ctl.profile_message.as_deref(),
+            Some("PIN removed for Bob")
+        );
+        assert_pin_inputs(&harness, cx, ("", "", ""));
+        let listed = view
+            .profiles_ctl
+            .profiles
+            .iter()
+            .find(|profile| profile.slug == "bob")
+            .expect("bob listed");
+        assert_eq!(
+            listed.pin_status,
+            PinStatus::Unprotected,
+            "successful PIN remove refreshes the profile list"
+        );
+    });
 }

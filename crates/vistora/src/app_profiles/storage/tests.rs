@@ -753,6 +753,115 @@ fn storage_and_profile_switch_mutually_block_each_other(cx: &mut TestAppContext)
     );
 }
 
+#[gpui_kit::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one in-flight storage operation covers all four blocked profile mutation actions"
+)]
+fn storage_operation_blocks_all_profile_mutation_actions(cx: &mut TestAppContext) {
+    let harness = open_shell_with(cx, |root| {
+        profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
+    });
+    let root = harness.state_root().to_path_buf();
+    let export = root.join("blocked-profile-actions-export.json");
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness.view.update(cx, |view, cx| {
+            let slug = view.profiles_ctl.profile_new_slug.clone();
+            let name = view.profiles_ctl.profile_new_name.clone();
+            let rename = view.profiles_ctl.profile_rename_input.clone();
+            let delete = view.profiles_ctl.profile_delete_input.clone();
+            set_field(&slug, "carol", window, cx);
+            set_field(&name, "Carol", window, cx);
+            set_field(&rename, "Robert", window, cx);
+            set_field(&delete, "bob", window, cx);
+            view.profiles_ctl.profile_rename_target = Some("bob".to_string());
+            view.profiles_ctl.profile_delete_target = Some("bob".to_string());
+            set_backup_path(view, window, cx, &export);
+            view.handle_storage_action(StorageAction::ExportBackup, window, cx);
+            assert!(view.profiles_ctl.pin_panel_busy);
+            view.handle_profile_action(ProfileAction::Create, window, cx);
+            view.handle_profile_action(ProfileAction::ApplyRename, window, cx);
+            view.handle_profile_action(ProfileAction::ConfirmDelete, window, cx);
+            view.handle_profile_action(ProfileAction::CycleAvatar("bob".to_string()), window, cx);
+            assert!(
+                view.profiles_ctl.pin_panel_busy,
+                "storage operation still holds the shared guard"
+            );
+            assert_eq!(
+                view.profiles_ctl.profile_rename_target.as_deref(),
+                Some("bob"),
+                "blocked rename keeps its pending target"
+            );
+            assert_eq!(
+                view.profiles_ctl.profile_delete_target.as_deref(),
+                Some("bob"),
+                "blocked delete keeps its pending target"
+            );
+            assert_eq!(
+                view.profiles_ctl.profile_message, None,
+                "blocked profile mutations leave the message untouched"
+            );
+            assert_eq!(
+                view.profiles_ctl.profile_new_slug.read(cx).value().trim(),
+                "carol",
+                "blocked create leaves its slug input"
+            );
+            assert_eq!(
+                view.profiles_ctl
+                    .profile_rename_input
+                    .read(cx)
+                    .value()
+                    .trim(),
+                "Robert",
+                "blocked rename leaves its input"
+            );
+            assert_eq!(
+                view.profiles_ctl
+                    .profile_delete_input
+                    .read(cx)
+                    .value()
+                    .trim(),
+                "bob",
+                "blocked delete leaves its input"
+            );
+            let bob = view
+                .profiles_ctl
+                .profiles
+                .iter()
+                .find(|profile| profile.slug == "bob")
+                .expect("bob listed");
+            assert_eq!(
+                bob.avatar,
+                Avatar::Orbit,
+                "blocked avatar cycle leaves the listed avatar"
+            );
+        });
+    })
+    .expect("update_window failed");
+    let (foreground, _) = cx.dispatcher.scheduler().pending_task_counts();
+    assert_eq!(
+        foreground, 1,
+        "blocked profile mutations spawn no background tasks"
+    );
+    cx.run_until_parked();
+    assert!(export.exists(), "export runs to completion");
+    assert!(
+        !harness.profile_dir("carol").exists(),
+        "blocked create writes no profile directory"
+    );
+    let bob = profile_service::load(Some(&root), "bob").expect("bob remains");
+    assert_eq!(bob.display_name, "Bob", "blocked rename writes nothing");
+    assert_eq!(
+        bob.avatar,
+        Avatar::Orbit,
+        "blocked avatar cycle writes nothing"
+    );
+    assert!(
+        harness.profile_dir("bob").is_dir(),
+        "blocked delete removes nothing"
+    );
+}
+
 fn imported_backup_envelope() -> Value {
     json!({
         "app": "playr",
