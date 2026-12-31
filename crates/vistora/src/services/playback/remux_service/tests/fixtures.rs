@@ -154,6 +154,10 @@ fn cancelling_remux_during_probe_kills_ffprobe_promptly() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    if !tools_available() {
+        eprintln!("skipping remux cancellation fixture: ffmpeg/ffprobe unavailable");
+        return;
+    }
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stall server");
     listener
         .set_nonblocking(true)
