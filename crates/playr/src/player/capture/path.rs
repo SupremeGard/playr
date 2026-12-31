@@ -175,53 +175,49 @@ fn current_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+#[cfg(unix)]
 pub(crate) fn cleanup_ipc_socket(path: &Path) {
     remove_stale_socket(path);
-    #[cfg(unix)]
     remove_empty_session_dir(path);
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
+#[cfg(not(unix))]
+pub(crate) const fn cleanup_ipc_socket(_path: &Path) {}
+
+#[cfg(unix)]
 pub(crate) fn cleanup_ipc_session_dir(path: &Path) {
-    #[cfg(unix)]
     remove_empty_session_dir(path);
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
+#[cfg(not(unix))]
+pub(crate) const fn cleanup_ipc_session_dir(_path: &Path) {}
+
+#[cfg(unix)]
 pub(super) fn remove_stale_socket(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-        match std::fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                debug!(path = %path.display(), "ipc: refusing to remove socket symlink");
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            debug!(path = %path.display(), "ipc: refusing to remove socket symlink");
+        }
+        Ok(metadata) if metadata.file_type().is_socket() => {
+            if metadata.uid() != current_uid() {
+                debug!(
+                    path = %path.display(),
+                    "ipc: refusing to remove socket owned by another user"
+                );
+                return;
             }
-            Ok(metadata) if metadata.file_type().is_socket() => {
-                if metadata.uid() != current_uid() {
-                    debug!(
-                        path = %path.display(),
-                        "ipc: refusing to remove socket owned by another user"
-                    );
-                    return;
-                }
-                if let Err(error) = std::fs::remove_file(path) {
-                    debug!(path = %path.display(), %error, "ipc: could not remove stale socket");
-                }
-            }
-            Ok(_) => {
-                debug!(path = %path.display(), "ipc: refusing to remove non-socket path");
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                debug!(path = %path.display(), %error, "ipc: could not inspect stale socket");
+            if let Err(error) = std::fs::remove_file(path) {
+                debug!(path = %path.display(), %error, "ipc: could not remove stale socket");
             }
         }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
+        Ok(_) => {
+            debug!(path = %path.display(), "ipc: refusing to remove non-socket path");
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            debug!(path = %path.display(), %error, "ipc: could not inspect stale socket");
+        }
     }
 }
 
