@@ -9,12 +9,12 @@ use gpui_kit::{
 use super::inputs::TvCardHandlers;
 use super::local::tv_rows;
 use crate::components::controls::skeleton;
-use crate::components::episode_card::EpisodeCard;
 use crate::components::poster_card::{OpenHandler, WatchlistHandler};
 use crate::components::poster_row::{
-    RAIL_SECTION_GAP_REMS, RailInputs, RailVariant, rail, rail_heading, rail_track,
+    EpisodeRailInputs, RAIL_SECTION_GAP_REMS, RailInputs, RailVariant, episode_rail, rail,
+    rail_heading, rail_note,
 };
-use crate::components::states::{episode_card_width_rems, skeleton_dims, skeleton_row};
+use crate::components::states::{skeleton_dims, skeleton_row};
 use crate::services::MediaRef;
 use crate::services::episode_label::episode_coords;
 use crate::services::library_service::recently_added_top;
@@ -70,18 +70,7 @@ fn note_section(id: &str, title: &str, message: &str, cx: &mut App) -> AnyElemen
         .min_w_0()
         .gap(rems(RAIL_SECTION_GAP_REMS))
         .child(rail_heading(title, None, cx))
-        .child(
-            div()
-                .id(id.to_string())
-                .role(Role::Note)
-                .aria_label(message.to_string())
-                .test_support()
-                .max_w(rems(46.0))
-                .text_size(rems(0.875))
-                .line_height(gpui_kit::relative(1.5))
-                .text_color(cx.theme().muted_foreground)
-                .child(message.to_string()),
-        )
+        .child(rail_note(id, message, cx))
         .into_any_element()
 }
 
@@ -182,30 +171,19 @@ pub(super) fn recent_episodes_rail(
         }
         return None;
     }
-    let width_rems = episode_card_width_rems(narrow);
-    let cards: Vec<AnyElement> = recent
-        .iter()
-        .enumerate()
-        .map(|(index, media)| {
-            EpisodeCard::new(
-                media.clone(),
-                (handlers.watchlisted)(&media.id),
-                handlers.on_open.clone(),
-                handlers.on_toggle_watchlist.clone(),
-            )
-            .with_focus_key(format!("tv-shows-recent-episodes-{index}-{}", media.id))
-            .with_play(handlers.on_play.clone())
-            .with_width_rems(width_rems)
-            .into_any_element()
-        })
-        .collect();
-    Some(
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .gap(rems(RAIL_SECTION_GAP_REMS))
-            .child(rail_heading("Recently added episodes", None, cx))
-            .child(rail_track("tv-shows-rail-recent-episodes", cards))
-            .into_any_element(),
-    )
+    Some(episode_rail(
+        &EpisodeRailInputs {
+            id: "tv-shows-rail-recent-episodes",
+            title: "Recently added episodes",
+            items: &recent,
+            watchlisted: handlers.watchlisted,
+            on_open: handlers.on_open,
+            on_toggle_watchlist: handlers.on_toggle_watchlist,
+            on_play: handlers.on_play,
+            narrow,
+            focus_prefix: "tv-shows-recent-episodes",
+            see_all: None,
+        },
+        cx,
+    ))
 }

@@ -4,14 +4,15 @@ use std::rc::Rc;
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window,
-    div, px, size,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    TestAppContext, Window, div, px, size,
 };
 
 use super::super::*;
 use super::{in_progress_item, media};
 use crate::components::episode_card::EpisodeCard;
 use crate::components::poster_card::{OpenHandler, PlayHandler, WatchlistHandler, poster_card};
+use crate::pages::home_sections::{HomeEpisodesInputs, local_episodes_section};
 use crate::state::home_state::{HeroSlide, HomeDerivations};
 
 #[derive(Default)]
@@ -297,4 +298,102 @@ fn metadata_only_cards_hide_quick_play_and_open_details(cx: &mut gpui_kit::TestA
         ["Metadata Movie", "Metadata Show"],
         "both metadata-only cards open Details, including the episode label card"
     );
+}
+
+struct EpisodeSectionHarness {
+    library_loading: bool,
+    episodes: Vec<MediaRef>,
+}
+
+impl Render for EpisodeSectionHarness {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let on_open: OpenHandler = Rc::new(|_, _, _| {});
+        let on_toggle_watchlist: WatchlistHandler = Rc::new(|_, _, _| {});
+        let on_play: PlayHandler = Rc::new(|_, _, _| {});
+        let on_navigate: SelectHandler = Rc::new(|_, _, _| {});
+        let watchlisted = |_id: &str| false;
+        let inputs = HomeEpisodesInputs {
+            library_loading: self.library_loading,
+            episodes: &self.episodes,
+            watchlisted: &watchlisted,
+            on_open: &on_open,
+            on_toggle_watchlist: &on_toggle_watchlist,
+            on_play: &on_play,
+            on_navigate: &on_navigate,
+            narrow: false,
+        };
+        div()
+            .size_full()
+            .children(local_episodes_section(&inputs, cx))
+    }
+}
+
+#[gpui_kit::test]
+fn home_episode_section_loading_and_loaded_states_preserve_regions(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::apply(cx);
+    });
+    let loading_handle = cx.open_window(size(px(1200.), px(900.)), |window, cx| {
+        let view = cx.new(|_| EpisodeSectionHarness {
+            library_loading: true,
+            episodes: Vec::new(),
+        });
+        Root::new(view, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update_window(loading_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find("home-skeleton-recently-added-episodes")
+                .visible(),
+            "home episode loading skeleton is visible"
+        );
+        assert_eq!(
+            window.find("home-skeleton-recently-added-episodes").label(),
+            Some("Loading Recently added episodes")
+        );
+    })
+    .expect("update_window failed");
+
+    let episode = MediaRef {
+        id: "ep-1".to_string(),
+        kind: MediaKind::Episode,
+        episode_label: Some("S01E01".to_string()),
+        play_target: Some("Episode One".to_string()),
+        ..media("Episode One", &[])
+    };
+    let loaded_handle = cx.open_window(size(px(1200.), px(900.)), |window, cx| {
+        let view = cx.new(|_| EpisodeSectionHarness {
+            library_loading: false,
+            episodes: vec![episode],
+        });
+        Root::new(view, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update_window(loaded_handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find("home-rail-recent-episodes").visible(),
+            "home episode rail track is visible"
+        );
+        assert_eq!(
+            window.find("rail-recently-added-episodes-heading").label(),
+            Some("Recently added episodes")
+        );
+        assert!(
+            window.find("home-recent-episodes-see-all").visible(),
+            "home episode see-all action is visible"
+        );
+        assert!(
+            window.find("episode-card-ep-1").visible(),
+            "home episode card is visible"
+        );
+        assert_eq!(
+            window.find("episode-card-ep-1").label(),
+            Some("Open Episode One")
+        );
+    })
+    .expect("update_window failed");
 }

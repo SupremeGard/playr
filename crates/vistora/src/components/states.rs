@@ -158,3 +158,37 @@ pub(crate) fn error_state(message: &str, cx: &mut App) -> impl IntoElement {
 }
 
 pub(crate) use crate::state::load_state::LoadState;
+
+#[cfg(test)]
+mod tests {
+    use super::{episode_card_width_rems, skeleton_dims};
+
+    #[test]
+    fn skeleton_and_episode_responsive_dimensions_stay_stable() {
+        assert_eq!(skeleton_dims(false), (4, 11.875));
+        assert_eq!(skeleton_dims(true), (2, 8.75));
+        assert_eq!(episode_card_width_rems(false), 16.875);
+        assert_eq!(episode_card_width_rems(true), 13.5);
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn state_helpers_construct_with_theme(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::theme::apply(app);
+            {
+                let _skeleton = super::skeleton_row("Trending now", 4, 11.875, app);
+            }
+            {
+                let _loading = super::loading_state("titles", app);
+            }
+            {
+                let _empty = super::empty_state("Nothing here", "Body copy", app);
+            }
+            {
+                let _error = super::error_state("Could not load", app);
+            }
+        });
+    }
+}
