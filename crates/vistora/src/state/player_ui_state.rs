@@ -12,6 +12,7 @@ mod state;
 mod subtitle_search;
 #[cfg(test)]
 mod tests;
+mod track_descriptor;
 pub(crate) mod transport;
 mod video_adjust;
 

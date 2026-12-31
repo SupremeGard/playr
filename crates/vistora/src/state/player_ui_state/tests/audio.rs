@@ -81,6 +81,51 @@ fn richer_audio_track_labels_include_language_title_codec_and_external_marker() 
 }
 
 #[test]
+fn audio_track_descriptor_trims_blank_fields_and_falls_back_by_index() {
+    let blank = PlayerTrack {
+        language: Some("   ".to_string()),
+        title: Some(String::new()),
+        codec: Some(" \t ".to_string()),
+        ..PlayerTrack::default()
+    };
+    assert_eq!(
+        audio_track_descriptor(&blank, 0),
+        ("Audio 1".to_string(), "Embedded".to_string())
+    );
+
+    let title_only = PlayerTrack {
+        language: Some("  ".to_string()),
+        title: Some("  Commentary  ".to_string()),
+        ..PlayerTrack::default()
+    };
+    assert_eq!(
+        audio_track_descriptor(&title_only, 4),
+        ("Commentary".to_string(), "Embedded".to_string())
+    );
+
+    let trimmed_duplicate = PlayerTrack {
+        language: Some("  eng  ".to_string()),
+        title: Some(" ENG ".to_string()),
+        codec: Some("  eac3  ".to_string()),
+        external_path: Some("/tmp/track.eac3".to_string()),
+        ..PlayerTrack::default()
+    };
+    assert_eq!(
+        audio_track_descriptor(&trimmed_duplicate, 1),
+        ("eng".to_string(), "eac3 · External".to_string())
+    );
+
+    let language_only = PlayerTrack {
+        language: Some("jpn".to_string()),
+        ..PlayerTrack::default()
+    };
+    assert_eq!(
+        audio_track_descriptor(&language_only, 2),
+        ("jpn".to_string(), "Embedded".to_string())
+    );
+}
+
+#[test]
 fn volume_ceiling_sanitizes_cycles_and_formats() {
     for (input, expected) in [
         (0, 100),

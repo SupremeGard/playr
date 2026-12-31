@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
+use super::track_descriptor::{TrackDescriptor, TrackDescriptorKind};
 use super::{
     AudioOutputDeviceSelection, ChapterUi, EQ_BAND_MAX_DB, EQ_BAND_MIN_DB, Equalizer,
     PITCH_SEMITONES_MAX, PITCH_SEMITONES_MIN, PlayerCommand, PlayerMenu, PlayerMenuInfo,
@@ -597,45 +598,7 @@ fn menu_chapter(chapter: &ChapterUi) -> PlayerMenuChapter {
 }
 
 fn subtitle_track_descriptor(track: &PlayerTrack, index: usize) -> (String, String) {
-    let language = track
-        .language
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let title = track
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let mut label_parts: Vec<&str> = Vec::new();
-    if let Some(language) = language {
-        label_parts.push(language);
-    }
-    if let Some(title) = title
-        && !language.is_some_and(|language| language.eq_ignore_ascii_case(title))
-    {
-        label_parts.push(title);
-    }
-    let label = if label_parts.is_empty() {
-        format!("Subtitle {}", index + 1)
-    } else {
-        label_parts.join(" · ")
-    };
-    let mut detail_parts: Vec<&str> = Vec::new();
-    if let Some(codec) = track
-        .codec
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        detail_parts.push(codec);
-    }
-    detail_parts.push(if track.external_path.is_some() {
-        "External"
-    } else {
-        "Embedded"
-    });
-    (label, detail_parts.join(" · "))
+    TrackDescriptor::new(track, index, TrackDescriptorKind::Subtitle).into_parts()
 }
 
 fn usable_marker(marker: Option<f64>) -> Option<f64> {
