@@ -1,3 +1,4 @@
+#[cfg(any(target_os = "linux", test))]
 use std::path::Path;
 
 use crate::error::{Error, Result};
@@ -64,6 +65,7 @@ pub struct VpnGateStatus {
 }
 
 impl VpnGateStatus {
+    #[cfg(any(target_os = "linux", target_os = "windows", test))]
     fn disconnected(failure: String, interface_up: bool, egress_interfaces: Vec<String>) -> Self {
         Self::disconnected_with(failure, interface_up, egress_interfaces, false)
     }
