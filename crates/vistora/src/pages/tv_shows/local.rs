@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::v_flex;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::{
@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use super::inputs::{TvCardHandlers, TvShowsRenderInputs};
 use super::rails::section_heading;
+use crate::components::grid_row::grid_row;
 use crate::components::poster_card::poster_card;
 use crate::components::poster_row::{RAIL_SECTION_GAP_REMS, rail_id_from_title};
 use crate::components::states::{LoadState, empty_state_with_icon, loading_state};
@@ -102,21 +103,18 @@ fn poster_grid(
     items
         .chunks(handlers.columns.max(1))
         .map(|chunk| {
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_start()
-                .gap_3()
-                .children(chunk.iter().enumerate().map(|(index, media)| {
-                    tv_poster_card(
-                        media,
-                        handlers,
-                        format!("{focus_prefix}-{index}-{}", media.id),
-                        None,
-                        narrow,
-                    )
-                }))
-                .into_any_element()
+            grid_row(chunk.iter().enumerate().map(|(index, media)| {
+                tv_poster_card(
+                    media,
+                    handlers,
+                    format!("{focus_prefix}-{index}-{}", media.id),
+                    None,
+                    narrow,
+                )
+            }))
+            .w_full()
+            .min_w_0()
+            .into_any_element()
         })
         .collect()
 }
@@ -137,25 +135,22 @@ fn season_section(
         .episodes
         .chunks(handlers.columns.max(1))
         .map(|chunk| {
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_start()
-                .gap_3()
-                .children(chunk.iter().map(|episode| {
-                    let media = &episode.media;
-                    tv_poster_card(
-                        media,
-                        handlers,
-                        format!(
-                            "tv-shows-{slug}-s{:02}e{:02}-{}",
-                            episode.season, episode.episode, media.id
-                        ),
-                        Some(episode.watched),
-                        narrow,
-                    )
-                }))
-                .into_any_element()
+            grid_row(chunk.iter().map(|episode| {
+                let media = &episode.media;
+                tv_poster_card(
+                    media,
+                    handlers,
+                    format!(
+                        "tv-shows-{slug}-s{:02}e{:02}-{}",
+                        episode.season, episode.episode, media.id
+                    ),
+                    Some(episode.watched),
+                    narrow,
+                )
+            }))
+            .w_full()
+            .min_w_0()
+            .into_any_element()
         })
         .collect();
     v_flex()

@@ -8,6 +8,10 @@ use gpui_kit::{
 };
 
 use crate::components::controls::{panel, skeleton};
+use crate::components::episode_card::{EPISODE_WIDTH_NARROW_REMS, EPISODE_WIDTH_REMS};
+use crate::components::poster_card::{
+    POSTER_HEIGHT_FACTOR, POSTER_WIDTH_COMPACT_REMS, POSTER_WIDTH_REMS,
+};
 use crate::theme::{FONT_DISPLAY, PANEL_PADDING_REMS, RADIUS_CARD_REMS};
 
 pub(crate) fn loading_state(what: &str, cx: &mut App) -> impl IntoElement {
@@ -30,10 +34,10 @@ pub(crate) fn loading_state(what: &str, cx: &mut App) -> impl IntoElement {
         )
 }
 
-pub(crate) const EPISODE_CARD_WIDE_REMS: f32 = 16.875;
-pub(crate) const EPISODE_CARD_NARROW_REMS: f32 = 13.5;
-pub(crate) const SKELETON_POSTER_WIDE_REMS: f32 = 11.875;
-pub(crate) const SKELETON_POSTER_NARROW_REMS: f32 = 8.75;
+pub(crate) const EPISODE_CARD_WIDE_REMS: f32 = EPISODE_WIDTH_REMS;
+pub(crate) const EPISODE_CARD_NARROW_REMS: f32 = EPISODE_WIDTH_NARROW_REMS;
+pub(crate) const SKELETON_POSTER_WIDE_REMS: f32 = POSTER_WIDTH_REMS;
+pub(crate) const SKELETON_POSTER_NARROW_REMS: f32 = POSTER_WIDTH_COMPACT_REMS;
 pub(crate) const SKELETON_WIDE_COUNT: usize = 4;
 pub(crate) const SKELETON_NARROW_COUNT: usize = 2;
 
@@ -80,7 +84,7 @@ pub(crate) fn skeleton_row(
         .child(h_flex().gap_3().children((0..count).map(|_| {
             skeleton(cx)
                 .w(gpui_kit::rems(card_width_rems))
-                .h(rems(card_width_rems * 1.5))
+                .h(rems(card_width_rems * POSTER_HEIGHT_FACTOR))
                 .flex_shrink_0()
                 .rounded(rems(RADIUS_CARD_REMS))
                 .into_any_element()
@@ -183,7 +187,14 @@ pub(crate) use crate::state::load_state::LoadState;
 mod tests {
     use gpui_kit::ParentElement as _;
 
-    use super::{episode_card_width_rems, skeleton_dims};
+    use super::{
+        EPISODE_CARD_NARROW_REMS, EPISODE_CARD_WIDE_REMS, SKELETON_POSTER_NARROW_REMS,
+        SKELETON_POSTER_WIDE_REMS, episode_card_width_rems, skeleton_dims,
+    };
+    use crate::components::episode_card::{EPISODE_HEIGHT_FACTOR, EPISODE_WIDTH_REMS};
+    use crate::components::poster_card::{
+        POSTER_HEIGHT_FACTOR, POSTER_WIDTH_COMPACT_REMS, POSTER_WIDTH_REMS,
+    };
 
     #[test]
     fn skeleton_and_episode_responsive_dimensions_stay_stable() {
@@ -191,6 +202,22 @@ mod tests {
         assert_eq!(skeleton_dims(true), (2, 8.75));
         assert_eq!(episode_card_width_rems(false), 16.875);
         assert_eq!(episode_card_width_rems(true), 13.5);
+    }
+
+    #[test]
+    fn card_dimensions_share_poster_and_episode_geometry_sources() {
+        assert_eq!(POSTER_WIDTH_REMS, 11.875);
+        assert_eq!(POSTER_WIDTH_COMPACT_REMS, 8.75);
+        assert_eq!(POSTER_HEIGHT_FACTOR, 1.5);
+        assert_eq!(EPISODE_WIDTH_REMS, 16.875);
+        assert_eq!(EPISODE_HEIGHT_FACTOR, 9.0 / 16.0);
+        assert_eq!(SKELETON_POSTER_WIDE_REMS, POSTER_WIDTH_REMS);
+        assert_eq!(SKELETON_POSTER_NARROW_REMS, POSTER_WIDTH_COMPACT_REMS);
+        assert_eq!(EPISODE_CARD_WIDE_REMS, EPISODE_WIDTH_REMS);
+        assert_eq!(EPISODE_CARD_NARROW_REMS, 13.5);
+        assert_eq!(skeleton_dims(false), (4, POSTER_WIDTH_REMS));
+        assert_eq!(skeleton_dims(true), (2, POSTER_WIDTH_COMPACT_REMS));
+        assert_eq!(episode_card_width_rems(false), EPISODE_WIDTH_REMS);
     }
 
     #[cfg(feature = "vistora-tests")]

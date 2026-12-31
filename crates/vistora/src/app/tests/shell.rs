@@ -56,8 +56,11 @@ fn player_html_path_is_unique_per_play() {
 #[test]
 fn grid_columns_budgets_content_width() {
     assert_eq!(grid_columns(gpui_kit::px(1280.)), 4);
+    assert_eq!(grid_columns(gpui_kit::px(390.)), 2);
     assert_eq!(grid_columns(gpui_kit::px(600.)), 2);
     assert_eq!(grid_columns(gpui_kit::px(200.)), 2);
+    assert_eq!(grid_columns(gpui_kit::px(820.)), 2);
+    assert_eq!(grid_columns(gpui_kit::px(1440.)), 5);
     assert_eq!(grid_columns(gpui_kit::px(2400.)), 8);
 }
 

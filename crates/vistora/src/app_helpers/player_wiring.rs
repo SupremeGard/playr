@@ -5,13 +5,12 @@ use super::super::services::playback_decision::{
 use super::super::services::remux_service;
 use super::super::services::stream_format_service;
 use super::super::services::{MediaKind, MediaRef};
-use super::super::theme::{self, REM_BASE_PX};
+use super::super::theme;
 use super::GRID_CARD_PITCH_PX;
 
 pub(crate) fn grid_columns(viewport_width: gpui_kit::Pixels) -> usize {
     let viewport_px = viewport_width.as_f32();
-    let horizontal_padding = theme::page_padding_rems(viewport_px) * 2.0 * REM_BASE_PX;
-    let content_width = (viewport_px - horizontal_padding).max(0.0);
+    let content_width = theme::page_content_width_px(viewport_px);
     let mut columns = 0;
     let mut used = 0.0;
     while columns < 8 && used + GRID_CARD_PITCH_PX <= content_width {

@@ -13,7 +13,7 @@ use crate::pages::home_sections::{
 use crate::services::MediaRef;
 use crate::services::history_service::HistoryItem;
 use crate::state::home_state::HomeDerivations;
-use crate::theme::{is_narrow, page_padding_rems};
+use crate::theme::{is_narrow, page_bottom_padding_rems, page_padding_rems};
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -186,7 +186,7 @@ pub(crate) fn render(
         .min_w_0()
         .gap(section_gap)
         .px(rems(padding_rems))
-        .pb(rems(if narrow { 2.5 } else { 4.0 }));
+        .pb(rems(page_bottom_padding_rems(inputs.viewport_width)));
     if !has_hero {
         body = body.pt(rems(if narrow { 1.5 } else { 2.0 }));
     }

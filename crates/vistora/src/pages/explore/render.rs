@@ -8,7 +8,7 @@ use super::types::ExploreRenderInputs;
 use crate::pages::explore_filters::{PrimaryControlsInputs, primary_controls};
 use crate::services::MediaRef;
 use crate::services::catalog_service::available_genres;
-use crate::theme::{is_narrow, page_padding_rems};
+use crate::theme::{is_narrow, page_bottom_padding_rems, page_padding_rems};
 
 pub(crate) fn render(inputs: &ExploreRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
     let viewport_width = inputs.viewport_width;
@@ -33,7 +33,7 @@ pub(crate) fn render(inputs: &ExploreRenderInputs<'_>, cx: &mut App) -> impl Int
         .gap(rems(if narrow { 1.5 } else { 2.0 }))
         .px(rems(padding_rems))
         .pt(rems(2.0))
-        .pb(rems(if narrow { 2.5 } else { 4.0 }))
+        .pb(rems(page_bottom_padding_rems(viewport_width)))
         .child(page_header(&subtitle, viewport_width, cx))
         .child(primary_controls(
             &PrimaryControlsInputs {

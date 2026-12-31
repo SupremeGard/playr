@@ -10,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div};
 
 use crate::components::controls::panel_surface;
+use crate::components::grid_row::grid_row;
 use crate::components::page_chrome::heading_block;
 use crate::components::poster_card::{OpenHandler, PlayHandler, WatchlistHandler, poster_card};
 use crate::components::states::empty_state_with_icon;
@@ -138,23 +139,18 @@ pub(crate) fn render(inputs: &WatchlistRenderInputs<'_>, cx: &mut App) -> impl I
     }
     page = page.child(saved_header(items.len(), cx));
     for chunk in items.chunks(columns.max(1)) {
-        page = page.child(
-            h_flex()
-                .items_start()
-                .gap_3()
-                .children(chunk.iter().map(|media| {
-                    let mut card = poster_card(
-                        media.clone(),
-                        watchlisted(&media.id),
-                        on_open.clone(),
-                        on_toggle_watchlist.clone(),
-                    );
-                    if media.play_target.is_some() {
-                        card = card.with_play(on_play.clone());
-                    }
-                    card.into_any_element()
-                })),
-        );
+        page = page.child(grid_row(chunk.iter().map(|media| {
+            let mut card = poster_card(
+                media.clone(),
+                watchlisted(&media.id),
+                on_open.clone(),
+                on_toggle_watchlist.clone(),
+            );
+            if media.play_target.is_some() {
+                card = card.with_play(on_play.clone());
+            }
+            card.into_any_element()
+        })));
     }
     page = page.child(hint_panel(cx));
     page

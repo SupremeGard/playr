@@ -10,7 +10,7 @@ pub(crate) use types::{
 };
 
 use crate::services::catalog_service::ExploreSource;
-use crate::theme::{REM_BASE_PX, page_padding_rems};
+use crate::theme::{REM_BASE_PX, page_content_width_px};
 
 const MOVIES_MIN_CARD_WIDTH_PX: f32 = 170.;
 const MOVIES_GRID_GAP_REMS: f32 = 0.875;
@@ -28,8 +28,7 @@ pub(crate) const fn source_button_id(source: ExploreSource) -> &'static str {
 
 #[must_use]
 pub(crate) fn movies_grid_columns(viewport_width: f32) -> usize {
-    let content_px = (viewport_width - page_padding_rems(viewport_width) * 2.0 * REM_BASE_PX)
-        .max(MOVIES_MIN_CARD_WIDTH_PX);
+    let content_px = page_content_width_px(viewport_width).max(MOVIES_MIN_CARD_WIDTH_PX);
     let gap_px = MOVIES_GRID_GAP_REMS * REM_BASE_PX;
     let mut columns = 1usize;
     let mut needed = MOVIES_MIN_CARD_WIDTH_PX;
@@ -42,8 +41,7 @@ pub(crate) fn movies_grid_columns(viewport_width: f32) -> usize {
 
 #[must_use]
 pub(crate) fn movies_card_width_rems(viewport_width: f32) -> f32 {
-    let content_px = (viewport_width - page_padding_rems(viewport_width) * 2.0 * REM_BASE_PX)
-        .max(MOVIES_MIN_CARD_WIDTH_PX);
+    let content_px = page_content_width_px(viewport_width).max(MOVIES_MIN_CARD_WIDTH_PX);
     let columns = movies_grid_columns(viewport_width);
     let count = u8::try_from(columns).map_or(1.0, f32::from);
     let gap_px = MOVIES_GRID_GAP_REMS * REM_BASE_PX;

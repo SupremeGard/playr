@@ -221,10 +221,28 @@ pub fn page_padding_rems(viewport_width: f32) -> f32 {
     }
 }
 
+/// Content width in px for a viewport width, after horizontal page padding.
+#[must_use]
+pub fn page_content_width_px(viewport_width_px: f32) -> f32 {
+    (viewport_width_px - page_padding_rems(viewport_width_px) * 2.0 * REM_BASE_PX).max(0.0)
+}
+
+/// Content width in rem for a viewport width, after horizontal page padding.
+#[must_use]
+pub fn page_content_width_rems(viewport_width_px: f32) -> f32 {
+    page_content_width_px(viewport_width_px) / REM_BASE_PX
+}
+
 /// Whether the viewport uses the phone/narrow layout.
 #[must_use]
 pub fn is_narrow(viewport_width: f32) -> bool {
     viewport_width < NARROW_BREAKPOINT_PX
+}
+
+/// Bottom page padding for a viewport width, in rem.
+#[must_use]
+pub fn page_bottom_padding_rems(viewport_width: f32) -> f32 {
+    if is_narrow(viewport_width) { 2.5 } else { 4.0 }
 }
 
 /// Share of viewport height a layout-row panel may occupy before its body scrolls.
@@ -311,6 +329,14 @@ pub const HERO_SCRIM_BOTTOM_END_ALPHA: f32 = 1.0;
 
 /// Player bar scrim colour.
 pub const PLAYER_BAR_SCRIM: u32 = BG;
+
+/// Popover/menu surface corner radius in rem (14px at the 16px base). Shared
+/// by the player go-to-time dialog and the player menu panels.
+pub const RADIUS_POPOVER_REMS: f32 = 0.875;
+
+/// Maximum width of a player overlay element in rem (960px at the 16px base):
+/// the player capture-note banner and the control bar.
+pub const PLAYER_OVERLAY_MAX_WIDTH_REMS: f32 = 60.0;
 
 fn register_fonts(cx: &mut App) {
     let fonts: Vec<Cow<'static, [u8]>> = vec![
@@ -430,6 +456,37 @@ mod tests {
         assert!(!is_narrow(760.));
         assert!((layout_row_panel_max_height_rems(696.) - 14.5).abs() < 0.001);
         assert_eq!(layout_row_panel_max_height_rems(-10.), 0.0);
+    }
+
+    #[test]
+    fn page_content_width_and_bottom_padding_follow_the_padding_scale() {
+        for viewport in [390., 820., 1440.] {
+            let expected = viewport - page_padding_rems(viewport) * 2.0 * REM_BASE_PX;
+            assert!(
+                (page_content_width_px(viewport) - expected).abs() < 0.001,
+                "content px at {viewport}"
+            );
+            assert!(
+                (page_content_width_rems(viewport) - expected / REM_BASE_PX).abs() < 0.0001,
+                "content rems at {viewport}"
+            );
+        }
+        assert_eq!(page_content_width_px(390.), 358.0);
+        assert_eq!(page_content_width_rems(390.), 22.375);
+        assert_eq!(page_content_width_px(10.), 0.0);
+        assert_eq!(page_content_width_rems(10.), 0.0);
+        assert_eq!(page_bottom_padding_rems(390.), 2.5);
+        assert_eq!(page_bottom_padding_rems(759.9), 2.5);
+        assert_eq!(page_bottom_padding_rems(760.), 4.0);
+        assert_eq!(page_bottom_padding_rems(1440.), 4.0);
+    }
+
+    #[test]
+    fn player_overlay_geometry_constants_match_16px_base() {
+        assert_eq!(RADIUS_POPOVER_REMS, 0.875);
+        assert_eq!(PLAYER_OVERLAY_MAX_WIDTH_REMS, 60.0);
+        assert_eq!(RADIUS_POPOVER_REMS * REM_BASE_PX, 14.0);
+        assert_eq!(PLAYER_OVERLAY_MAX_WIDTH_REMS * REM_BASE_PX, 960.0);
     }
 
     #[test]

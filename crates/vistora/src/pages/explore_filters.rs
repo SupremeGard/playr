@@ -11,7 +11,7 @@ use gpui_kit::{App, Entity, FocusHandle, Styled as _, rems};
 use crate::components::controls::chip;
 use crate::components::filter_bar::{DeletePresetHandler, SavePresetHandler, SetFiltersHandler};
 use crate::services::catalog_service::{CatalogFilters, ExploreSource, FilterPreset};
-use crate::theme::{REM_BASE_PX, page_padding_rems};
+use crate::theme::page_content_width_rems;
 
 use super::explore::{SetSourceHandler, ToggleFiltersHandler};
 
@@ -26,8 +26,7 @@ const FILTERS_CHIP_PADDING_REMS: f32 = 0.75;
 
 #[must_use]
 pub(crate) fn filters_panel_width_rems(viewport_width: f32, narrow: bool) -> f32 {
-    let available =
-        (viewport_width / REM_BASE_PX - 2.0 * page_padding_rems(viewport_width)).max(16.0);
+    let available = page_content_width_rems(viewport_width).max(16.0);
     if narrow {
         available
     } else {

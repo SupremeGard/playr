@@ -5,6 +5,13 @@ use super::{
 use crate::services::MediaRef;
 
 #[test]
+fn poster_card_dimensions_pin_design_sizes() {
+    assert_eq!(super::POSTER_WIDTH_REMS, 11.875);
+    assert_eq!(super::POSTER_WIDTH_COMPACT_REMS, 8.75);
+    assert_eq!(super::POSTER_HEIGHT_FACTOR, 1.5);
+}
+
+#[test]
 fn card_subline_shows_episode_code_before_resume_then_year_genre() {
     let mut media = MediaRef {
         title: "The O.C.".to_string(),
