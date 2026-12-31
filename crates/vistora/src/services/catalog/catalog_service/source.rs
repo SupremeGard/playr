@@ -132,41 +132,8 @@ impl PagedCatalog {
 mod tests {
     use super::super::super::super::{ExternalIds, MediaKind, MediaRef};
     use super::super::filters::KindFilter;
+    use super::super::test_support::{ids, media};
     use super::*;
-
-    fn media(
-        id: &str,
-        title: &str,
-        year: Option<i64>,
-        kind: &str,
-        quality: Option<u32>,
-        seeds: i64,
-    ) -> MediaRef {
-        use crate::services::MediaKind;
-
-        MediaRef {
-            id: id.to_string(),
-            title: title.to_string(),
-            year,
-            kind: MediaKind::from_legacy_label(kind).unwrap_or(MediaKind::Generic),
-            source_label: "Catalog".to_string(),
-            quality,
-            seeds,
-            episode_label: None,
-            play_target: None,
-            poster_path: None,
-            backdrop_path: None,
-            overview: String::new(),
-            rating: None,
-            genres: Vec::new(),
-            cast: Vec::new(),
-            ..MediaRef::default()
-        }
-    }
-
-    fn ids(items: &[MediaRef]) -> Vec<&str> {
-        items.iter().map(|item| item.id.as_str()).collect()
-    }
 
     fn tmdb_media(kind: MediaKind, tmdb_id: &str, title: &str) -> MediaRef {
         MediaRef {
