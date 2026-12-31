@@ -375,12 +375,12 @@ impl VistoraView {
             generation: self.downloads_ctl.export_generation,
             expected_ctx: self.profile_ctx().cloned(),
         };
-        let runtime = self.downloads_runtime.clone();
+        let torrent_bytes = self.downloads_runtime.torrent_bytes_source();
         let job_target = dialog.target;
         let job_destination = destination;
         let job = move || {
             execute_export(
-                &runtime,
+                &torrent_bytes,
                 &job_target,
                 job_entry,
                 profile_ctx,
@@ -434,7 +434,7 @@ impl VistoraView {
 }
 
 fn execute_export(
-    runtime: &downloads_service::DownloadRuntime,
+    torrent_bytes: &downloads_service::TorrentBytesSource,
     target: &ExportTarget,
     entry: Option<DownloadEntry>,
     profile_ctx: Option<ProfileContext>,
@@ -444,10 +444,10 @@ fn execute_export(
         ExportTarget::Entry(id) => {
             let entry = entry.ok_or_else(|| "Download no longer exists".to_string())?;
             let profile_ctx = profile_ctx.ok_or_else(|| "Download no longer exists".to_string())?;
-            let active_bytes = runtime.active_torrent_bytes(id);
+            let active_bytes = torrent_bytes.active_torrent_bytes(id);
             downloads_service::entry_torrent_bytes(&profile_ctx, &entry, active_bytes)?
         }
-        ExportTarget::Share(id) => runtime
+        ExportTarget::Share(id) => torrent_bytes
             .share_torrent_bytes(id)
             .ok_or_else(|| "Share no longer exists".to_string())?,
     };

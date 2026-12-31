@@ -139,16 +139,90 @@ impl RuntimeShared {
         }
         Some(state)
     }
+
+    fn active_torrent_bytes(&self, id: &str) -> Option<Vec<u8>> {
+        let state = self.state.lock().expect("download runtime lock poisoned");
+        state.active.get(id)?.torrent_bytes()
+    }
+
+    fn share_torrent_bytes(&self, id: &str) -> Option<Vec<u8>> {
+        let state = self.state.lock().expect("download runtime lock poisoned");
+        state.shares.get(id).map(ShareHandle::torrent_bytes)
+    }
 }
 
 struct RuntimeInner {
     shared: Arc<RuntimeShared>,
+    #[cfg(not(all(test, feature = "vistora-tests")))]
     sender: Sender<WorkerCommand>,
+    #[cfg(all(test, feature = "vistora-tests"))]
+    sender: Option<Sender<WorkerCommand>>,
+    #[cfg(all(test, feature = "vistora-tests"))]
+    worker: Option<thread::JoinHandle<()>>,
+    #[cfg(all(test, feature = "vistora-tests"))]
+    fallback_threads: Mutex<Vec<thread::JoinHandle<()>>>,
+}
+
+impl RuntimeInner {
+    const fn sender(&self) -> &Sender<WorkerCommand> {
+        #[cfg(all(test, feature = "vistora-tests"))]
+        {
+            match &self.sender {
+                Some(sender) => sender,
+                None => panic!("download runtime sender present"),
+            }
+        }
+        #[cfg(not(all(test, feature = "vistora-tests")))]
+        {
+            &self.sender
+        }
+    }
+}
+
+#[cfg(all(test, feature = "vistora-tests"))]
+impl Drop for RuntimeInner {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        let current = thread::current().id();
+        if let Some(worker) = self.worker.take()
+            && worker.thread().id() != current
+        {
+            let _ = worker.join();
+        }
+        let fallback_threads = {
+            let mut threads = self
+                .fallback_threads
+                .lock()
+                .expect("download runtime fallback thread lock poisoned");
+            std::mem::take(&mut *threads)
+        };
+        for fallback in fallback_threads {
+            if fallback.thread().id() != current {
+                let _ = fallback.join();
+            }
+        }
+        self.shared.deferred.wake_all();
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct DownloadRuntime {
     inner: Arc<RuntimeInner>,
+}
+
+#[derive(Clone)]
+pub(crate) struct TorrentBytesSource {
+    shared: Arc<RuntimeShared>,
+}
+
+impl TorrentBytesSource {
+    pub(crate) fn active_torrent_bytes(&self, id: &str) -> Option<Vec<u8>> {
+        self.shared.active_torrent_bytes(id)
+    }
+
+    pub(crate) fn share_torrent_bytes(&self, id: &str) -> Option<Vec<u8>> {
+        self.shared.share_torrent_bytes(id)
+    }
 }
 
 pub(crate) struct EntryCleanup {
@@ -343,9 +417,22 @@ impl DownloadRuntime {
             .name(WORKER_NAME.to_string())
             .spawn(move || run_worker(&receiver, &worker_shared))
             .expect("spawn download runtime worker");
+        #[cfg(not(all(test, feature = "vistora-tests")))]
         drop(worker);
+        #[cfg(all(test, feature = "vistora-tests"))]
+        let worker = Some(worker);
         Self {
-            inner: Arc::new(RuntimeInner { shared, sender }),
+            inner: Arc::new(RuntimeInner {
+                shared,
+                #[cfg(not(all(test, feature = "vistora-tests")))]
+                sender,
+                #[cfg(all(test, feature = "vistora-tests"))]
+                sender: Some(sender),
+                #[cfg(all(test, feature = "vistora-tests"))]
+                worker,
+                #[cfg(all(test, feature = "vistora-tests"))]
+                fallback_threads: Mutex::new(Vec::new()),
+            }),
         }
     }
 
@@ -361,26 +448,47 @@ impl DownloadRuntime {
         self.inner.shared.lock_running()
     }
 
+    #[cfg_attr(
+        not(all(test, feature = "vistora-tests")),
+        expect(
+            clippy::unused_self,
+            reason = "test builds retain fallback thread handles for owner-thread cleanup"
+        )
+    )]
+    fn spawn_fallback<F>(&self, job: F) -> bool
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        thread::Builder::new()
+            .name(FALLBACK_NAME.to_string())
+            .spawn(job)
+            .is_ok_and(|handle| {
+                #[cfg(all(test, feature = "vistora-tests"))]
+                self.inner
+                    .fallback_threads
+                    .lock()
+                    .expect("download runtime fallback thread lock poisoned")
+                    .push(handle);
+                #[cfg(not(all(test, feature = "vistora-tests")))]
+                drop(handle);
+                true
+            })
+    }
+
     fn enqueue_job_locked(&self, state: &mut RuntimeState, job: WorkerJob) {
         if state.shutting_down {
-            let _ = thread::Builder::new()
-                .name(FALLBACK_NAME.to_string())
-                .spawn(job);
+            let _ = self.spawn_fallback(job);
             return;
         }
         state.pending_jobs = state.pending_jobs.saturating_add(1);
         if let Err(SendError(WorkerCommand::Job(job))) =
-            self.inner.sender.send(WorkerCommand::Job(job))
+            self.inner.sender().send(WorkerCommand::Job(job))
         {
             let shared = Arc::clone(&self.inner.shared);
-            if thread::Builder::new()
-                .name(FALLBACK_NAME.to_string())
-                .spawn(move || {
-                    job();
-                    finish_job(&shared);
-                })
-                .is_err()
-            {
+            if !self.spawn_fallback(move || {
+                job();
+                finish_job(&shared);
+            }) {
                 finish_job(&self.inner.shared);
             }
         }
@@ -388,12 +496,10 @@ impl DownloadRuntime {
 
     fn dispatch_shutdown(&self) {
         if let Err(SendError(WorkerCommand::Shutdown)) =
-            self.inner.sender.send(WorkerCommand::Shutdown)
+            self.inner.sender().send(WorkerCommand::Shutdown)
         {
             let shared = Arc::clone(&self.inner.shared);
-            let _ = thread::Builder::new()
-                .name(FALLBACK_NAME.to_string())
-                .spawn(move || run_shutdown_cleanup(&shared));
+            let _ = self.spawn_fallback(move || run_shutdown_cleanup(&shared));
         }
     }
 
@@ -727,11 +833,13 @@ impl DownloadRuntime {
     }
 
     pub(crate) fn active_torrent_bytes(&self, id: &str) -> Option<Vec<u8>> {
-        self.lock().active.get(id)?.torrent_bytes()
+        self.inner.shared.active_torrent_bytes(id)
     }
 
-    pub(crate) fn share_torrent_bytes(&self, id: &str) -> Option<Vec<u8>> {
-        self.lock().shares.get(id).map(ShareHandle::torrent_bytes)
+    pub(crate) fn torrent_bytes_source(&self) -> TorrentBytesSource {
+        TorrentBytesSource {
+            shared: Arc::clone(&self.inner.shared),
+        }
     }
 
     pub(crate) fn set_transfer_limits(
@@ -1134,6 +1242,7 @@ fn run_shutdown_cleanup(shared: &RuntimeShared) {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
+    use std::task::Wake;
     use std::time::Duration;
 
     use super::super::test_support::{
@@ -1192,6 +1301,108 @@ mod tests {
         (release_tx, blocker)
     }
 
+    #[derive(Default)]
+    struct WakerRecord {
+        wakes: Mutex<Vec<std::thread::ThreadId>>,
+        drops: Mutex<Vec<std::thread::ThreadId>>,
+    }
+
+    struct OwnerThreadWaker {
+        owner: std::thread::ThreadId,
+        record: Arc<WakerRecord>,
+    }
+
+    impl Wake for OwnerThreadWaker {
+        fn wake(self: Arc<Self>) {
+            self.record
+                .wakes
+                .lock()
+                .expect("waker record poisoned")
+                .push(thread::current().id());
+        }
+    }
+
+    impl Drop for OwnerThreadWaker {
+        fn drop(&mut self) {
+            let current = thread::current().id();
+            self.record
+                .drops
+                .lock()
+                .expect("waker record poisoned")
+                .push(current);
+            assert_eq!(
+                current, self.owner,
+                "deferred waker must be dropped on the owner thread"
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_drop_wakes_and_drops_pending_waker_on_owner_thread() {
+        let runtime = DownloadRuntime::new();
+        let (release, blocker) = start_blocked_job(&runtime);
+        let waiter = runtime.shutdown();
+        let owner = thread::current().id();
+        let record = Arc::new(WakerRecord::default());
+        let probe = Arc::new(OwnerThreadWaker {
+            owner,
+            record: Arc::clone(&record),
+        });
+        let waker = Waker::from(Arc::clone(&probe));
+        drop(probe);
+        let mut waiter_for_poll = waiter.clone();
+        let mut cx = Context::from_waker(&waker);
+        assert!(
+            Pin::new(&mut waiter_for_poll).poll(&mut cx).is_pending(),
+            "shutdown waiter is pending while the worker is blocked"
+        );
+        drop(waker);
+        release.send(()).expect("release blocking job");
+        assert!(blocker.wait_blocking().is_ok(), "blocking job completes");
+        waiter.clone().wait();
+        assert!(
+            record
+                .wakes
+                .lock()
+                .expect("waker record poisoned")
+                .is_empty(),
+            "worker queues the waker instead of waking it"
+        );
+        drop(runtime);
+        assert_eq!(
+            *record.wakes.lock().expect("waker record poisoned"),
+            vec![owner],
+            "pending deferred waker wakes on the owner thread"
+        );
+        assert_eq!(
+            *record.drops.lock().expect("waker record poisoned"),
+            vec![owner],
+            "pending deferred waker drops on the owner thread"
+        );
+    }
+
+    #[test]
+    fn dropping_runtime_with_active_job_and_shutdown_joins() {
+        let runtime = DownloadRuntime::new();
+        let (release, blocker) = start_blocked_job(&runtime);
+        let waiter = runtime.shutdown();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (dropped_tx, dropped_rx) = mpsc::channel();
+        let dropper = thread::spawn(move || {
+            let _ = started_tx.send(());
+            drop(runtime);
+            let _ = dropped_tx.send(());
+        });
+        started_rx.recv().expect("dropper starts");
+        release.send(()).expect("release blocking job");
+        assert!(blocker.wait_blocking().is_ok(), "blocking job completes");
+        waiter.wait();
+        dropped_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("runtime drop joins the worker after shutdown");
+        dropper.join().expect("runtime dropper thread exits");
+    }
+
     #[test]
     fn shutdown_stops_all_handles_cancels_pending_and_is_idempotent() {
         let runtime = DownloadRuntime::new();
@@ -1242,11 +1453,21 @@ mod tests {
             "active".to_string(),
             fake_active_handle(probe.clone(), true)
         ));
-        drop(runtime);
+        let (dropped_tx, dropped_rx) = mpsc::channel();
+        let dropper = thread::spawn(move || {
+            drop(runtime);
+            let _ = dropped_tx.send(());
+        });
         probe.wait_for_entered(FakeOp::StopPreservingFiles, 1);
         assert_eq!(probe.violations(), Vec::<String>::new());
+        assert!(
+            dropped_rx.try_recv().is_err(),
+            "runtime drop waits for worker cleanup"
+        );
         probe.open_gate();
         probe.wait_for_completed(FakeOp::StopPreservingFiles, 1);
+        dropper.join().expect("runtime dropper thread exits");
+        dropped_rx.recv().expect("runtime drop completes");
         assert_off_ui_op(&probe, FakeOp::StopPreservingFiles);
     }
 
