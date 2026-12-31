@@ -1,14 +1,11 @@
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 use super::super::nfo::MAX_NFO_BYTES;
 use super::super::recently_added::recently_added;
+use super::super::test_support::at_secs;
 use super::{kind_for, local_artwork_for, media_ref_for, parse_year};
 use crate::services::MediaKind;
-
-fn at_secs(secs: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(secs)
-}
 
 #[test]
 fn media_ref_for_captures_file_mtime_and_recently_added_prefers_it() {

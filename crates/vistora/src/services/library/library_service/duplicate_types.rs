@@ -131,28 +131,8 @@ impl DuplicateSummary {
 
 #[cfg(test)]
 mod tests {
-    use std::time::SystemTime;
-
-    use crate::services::{MediaKind, MediaRef};
-
-    fn dup_ref(
-        path: &str,
-        title: &str,
-        year: Option<i64>,
-        kind: MediaKind,
-        added_at: Option<SystemTime>,
-    ) -> MediaRef {
-        MediaRef {
-            id: path.to_string(),
-            title: title.to_string(),
-            year,
-            kind,
-            source_label: "Local Library".to_string(),
-            play_target: Some(path.to_string()),
-            added_at,
-            ..MediaRef::default()
-        }
-    }
+    use super::super::test_support::dup_ref;
+    use crate::services::MediaKind;
 
     #[test]
     fn issue62_duplicate_kind_family_from_media_uses_structured_kind_only() {

@@ -297,31 +297,11 @@ fn build_local_series(
 
 #[cfg(test)]
 mod tests {
-    use std::time::SystemTime;
-
+    use super::super::test_support::dup_ref;
     use super::{
         LocalLibraryEntry, group_local_library, local_episode_neighbors, local_series_episode_map,
     };
     use crate::services::{MediaKind, MediaRef};
-
-    fn dup_ref(
-        path: &str,
-        title: &str,
-        year: Option<i64>,
-        kind: MediaKind,
-        added_at: Option<SystemTime>,
-    ) -> MediaRef {
-        MediaRef {
-            id: path.to_string(),
-            title: title.to_string(),
-            year,
-            kind,
-            source_label: "Local Library".to_string(),
-            play_target: Some(path.to_string()),
-            added_at,
-            ..MediaRef::default()
-        }
-    }
 
     fn local_episode_ref(path: &str, title: &str, label: &str) -> MediaRef {
         MediaRef {

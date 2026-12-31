@@ -9,6 +9,8 @@ mod recently_added;
 mod scan;
 mod search;
 mod series;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 pub(crate) use directories::directories_with;
 pub(crate) use duplicate_types::{

@@ -44,8 +44,9 @@ pub(crate) fn recently_added_top(items: &[MediaRef], limit: usize) -> Vec<&Media
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::SystemTime;
 
+    use super::super::test_support::at_secs;
     use super::{recently_added, recently_added_top};
     use crate::services::MediaRef;
 
@@ -57,10 +58,6 @@ mod tests {
             added_at,
             ..MediaRef::default()
         }
-    }
-
-    fn at_secs(secs: u64) -> SystemTime {
-        UNIX_EPOCH + Duration::from_secs(secs)
     }
 
     #[test]
