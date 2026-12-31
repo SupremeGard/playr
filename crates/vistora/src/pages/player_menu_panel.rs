@@ -556,29 +556,280 @@ fn letter_badge(letter: &'static str, selected: bool, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn video_note_box(id: &'static str, text: &str, cx: &App) -> AnyElement {
-    div()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuNoteTone {
+    Subtle,
+    Hint,
+    Info,
+    Danger,
+    Active,
+    Inactive,
+}
+
+struct MenuNoteSpec<'a> {
+    id: &'static str,
+    role: Role,
+    tone: MenuNoteTone,
+    text: &'a str,
+    aria_label: Option<&'a str>,
+    line_clamp: Option<usize>,
+}
+
+impl<'a> MenuNoteSpec<'a> {
+    const fn new(id: &'static str, role: Role, tone: MenuNoteTone, text: &'a str) -> Self {
+        Self {
+            id,
+            role,
+            tone,
+            text,
+            aria_label: None,
+            line_clamp: None,
+        }
+    }
+
+    const fn aria_label(mut self, aria_label: &'a str) -> Self {
+        self.aria_label = Some(aria_label);
+        self
+    }
+
+    const fn line_clamp(mut self, line_clamp: usize) -> Self {
+        self.line_clamp = Some(line_clamp);
+        self
+    }
+}
+
+fn menu_note_box(spec: MenuNoteSpec<'_>, cx: &App) -> AnyElement {
+    let MenuNoteSpec {
+        id,
+        role,
+        tone,
+        text,
+        aria_label,
+        line_clamp,
+    } = spec;
+    let text = gpui_kit::SharedString::from(text);
+    let aria_label = aria_label.map_or_else(|| text.clone(), gpui_kit::SharedString::from);
+    let mut note = div()
         .id(id)
-        .role(Role::Note)
-        .aria_label(text.to_string())
+        .role(role)
+        .aria_label(aria_label)
         .flex_shrink_0()
         .mt(rems(style::MENU_NOTE_TOP_REMS))
         .mx(rems(style::MENU_NOTE_SIDE_REMS))
         .px(rems(style::MENU_NOTE_PADDING_X_REMS))
         .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
-        .bg(cx.theme().muted.alpha(style::MENU_SELECTED_ALPHA))
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(cx.theme().muted_foreground)
-        .child(text.to_string())
-        .test_support()
+        .text_size(rems(style::MENU_SMALL_TEXT_REMS));
+    note = match tone {
+        MenuNoteTone::Subtle => note
+            .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+            .bg(cx.theme().muted.alpha(style::MENU_SELECTED_ALPHA))
+            .text_color(cx.theme().muted_foreground),
+        MenuNoteTone::Hint => note.text_color(cx.theme().muted_foreground),
+        MenuNoteTone::Info => note
+            .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+            .bg(cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA))
+            .text_color(cx.theme().primary),
+        MenuNoteTone::Danger => note
+            .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+            .bg(cx.theme().danger.alpha(style::MENU_DANGER_ALPHA))
+            .text_color(cx.theme().danger),
+        MenuNoteTone::Active => note
+            .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+            .bg(cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA))
+            .font_semibold()
+            .text_color(cx.theme().primary),
+        MenuNoteTone::Inactive => note
+            .rounded(rems(style::MENU_ROW_RADIUS_REMS))
+            .text_color(cx.theme().muted_foreground),
+    };
+    if let Some(lines) = line_clamp {
+        note = note.line_clamp(lines);
+    }
+    note.child(text).test_support().into_any_element()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrackRowHighlight {
+    Unselected,
+    Selected,
+}
+
+fn two_line_row_content(
+    label: impl Into<gpui_kit::SharedString>,
+    detail: impl Into<gpui_kit::SharedString>,
+    label_color: Hsla,
+    cx: &App,
+) -> AnyElement {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
+        .child(
+            div()
+                .line_clamp(1)
+                .text_color(label_color)
+                .child(label.into())
+                .into_any_element(),
+        )
+        .child(
+            div()
+                .line_clamp(1)
+                .text_size(rems(style::MENU_SMALL_TEXT_REMS))
+                .text_color(cx.theme().muted_foreground)
+                .child(detail.into())
+                .into_any_element(),
+        )
         .into_any_element()
+}
+
+fn track_row_content(
+    icon: IconName,
+    label: &str,
+    detail: &str,
+    highlight: TrackRowHighlight,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let (icon_color, label_color) = match highlight {
+        TrackRowHighlight::Unselected => (cx.theme().muted_foreground, cx.theme().foreground),
+        TrackRowHighlight::Selected => (cx.theme().primary, cx.theme().primary),
+    };
+    let mut children = vec![
+        menu_icon(icon, icon_color),
+        two_line_row_content(label, detail, label_color, cx),
+    ];
+    if matches!(highlight, TrackRowHighlight::Selected) {
+        children.push(menu_icon(IconName::Check, cx.theme().primary));
+    }
+    children
+}
+
+struct DelayRowSpec<'a> {
+    row_id: &'static str,
+    aria_label: &'static str,
+    label: &'static str,
+    value_id: &'static str,
+    value: &'a str,
+    earlier_id: &'static str,
+    earlier_aria_label: &'a str,
+    earlier_command: PlayerCommand,
+    earlier_enabled: bool,
+    later_id: &'static str,
+    later_aria_label: &'a str,
+    later_command: PlayerCommand,
+    later_enabled: bool,
+    on_command: &'a PlayerHandler,
+}
+
+fn delay_row(spec: DelayRowSpec<'_>, cx: &App) -> AnyElement {
+    let DelayRowSpec {
+        row_id,
+        aria_label,
+        label,
+        value_id,
+        value,
+        earlier_id,
+        earlier_aria_label,
+        earlier_command,
+        earlier_enabled,
+        later_id,
+        later_aria_label,
+        later_command,
+        later_enabled,
+        on_command,
+    } = spec;
+    let value = div()
+        .id(value_id)
+        .role(Role::Label)
+        .aria_label(value.to_string())
+        .flex_shrink_0()
+        .min_w(rems(style::MENU_DELAY_VALUE_MIN_WIDTH_REMS))
+        .text_center()
+        .text_size(rems(style::MENU_VALUE_TEXT_REMS))
+        .font_semibold()
+        .text_color(cx.theme().muted_foreground)
+        .child(value.to_string())
+        .test_support()
+        .into_any_element();
+    let earlier = icon_button(
+        IconButtonSpec {
+            id: earlier_id.into(),
+            icon: IconName::Minus,
+            aria_label: earlier_aria_label.to_string(),
+            command: earlier_command,
+            enabled: earlier_enabled,
+            on_command,
+        },
+        cx,
+    );
+    let later = icon_button(
+        IconButtonSpec {
+            id: later_id.into(),
+            icon: IconName::Plus,
+            aria_label: later_aria_label.to_string(),
+            command: later_command,
+            enabled: later_enabled,
+            on_command,
+        },
+        cx,
+    );
+    let children = vec![row_label_text(label, false, cx), value, earlier, later];
+    static_row(row_id, aria_label, children, cx)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui_kit::{point, size};
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn menu_note_tones_and_row_helpers_construct_with_theme(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::theme::apply(app);
+            for (tone, id, text) in [
+                (MenuNoteTone::Subtle, "test-note-subtle", "Subtle"),
+                (MenuNoteTone::Hint, "test-note-hint", "Hint"),
+                (MenuNoteTone::Info, "test-note-info", "Info"),
+                (MenuNoteTone::Danger, "test-note-danger", "Danger"),
+                (MenuNoteTone::Active, "test-note-active", "Active"),
+                (MenuNoteTone::Inactive, "test-note-inactive", "Inactive"),
+            ] {
+                let _ = menu_note_box(
+                    MenuNoteSpec::new(id, Role::Note, tone, text).line_clamp(3),
+                    app,
+                );
+            }
+            let _ = two_line_row_content("Label", "Detail", app.theme().foreground, app);
+            let _ = track_row_content(
+                IconName::AudioLines,
+                "Label",
+                "Detail",
+                TrackRowHighlight::Selected,
+                app,
+            );
+            let handler: PlayerHandler = std::rc::Rc::new(|_, _, _| {});
+            let _ = delay_row(
+                DelayRowSpec {
+                    row_id: "test-delay",
+                    aria_label: "Delay",
+                    label: "Delay",
+                    value_id: "test-delay-value",
+                    value: "+0.0s",
+                    earlier_id: "test-delay-earlier",
+                    earlier_aria_label: "Earlier",
+                    earlier_command: PlayerCommand::AdjustAudioDelay(-0.05),
+                    earlier_enabled: true,
+                    later_id: "test-delay-later",
+                    later_aria_label: "Later",
+                    later_command: PlayerCommand::AdjustAudioDelay(0.05),
+                    later_enabled: true,
+                    on_command: &handler,
+                },
+                app,
+            );
+        });
+    }
 
     fn trigger(left: f32, width: f32) -> Bounds<Pixels> {
         Bounds {

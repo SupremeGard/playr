@@ -1,10 +1,6 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{StyledExt as _, v_flex};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, rems,
-};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Role, Styled as _, div};
 
 use crate::pages::player::PlayerHandler;
 use crate::state::player_ui_state::{
@@ -12,10 +8,10 @@ use crate::state::player_ui_state::{
     PlayerCommand, PlayerMenuAudioDevice, PlayerMenuAudioTrack, PlayerMenuModel,
 };
 
-use super::style;
 use super::{
-    ActionRowSpec, IconButtonSpec, action_row, icon_button, menu_icon, row_label_text, static_row,
-    value_text,
+    ActionRowSpec, DelayRowSpec, MenuNoteSpec, MenuNoteTone, TrackRowHighlight, action_row,
+    delay_row, menu_icon, menu_note_box, row_label_text, static_row, track_row_content,
+    two_line_row_content, value_text,
 };
 
 pub(super) fn tracks_audio_row(
@@ -59,41 +55,18 @@ pub(super) fn audio_track_row(
     cx: &App,
 ) -> AnyElement {
     let selected = track.selected;
-    let icon_color = if selected {
-        cx.theme().primary
+    let highlight = if selected {
+        TrackRowHighlight::Selected
     } else {
-        cx.theme().muted_foreground
+        TrackRowHighlight::Unselected
     };
-    let mut children = vec![
-        menu_icon(IconName::AudioLines, icon_color),
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
-            .child(
-                div()
-                    .line_clamp(1)
-                    .text_color(if selected {
-                        cx.theme().primary
-                    } else {
-                        cx.theme().foreground
-                    })
-                    .child(track.label.clone())
-                    .into_any_element(),
-            )
-            .child(
-                div()
-                    .line_clamp(1)
-                    .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(track.detail.clone())
-                    .into_any_element(),
-            )
-            .into_any_element(),
-    ];
-    if selected {
-        children.push(menu_icon(IconName::Check, cx.theme().primary));
-    }
+    let children = track_row_content(
+        IconName::AudioLines,
+        &track.label,
+        &track.detail,
+        highlight,
+        cx,
+    );
     action_row(
         ActionRowSpec {
             id: format!("player-audio-track-{}", track.id.0).into(),
@@ -203,48 +176,25 @@ pub(super) fn tracks_audio_detail_rows(
 }
 
 fn audio_delay_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {
-    let value = div()
-        .id("player-audio-delay-value")
-        .role(Role::Label)
-        .aria_label(model.audio_delay_label.clone())
-        .flex_shrink_0()
-        .min_w(rems(style::MENU_DELAY_VALUE_MIN_WIDTH_REMS))
-        .text_center()
-        .text_size(rems(style::MENU_VALUE_TEXT_REMS))
-        .font_semibold()
-        .text_color(cx.theme().muted_foreground)
-        .child(model.audio_delay_label.clone())
-        .test_support()
-        .into_any_element();
-    let earlier = icon_button(
-        IconButtonSpec {
-            id: "player-audio-delay-earlier".into(),
-            icon: IconName::Minus,
-            aria_label: AUDIO_EARLIER_LABEL.to_string(),
-            command: PlayerCommand::AdjustAudioDelay(-AUDIO_DELAY_STEP_SECS),
-            enabled: !model.audio_delay_earlier_disabled,
+    delay_row(
+        DelayRowSpec {
+            row_id: "player-audio-delay",
+            aria_label: "Audio delay",
+            label: "Audio delay",
+            value_id: "player-audio-delay-value",
+            value: &model.audio_delay_label,
+            earlier_id: "player-audio-delay-earlier",
+            earlier_aria_label: AUDIO_EARLIER_LABEL,
+            earlier_command: PlayerCommand::AdjustAudioDelay(-AUDIO_DELAY_STEP_SECS),
+            earlier_enabled: !model.audio_delay_earlier_disabled,
+            later_id: "player-audio-delay-later",
+            later_aria_label: AUDIO_LATER_LABEL,
+            later_command: PlayerCommand::AdjustAudioDelay(AUDIO_DELAY_STEP_SECS),
+            later_enabled: !model.audio_delay_later_disabled,
             on_command,
         },
         cx,
-    );
-    let later = icon_button(
-        IconButtonSpec {
-            id: "player-audio-delay-later".into(),
-            icon: IconName::Plus,
-            aria_label: AUDIO_LATER_LABEL.to_string(),
-            command: PlayerCommand::AdjustAudioDelay(AUDIO_DELAY_STEP_SECS),
-            enabled: !model.audio_delay_later_disabled,
-            on_command,
-        },
-        cx,
-    );
-    let children = vec![
-        row_label_text("Audio delay", false, cx),
-        value,
-        earlier,
-        later,
-    ];
-    static_row("player-audio-delay", "Audio delay", children, cx)
+    )
 }
 
 fn audio_device_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {
@@ -381,24 +331,12 @@ fn audio_cycle_row(
 fn load_audio_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {
     let children = vec![
         menu_icon(IconName::FolderOpen, cx.theme().muted_foreground),
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
-            .child(
-                div()
-                    .line_clamp(1)
-                    .text_color(cx.theme().foreground)
-                    .child("Load audio file…"),
-            )
-            .child(
-                div()
-                    .line_clamp(1)
-                    .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("MP3, AAC, FLAC, AC3, or DTS"),
-            )
-            .into_any_element(),
+        two_line_row_content(
+            "Load audio file…",
+            "MP3, AAC, FLAC, AC3, or DTS",
+            cx.theme().foreground,
+            cx,
+        ),
     ];
     action_row(
         ActionRowSpec {
@@ -416,20 +354,8 @@ fn load_audio_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App)
 }
 
 fn audio_note_row(note: &str, cx: &App) -> AnyElement {
-    div()
-        .id("player-audio-note")
-        .role(Role::Note)
-        .aria_label(note.to_string())
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
-        .bg(cx.theme().danger.alpha(style::MENU_DANGER_ALPHA))
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(cx.theme().danger)
-        .child(note.to_string())
-        .test_support()
-        .into_any_element()
+    menu_note_box(
+        MenuNoteSpec::new("player-audio-note", Role::Note, MenuNoteTone::Danger, note),
+        cx,
+    )
 }

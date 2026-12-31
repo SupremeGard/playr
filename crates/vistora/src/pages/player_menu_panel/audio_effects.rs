@@ -3,7 +3,7 @@ use gpui_kit::base::{StyledExt as _, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::{
-    AnyElement, App, ElementId, IntoElement, ParentElement as _, Styled as _, div, rems,
+    AnyElement, App, ElementId, IntoElement, ParentElement as _, Role, Styled as _, div, rems,
 };
 
 use crate::pages::player::{AudioEffectsInputs, PlayerHandler};
@@ -15,9 +15,9 @@ use crate::state::player_ui_state::{
 
 use super::style;
 use super::{
-    ActionRowSpec, HeaderSpec, IconButtonSpec, MenuPlacement, action_row, icon_button, menu_icon,
-    panel_header, panel_root, row_label_text, section_label, separator, static_row, value_text,
-    video_note_box,
+    ActionRowSpec, HeaderSpec, IconButtonSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement,
+    action_row, icon_button, menu_icon, menu_note_box, panel_header, panel_root, row_label_text,
+    section_label, separator, static_row, value_text,
 };
 
 pub(super) struct AudioEffectsPanelContext<'a> {
@@ -388,21 +388,37 @@ fn audio_custom_filter_rows(
         cx,
     ));
     if !effects.custom_filters.is_empty() {
-        children.push(video_note_box(
-            "player-audio-filters-current",
-            &format!("Applied: {}", effects.custom_filters),
+        children.push(menu_note_box(
+            MenuNoteSpec::new(
+                "player-audio-filters-current",
+                Role::Note,
+                MenuNoteTone::Subtle,
+                &format!("Applied: {}", effects.custom_filters),
+            ),
             cx,
         ));
     }
     if !effects.custom_filters_valid {
-        children.push(video_note_box(
-            "player-audio-filters-invalid",
-            CUSTOM_AUDIO_FILTERS_INVALID_NOTE,
+        children.push(menu_note_box(
+            MenuNoteSpec::new(
+                "player-audio-filters-invalid",
+                Role::Note,
+                MenuNoteTone::Subtle,
+                CUSTOM_AUDIO_FILTERS_INVALID_NOTE,
+            ),
             cx,
         ));
     }
     if let Some(note) = effects.note.as_deref() {
-        children.push(video_note_box("player-audio-effects-note", note, cx));
+        children.push(menu_note_box(
+            MenuNoteSpec::new(
+                "player-audio-effects-note",
+                Role::Note,
+                MenuNoteTone::Subtle,
+                note,
+            ),
+            cx,
+        ));
     }
 }
 

@@ -1,10 +1,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{StyledExt as _, h_flex};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, rems,
-};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Role, Styled as _, div, rems};
 
 use crate::pages::player::PlayerHandler;
 use crate::services::text::plural;
@@ -12,8 +9,9 @@ use crate::state::player_ui_state::{PlayerCommand, PlayerMenuBookmark, PlayerMen
 
 use super::style;
 use super::{
-    ActionRowSpec, HeaderSpec, IconButtonSpec, MenuPlacement, action_row, icon_button, menu_icon,
-    panel_header, panel_root, row_label_text, static_row,
+    ActionRowSpec, HeaderSpec, IconButtonSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement,
+    action_row, icon_button, menu_icon, menu_note_box, panel_header, panel_root, row_label_text,
+    static_row,
 };
 
 pub(super) fn bookmarks_panel(
@@ -160,22 +158,15 @@ fn bookmark_row(
 }
 
 fn bookmark_note_row(note: &str, cx: &App) -> AnyElement {
-    div()
-        .id("player-bookmarks-note")
-        .role(Role::Note)
-        .aria_label(note.to_string())
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
-        .bg(cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA))
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(cx.theme().primary)
-        .child(note.to_string())
-        .test_support()
-        .into_any_element()
+    menu_note_box(
+        MenuNoteSpec::new(
+            "player-bookmarks-note",
+            Role::Note,
+            MenuNoteTone::Info,
+            note,
+        ),
+        cx,
+    )
 }
 
 fn bookmarks_hint_row(model: &PlayerMenuModel, cx: &App) -> AnyElement {
@@ -184,19 +175,14 @@ fn bookmarks_hint_row(model: &PlayerMenuModel, cx: &App) -> AnyElement {
     } else {
         "Start playback to add bookmarks."
     };
-    div()
-        .id("player-bookmarks-hint")
-        .role(Role::Note)
-        .aria_label(hint.to_string())
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(cx.theme().muted_foreground)
-        .line_clamp(3)
-        .child(hint)
-        .test_support()
-        .into_any_element()
+    menu_note_box(
+        MenuNoteSpec::new(
+            "player-bookmarks-hint",
+            Role::Note,
+            MenuNoteTone::Hint,
+            hint,
+        )
+        .line_clamp(3),
+        cx,
+    )
 }

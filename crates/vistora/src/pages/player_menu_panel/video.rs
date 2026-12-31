@@ -2,7 +2,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{StyledExt as _, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::Input;
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div, rems};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Role, Styled as _, div, rems};
 
 use crate::pages::player::PlayerHandler;
 use crate::state::player_ui_state::{
@@ -13,9 +13,9 @@ use crate::state::player_ui_state::{
 
 use super::style;
 use super::{
-    ActionRowSpec, HeaderSpec, IconButtonSpec, MenuPlacement, action_row, icon_button, menu_icon,
-    panel_header, panel_root, row_label_text, section_label, separator, static_row, value_text,
-    video_note_box,
+    ActionRowSpec, HeaderSpec, IconButtonSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement,
+    action_row, icon_button, menu_icon, menu_note_box, panel_header, panel_root, row_label_text,
+    section_label, separator, static_row, value_text,
 };
 
 struct VideoChoiceSpec<'a> {
@@ -439,21 +439,32 @@ fn video_filter_rows(
         cx,
     ));
     if !video.custom_filters.is_empty() {
-        children.push(video_note_box(
-            "player-video-filters-current",
-            &format!("Applied: {}", video.custom_filters),
+        children.push(menu_note_box(
+            MenuNoteSpec::new(
+                "player-video-filters-current",
+                Role::Note,
+                MenuNoteTone::Subtle,
+                &format!("Applied: {}", video.custom_filters),
+            ),
             cx,
         ));
     }
     if !video.custom_filters_valid {
-        children.push(video_note_box(
-            "player-video-filters-invalid",
-            CUSTOM_VIDEO_FILTERS_INVALID_NOTE,
+        children.push(menu_note_box(
+            MenuNoteSpec::new(
+                "player-video-filters-invalid",
+                Role::Note,
+                MenuNoteTone::Subtle,
+                CUSTOM_VIDEO_FILTERS_INVALID_NOTE,
+            ),
             cx,
         ));
     }
     if let Some(note) = video.note.as_deref() {
-        children.push(video_note_box("player-video-note", note, cx));
+        children.push(menu_note_box(
+            MenuNoteSpec::new("player-video-note", Role::Note, MenuNoteTone::Subtle, note),
+            cx,
+        ));
     }
     children
 }
