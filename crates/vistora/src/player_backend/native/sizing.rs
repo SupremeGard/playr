@@ -82,18 +82,22 @@ impl RenderTargetSize {
         Self::from_logical_area(width, height, scale_factor).unwrap_or(Self::FALLBACK)
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) const fn width(self) -> u32 {
         self.width
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) const fn height(self) -> u32 {
         self.height
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn width_i32(self) -> i32 {
         i32::try_from(self.width).unwrap_or(i32::MAX)
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn height_i32(self) -> i32 {
         i32::try_from(self.height).unwrap_or(i32::MAX)
     }

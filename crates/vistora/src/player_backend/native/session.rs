@@ -545,6 +545,13 @@ pub(crate) struct SessionHandle {
     capture_cancel: Arc<AtomicBool>,
     fatal: Arc<FatalSlot>,
     worker: Option<JoinHandle<()>>,
+    #[cfg_attr(
+        all(not(target_os = "linux"), not(test)),
+        expect(
+            dead_code,
+            reason = "Wayland GPU startup waits for the native session to report ready"
+        )
+    )]
     startup: Option<Receiver<Result<(), String>>>,
 }
 
@@ -579,6 +586,13 @@ impl SessionHandle {
         })
     }
 
+    #[cfg_attr(
+        all(not(target_os = "linux"), not(test)),
+        expect(
+            dead_code,
+            reason = "Wayland GPU startup waits for the native session to report ready"
+        )
+    )]
     pub(crate) fn wait_started(&mut self, timeout: Duration) -> Result<(), String> {
         let startup = self
             .startup

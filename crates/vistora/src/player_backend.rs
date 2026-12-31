@@ -659,7 +659,7 @@ pub(crate) fn select_player_backend_with(
     Box::new(WebViewBackend::new())
 }
 
-#[cfg(feature = "native-player")]
+#[cfg(all(feature = "native-player", target_os = "linux"))]
 pub(crate) fn native_player_available() -> bool {
     native::mpv_library_available().is_ok()
 }
