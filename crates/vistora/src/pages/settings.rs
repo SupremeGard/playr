@@ -1,15 +1,17 @@
 use std::rc::Rc;
 
-use gpui_kit::base::v_flex;
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
     App, Entity, IntoElement, ParentElement as _, ScrollAnchor, ScrollHandle, Styled as _, Window,
 };
 
+use crate::components::page_chrome::heading_block;
 use crate::components::sidebar::SelectHandler;
 use crate::services::diagnostics_service::Diagnostics;
 use crate::services::settings_service::{DiscoveryMode, UserSettings};
 use crate::state::player_shortcuts::ShortcutEditingState;
+use crate::state::settings_form_state::{SettingsNavigationState, SettingsTab};
 mod accessibility;
 mod confirmations;
 mod general;
@@ -19,6 +21,7 @@ mod profiles;
 mod section;
 mod shortcuts;
 mod storage;
+mod tabs;
 
 pub(crate) use accessibility::AccessibilitySettingsHandlers;
 pub(crate) use general::{
@@ -83,102 +86,159 @@ pub(crate) struct SettingsRenderInputs<'a> {
 }
 
 pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let active_tab = SettingsNavigationState::active_tab(cx);
     let page_scroll = inputs.page_scroll.clone();
     let subtitle_anchor = ScrollAnchor::for_handle(page_scroll.clone());
     let library_anchor = ScrollAnchor::for_handle(page_scroll.clone());
     let tmdb_anchor = ScrollAnchor::for_handle(page_scroll.clone());
-    let mut page = v_flex().gap_4().p_6();
-    page = page.child(section::frame_heading_and_panels(
-        section::FrameHeadingInputs {
-            settings: inputs.settings,
-            on_cycle_quality: inputs.on_cycle_quality.clone(),
-            subtitle_anchor: subtitle_anchor.clone(),
-            subtitle_input: inputs.subtitle_input.clone(),
-            library_anchor: library_anchor.clone(),
-            library_input: inputs.library_input.clone(),
-            tmdb_anchor: tmdb_anchor.clone(),
-            tmdb_input: inputs.tmdb_input.clone(),
-            on_select_page: inputs.on_select_page.clone(),
-        },
-        cx,
-    ));
-    page = page.child(profiles::render_profiles(inputs.profiles, cx));
-    page = page.child(playback_panel(inputs, subtitle_anchor, cx));
-    page = page
-        .child(accessibility::render_accessibility(
-            &inputs.settings.accessibility,
-            &inputs.on_accessibility_settings,
+
+    let header = h_flex()
+        .items_end()
+        .justify_between()
+        .gap_4()
+        .flex_wrap()
+        .child(heading_block(
+            "PREFERENCES",
+            "Settings",
+            "Tune playback, library, and appearance for your setup.",
             cx,
         ))
-        .child(shortcuts::render_shortcuts(
+        .child(general::save_button(inputs.on_save.clone()));
+
+    let tab_content = settings_tab_body(
+        inputs,
+        active_tab,
+        subtitle_anchor,
+        library_anchor,
+        tmdb_anchor,
+        &page_scroll,
+        cx,
+    );
+
+    v_flex()
+        .gap_4()
+        .p_6()
+        .child(header)
+        .child(tabs::render_tabs(
+            active_tab,
+            &page_scroll,
+            inputs.on_shortcut_settings.cancel_capture.clone(),
+            cx,
+        ))
+        .child(tab_content)
+}
+
+fn settings_tab_body<'a>(
+    inputs: &'a SettingsRenderInputs<'a>,
+    active_tab: SettingsTab,
+    subtitle_anchor: ScrollAnchor,
+    library_anchor: ScrollAnchor,
+    tmdb_anchor: ScrollAnchor,
+    page_scroll: &ScrollHandle,
+    cx: &mut App,
+) -> gpui_kit::AnyElement {
+    match active_tab {
+        SettingsTab::General => v_flex()
+            .gap_4()
+            .child(section::overview_panels(
+                section::FrameHeadingInputs {
+                    settings: inputs.settings,
+                    on_cycle_quality: inputs.on_cycle_quality.clone(),
+                    subtitle_input: inputs.subtitle_input.clone(),
+                    library_input: inputs.library_input.clone(),
+                    tmdb_input: inputs.tmdb_input.clone(),
+                    page_scroll: (*page_scroll).clone(),
+                    on_select_page: inputs.on_select_page.clone(),
+                },
+                cx,
+            ))
+            .child(accessibility::render_accessibility(
+                &inputs.settings.accessibility,
+                &inputs.on_accessibility_settings,
+                cx,
+            ))
+            .child(general::library_panel(
+                inputs.settings,
+                inputs.library_input,
+                library_anchor,
+                inputs.on_toggle_hash_duplicates.clone(),
+                cx,
+            ))
+            .child(general::discovery_panel(inputs.tmdb_input, tmdb_anchor, cx))
+            .into_any_element(),
+        SettingsTab::Playback => {
+            let playback_inputs = playback_inputs(inputs, subtitle_anchor);
+            v_flex()
+                .gap_4()
+                .child(playback::playback_panel(&playback_inputs, cx))
+                .child(playback::audio_panel(&playback_inputs, cx))
+                .child(playback::capture_panel(&playback_inputs, cx))
+                .into_any_element()
+        }
+        SettingsTab::Subtitles => {
+            let playback_inputs = playback_inputs(inputs, subtitle_anchor);
+            v_flex()
+                .gap_4()
+                .child(playback::subtitles_panel(&playback_inputs, cx))
+                .into_any_element()
+        }
+        SettingsTab::NetworkSafety => v_flex()
+            .gap_4()
+            .child(general::network_panel(
+                general::NetworkPanelInputs {
+                    effective_torrent_discovery: inputs.effective_torrent_discovery,
+                    settings: inputs.settings,
+                    ytdlp_input: inputs.ytdlp_input,
+                    vpn_input: inputs.vpn_input,
+                    allow_no_vpn_focus: inputs.allow_no_vpn_focus,
+                    on_toggle_torrent_discovery: inputs.on_toggle_torrent_discovery.clone(),
+                    on_toggle_allow_no_vpn: inputs.on_toggle_allow_no_vpn.clone(),
+                    transfer: &inputs.on_transfer_settings,
+                },
+                cx,
+            ))
+            .child(general::security_panel(inputs.diagnostics, cx))
+            .into_any_element(),
+        SettingsTab::Profiles => profiles::render_profiles(inputs.profiles, cx).into_any_element(),
+        SettingsTab::Storage => {
+            storage::render_storage_section(inputs.storage, inputs.diagnostics, cx)
+                .into_any_element()
+        }
+        SettingsTab::Shortcuts => shortcuts::render_shortcuts(
             &inputs.settings.shortcuts,
             inputs.shortcut_editing,
             &inputs.on_shortcut_settings,
             cx,
-        ));
-    page = page
-        .child(general::library_panel(
-            inputs.settings,
-            inputs.library_input,
-            library_anchor,
-            inputs.on_toggle_hash_duplicates.clone(),
-            cx,
-        ))
-        .child(general::discovery_panel(inputs.tmdb_input, tmdb_anchor, cx))
-        .child(general::network_panel(
-            general::NetworkPanelInputs {
-                effective_torrent_discovery: inputs.effective_torrent_discovery,
-                settings: inputs.settings,
-                ytdlp_input: inputs.ytdlp_input,
-                vpn_input: inputs.vpn_input,
-                allow_no_vpn_focus: inputs.allow_no_vpn_focus,
-                on_toggle_torrent_discovery: inputs.on_toggle_torrent_discovery.clone(),
-                on_toggle_allow_no_vpn: inputs.on_toggle_allow_no_vpn.clone(),
-                transfer: &inputs.on_transfer_settings,
-            },
-            cx,
-        ))
-        .child(general::save_button(inputs.on_save.clone()))
-        .child(general::security_header(cx))
-        .child(general::adult_blocking_row(cx));
-    if let Some(diag) = inputs.diagnostics {
-        page = page.child(general::moderation_status_row(&diag.moderation_status, cx));
+        ),
+        SettingsTab::Diagnostics => {
+            general::diagnostics_panel(inputs.diagnostics, cx).into_any_element()
+        }
     }
-    page.child(storage::render_storage_section(
-        inputs.storage,
-        inputs.diagnostics,
-        cx,
-    ))
-    .child(general::diagnostics_panel(inputs.diagnostics, cx))
 }
 
-fn playback_panel(
-    inputs: &SettingsRenderInputs<'_>,
+fn playback_inputs<'a>(
+    inputs: &'a SettingsRenderInputs<'a>,
     subtitle_anchor: ScrollAnchor,
-    cx: &mut App,
-) -> impl IntoElement {
-    playback::retained_playback_panel(
-        playback::RetainedPlaybackInputs {
-            settings: inputs.settings,
-            player_input: inputs.player_input,
-            subtitle_input: inputs.subtitle_input,
-            opensubtitles_input: inputs.opensubtitles_input,
-            screenshots_folder_input: inputs.screenshots_folder_input,
-            recordings_folder_input: inputs.recordings_folder_input,
-            subtitle_anchor,
-            on_cycle_playback: inputs.on_cycle_playback.clone(),
-            on_toggle_autoplay: inputs.on_toggle_autoplay.clone(),
-            on_cycle_autoplay_countdown: inputs.on_cycle_autoplay_countdown.clone(),
-            on_playback_settings: inputs.on_playback_settings.clone(),
-            on_cycle_subtitle_size: inputs.on_cycle_subtitle_size.clone(),
-            on_subtitle_delay_down: inputs.on_subtitle_delay_down.clone(),
-            on_subtitle_delay_up: inputs.on_subtitle_delay_up.clone(),
-            on_subtitle_style: inputs.on_subtitle_style.clone(),
-            on_audio_settings: inputs.on_audio_settings.clone(),
-            on_capture_settings: inputs.on_capture_settings.clone(),
-        },
-        cx,
-    )
+) -> playback::RetainedPlaybackInputs<'a> {
+    playback::RetainedPlaybackInputs {
+        settings: inputs.settings,
+        player_input: inputs.player_input,
+        subtitle_input: inputs.subtitle_input,
+        opensubtitles_input: inputs.opensubtitles_input,
+        screenshots_folder_input: inputs.screenshots_folder_input,
+        recordings_folder_input: inputs.recordings_folder_input,
+        subtitle_anchor,
+        on_cycle_playback: inputs.on_cycle_playback.clone(),
+        on_toggle_autoplay: inputs.on_toggle_autoplay.clone(),
+        on_cycle_autoplay_countdown: inputs.on_cycle_autoplay_countdown.clone(),
+        on_playback_settings: inputs.on_playback_settings.clone(),
+        on_cycle_subtitle_size: inputs.on_cycle_subtitle_size.clone(),
+        on_subtitle_delay_down: inputs.on_subtitle_delay_down.clone(),
+        on_subtitle_delay_up: inputs.on_subtitle_delay_up.clone(),
+        on_subtitle_style: inputs.on_subtitle_style.clone(),
+        on_audio_settings: inputs.on_audio_settings.clone(),
+        on_capture_settings: inputs.on_capture_settings.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -324,5 +384,28 @@ mod tests {
         }
         assert!(DIAGNOSTICS_HELP.contains("last integrated-player build outcome"));
         assert!(DIAGNOSTICS_HELP.contains("live engine stats"));
+    }
+
+    #[test]
+    fn settings_tab_order_and_labels_cover_every_group_once() {
+        use crate::state::settings_form_state::SettingsTab;
+
+        let tabs: Vec<_> = SettingsTab::ALL
+            .into_iter()
+            .map(|tab| (tab.index(), tab.label()))
+            .collect();
+        assert_eq!(
+            tabs,
+            [
+                (0, "General"),
+                (1, "Playback"),
+                (2, "Subtitles"),
+                (3, "Network & Safety"),
+                (4, "Profiles"),
+                (5, "Storage"),
+                (6, "Shortcuts"),
+                (7, "Diagnostics"),
+            ]
+        );
     }
 }

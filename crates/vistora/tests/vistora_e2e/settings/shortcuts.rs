@@ -13,6 +13,8 @@ use crate::harness::ui_helpers::{
     open_shell_window_sized,
 };
 
+use super::click_settings_tab;
+
 const PLAYER_URL: &str = "https://example.com/shortcuts-overlay-demo.mp4";
 
 fn element_bounds(window: &Window, id: &'static str) -> Bounds<Pixels> {
@@ -209,6 +211,7 @@ fn shortcuts_accessibility_flow(cx: &mut TestAppContext) {
         window.render_frame(cx);
 
         settings_accessibility_controls(window, &view, cx);
+        click_settings_tab(window, cx, "Shortcuts");
         settings_shortcut_capture_and_conflict(window, &view, cx);
         settings_shortcut_reset_preset_and_save(window, &view, cx);
     })
@@ -492,6 +495,7 @@ fn assert_reloaded_settings_and_open_player(
         window.render_frame(cx);
         open_settings_from_menu(window, view, cx);
         window.render_frame(cx);
+        click_settings_tab(window, cx, "Shortcuts");
         scroll_comfortably_into_view(window, cx, "settings-shortcut-keys-toggle_play");
         assert_eq!(
             window.find("settings-shortcut-keys-toggle_play").label(),
@@ -759,8 +763,19 @@ fn assert_narrow_settings_layout(cx: &mut TestAppContext) {
         window.render_frame(cx);
         open_settings_from_menu(window, &view3, cx);
         window.render_frame(cx);
+        {
+            let id = "settings-accessibility-text-scale";
+            scroll_comfortably_into_view(window, cx, id);
+            window.render_frame(cx);
+            let bounds = element_bounds(window, id);
+            let viewport = window.viewport_size();
+            assert!(
+                bounds.left() >= px(-1.0) && bounds.right() <= viewport.width + px(1.0),
+                "narrow layout keeps {id} inside 390px: bounds={bounds:?} viewport={viewport:?}"
+            );
+        }
+        click_settings_tab(window, cx, "Shortcuts");
         for id in [
-            "settings-accessibility-text-scale",
             "settings-shortcut-row-toggle_play",
             "settings-shortcut-rebind-toggle_play",
         ] {

@@ -7,6 +7,8 @@ use crate::harness::ui_helpers::{
     text_input_with_value,
 };
 
+use super::click_settings_tab;
+
 #[gpui_kit::test]
 fn settings_save_flow(cx: &mut TestAppContext) {
     let _fixture = Fixture::new(cx);
@@ -14,6 +16,7 @@ fn settings_save_flow(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, cx| {
         open_settings_from_menu(window, &view, cx);
+        click_settings_tab(window, cx, "Playback");
         window.render_frame(cx);
         let player_id = text_input_with_value(window, "vlc");
         scroll_until_visible(window, cx, &player_id);
@@ -41,6 +44,7 @@ fn settings_save_flow(cx: &mut TestAppContext) {
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         open_settings_from_menu(window, &view, cx);
+        click_settings_tab(window, cx, "Playback");
         window.render_frame(cx);
         let player_id = text_input_with_value(window, "mpv");
         scroll_until_visible(window, cx, &player_id);
@@ -65,6 +69,7 @@ fn settings_transfer_flow(cx: &mut TestAppContext) {
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         open_settings_from_menu(window, &view, cx);
+        click_settings_tab(window, cx, "Network & Safety");
         window.render_frame(cx);
         let seeding = gpui_kit::ElementId::from("settings-seeding-policy");
         scroll_until_visible(window, cx, &seeding);
@@ -74,6 +79,14 @@ fn settings_transfer_flow(cx: &mut TestAppContext) {
         let download_up = gpui_kit::ElementId::from("settings-download-limit-up");
         scroll_until_visible(window, cx, &download_up);
         window.click("settings-download-limit-up", cx);
+        let upload_up = gpui_kit::ElementId::from("settings-upload-limit-up");
+        scroll_until_visible(window, cx, &upload_up);
+        window.scroll(
+            gpui_kit::ElementId::from("page-scroll"),
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-120.))),
+            cx,
+        );
+        window.render_frame(cx);
         window.click("settings-upload-limit-up", cx);
         window.render_frame(cx);
         assert_eq!(
@@ -87,8 +100,13 @@ fn settings_transfer_flow(cx: &mut TestAppContext) {
                 .and_then(|snapshot| snapshot.label().map(str::to_owned)),
             Some("256.0 KB/s".to_string())
         );
-        let save_id = gpui_kit::ElementId::from("settings-save");
-        scroll_until_visible(window, cx, &save_id);
+        window.scroll(
+            gpui_kit::ElementId::from("page-scroll"),
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(4000.))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(window.find("settings-save").visible());
         window.click("settings-save", cx);
     })
     .expect("settings transfer update failed");
@@ -97,6 +115,7 @@ fn settings_transfer_flow(cx: &mut TestAppContext) {
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         open_settings_from_menu(window, &view, cx);
+        click_settings_tab(window, cx, "Network & Safety");
         window.render_frame(cx);
         assert_eq!(view.read(cx).downloads_seeding_policy_label(), "seed");
         assert_eq!(
@@ -134,6 +153,7 @@ fn settings_capture_flow(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, cx| {
         open_settings_from_menu(window, &view, cx);
+        click_settings_tab(window, cx, "Playback");
         window.render_frame(cx);
         for (id, phase) in [
             ("settings-capture-format", 0_u8),
@@ -178,6 +198,7 @@ fn settings_capture_flow(cx: &mut TestAppContext) {
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         open_settings_from_menu(window, &view, cx);
+        click_settings_tab(window, cx, "Playback");
         window.render_frame(cx);
         let capture = view.read(cx).capture_settings();
         assert_eq!(capture.format, "JPEG");

@@ -86,12 +86,25 @@ fn click_revealed(window: &mut Window, cx: &mut gpui_kit::App, id: &str) {
     window.click(id.to_string(), cx);
 }
 
+fn click_settings_tab(window: &mut Window, cx: &mut gpui_kit::App, label: &str) {
+    window.render_frame(cx);
+    let snapshot = window.find_by_label(label);
+    let id = snapshot
+        .path()
+        .last()
+        .cloned()
+        .expect("settings tab snapshot path is nonempty");
+    window.click(id, cx);
+    window.render_frame(cx);
+}
+
 fn open_settings_and_pin_panel(harness: &ShellHarness, cx: &mut TestAppContext, target_slug: &str) {
     cx.update_window(harness.handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("header-profile-menu", cx);
         window.render_frame(cx);
         window.click("profile-menu-settings", cx);
+        click_settings_tab(window, cx, "Profiles");
         click_revealed(window, cx, &format!("profile-pin-{target_slug}"));
     })
     .expect("open settings PIN panel");
@@ -811,7 +824,6 @@ fn corrupt_profile_pin_reset_requires_confirmation_and_validates_inputs(cx: &mut
 
     open_settings_and_pin_panel(&harness, cx, "bob");
 
-    // Short PIN is rejected before arming and never writes metadata.
     cx.update_window(harness.handle.into(), |_, window, cx| {
         set_pin_inputs(&harness, window, cx, "12", "12");
         click_revealed(window, cx, "profile-pin-apply");
@@ -845,7 +857,6 @@ fn corrupt_profile_pin_reset_requires_confirmation_and_validates_inputs(cx: &mut
     })
     .expect("update_window failed");
 
-    // Matching PIN does not arm when confirm differs.
     cx.update_window(harness.handle.into(), |_, window, cx| {
         set_pin_inputs(&harness, window, cx, "1357", "2468");
         click_revealed(window, cx, "profile-pin-apply");
@@ -870,7 +881,6 @@ fn corrupt_profile_pin_reset_requires_confirmation_and_validates_inputs(cx: &mut
         );
     });
 
-    // Valid matching inputs arm confirmation without touching metadata.
     cx.update_window(harness.handle.into(), |_, window, cx| {
         set_pin_inputs(&harness, window, cx, "1357", "1357");
         click_revealed(window, cx, "profile-pin-apply");
@@ -904,7 +914,6 @@ fn corrupt_profile_pin_reset_requires_confirmation_and_validates_inputs(cx: &mut
     })
     .expect("update_window failed");
 
-    // Cancel clears the confirmation and leaves metadata untouched.
     cx.update_window(harness.handle.into(), |_, window, cx| {
         click_revealed(window, cx, "profile-pin-reset-cancel");
         window.render_frame(cx);
@@ -922,7 +931,6 @@ fn corrupt_profile_pin_reset_requires_confirmation_and_validates_inputs(cx: &mut
         "cancelled reset leaves corrupt metadata untouched"
     );
 
-    // Re-arm, then change to mismatched inputs before confirming.
     cx.update_window(harness.handle.into(), |_, window, cx| {
         click_revealed(window, cx, "profile-pin-apply");
         reveal_element(window, cx, &ElementId::from("profile-pin-reset-confirm"));
@@ -949,7 +957,6 @@ fn corrupt_profile_pin_reset_requires_confirmation_and_validates_inputs(cx: &mut
         );
     });
 
-    // Correct confirm still performs the existing validated set_pin path.
     cx.update_window(harness.handle.into(), |_, window, cx| {
         set_pin_inputs(&harness, window, cx, "1357", "1357");
         click_revealed(window, cx, "profile-pin-reset-confirm");

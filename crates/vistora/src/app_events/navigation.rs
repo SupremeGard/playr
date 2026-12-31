@@ -5,6 +5,7 @@ use super::super::app_helpers::navigation_away_should_close_player;
 use super::super::navigation::Page;
 use super::super::state::details_state::EpisodesState;
 use super::super::state::navigation_state::NavEntry;
+use super::super::state::settings_form_state::{SettingsNavigationState, SettingsTab};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum TransitionFocus {
@@ -39,9 +40,47 @@ impl VistoraView {
             self.interrupt_player_speed_hold(cx);
         }
         let page_changed = page != self.page;
+        let previous_page = self.page;
         let leaving_player = self.page == Page::Player && page != Page::Player;
+        let mut settings_focus = None;
+        let mut reset_settings_scroll = page_changed;
+        if page == Page::Settings {
+            let previous_tab = SettingsNavigationState::active_tab(cx);
+            let pending = SettingsNavigationState::take_pending(cx);
+            let entering = previous_page != Page::Settings;
+            let requested_tab = if let Some((tab, focus_profiles)) = pending {
+                if focus_profiles && tab == SettingsTab::Profiles {
+                    settings_focus = Some(SettingsNavigationState::ensure_profile_switch_focus(cx));
+                }
+                reset_settings_scroll = true;
+                Some(tab)
+            } else if entering {
+                match previous_page {
+                    Page::Player => Some(SettingsTab::Subtitles),
+                    Page::Library => Some(SettingsTab::General),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(tab) = requested_tab {
+                SettingsNavigationState::set_active_tab(cx, tab);
+                if entering || tab != previous_tab {
+                    reset_settings_scroll = true;
+                }
+            } else if entering && SettingsNavigationState::raw_active_tab(cx).is_none() {
+                SettingsNavigationState::set_active_tab(cx, SettingsTab::NetworkSafety);
+            }
+            let next_tab = SettingsNavigationState::active_tab(cx);
+            if entering || requested_tab.is_some() || next_tab != previous_tab {
+                SettingsNavigationState::reveal_tab(cx, next_tab);
+            }
+            if previous_tab == SettingsTab::Shortcuts && next_tab != SettingsTab::Shortcuts {
+                self.settings_ctl.cancel_shortcut_capture();
+            }
+        }
         self.navigation.clear();
-        if page_changed {
+        if reset_settings_scroll {
             self.reset_page_scroll();
         }
         if page != Page::Settings {
@@ -61,7 +100,13 @@ impl VistoraView {
         self.palette_ctl.close_notifications();
         self.palette_ctl.close_profile_menu();
         match focus {
-            TransitionFocus::Shell => self.focus.focus(window, cx),
+            TransitionFocus::Shell => {
+                if let Some(handle) = settings_focus {
+                    window.focus(&handle, cx);
+                } else {
+                    self.focus.focus(window, cx);
+                }
+            }
             TransitionFocus::SearchInput => {
                 let handle = gpui_kit::Focusable::focus_handle(self.search_ctl.input.read(cx), cx);
                 handle.focus(window, cx);

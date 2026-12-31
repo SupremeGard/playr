@@ -12,6 +12,7 @@ use crate::components::sidebar::SelectHandler;
 use crate::components::topbar::NotificationsHandler;
 use crate::navigation::Page;
 use crate::services::profile_service::Profile;
+use crate::state::settings_form_state::{SettingsNavigationState, SettingsTab};
 use crate::state::ui_copy::CONTINUE_WATCHING_LABEL;
 use crate::theme::PROFILE_MENU_WIDTH_REMS;
 
@@ -94,20 +95,24 @@ pub(crate) fn render(inputs: &ProfileMenuInputs<'_>, cx: &mut App) -> AnyElement
                 move |_, window, cx| on_notifications(window, cx)
             }),
         )
-        .child(nav_item(
-            "profile-menu-settings",
-            "My settings",
-            Page::Settings,
-            inputs.on_navigate.clone(),
-            cx,
-        ))
-        .child(nav_item(
-            "profile-menu-switch",
-            "Switch profile",
-            Page::Settings,
-            inputs.on_navigate.clone(),
-            cx,
-        ));
+        .child(
+            menu_item("profile-menu-settings", "My settings", cx).on_click({
+                let on_navigate = inputs.on_navigate.clone();
+                move |_, window, cx| {
+                    SettingsNavigationState::request_tab(cx, SettingsTab::General);
+                    on_navigate(Page::Settings, window, cx);
+                }
+            }),
+        )
+        .child(
+            menu_item("profile-menu-switch", "Switch profile", cx).on_click({
+                let on_navigate = inputs.on_navigate.clone();
+                move |_, window, cx| {
+                    SettingsNavigationState::request_profiles_with_focus(cx);
+                    on_navigate(Page::Settings, window, cx);
+                }
+            }),
+        );
     deferred(panel).with_priority(1).into_any_element()
 }
 

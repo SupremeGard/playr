@@ -8,6 +8,7 @@ use super::super::navigation::{FocusPalette, Page};
 use super::super::pages;
 use super::super::services::MediaKind;
 use super::super::services::command_palette::{PaletteAction, PaletteEffect, PaletteKey};
+use super::super::state::settings_form_state::{SettingsNavigationState, SettingsTab};
 
 impl VistoraView {
     pub(crate) fn on_palette_query_changed(&mut self, query: &str, cx: &mut Context<Self>) {
@@ -167,9 +168,14 @@ impl VistoraView {
         self.record_recent_command(&command.id, cx);
         match command.action {
             PaletteAction::GoTo(destination) => {
-                self.navigate_to_page(Page::from(destination), window, cx);
+                let page = Page::from(destination);
+                if page == Page::Settings {
+                    SettingsNavigationState::request_tab(cx, SettingsTab::General);
+                }
+                self.navigate_to_page(page, window, cx);
             }
             PaletteAction::OpenDiagnostics => {
+                SettingsNavigationState::request_tab(cx, SettingsTab::Diagnostics);
                 self.navigate_to_page(Page::Settings, window, cx);
             }
             PaletteAction::FocusSearch => self.focus_search(window, cx),

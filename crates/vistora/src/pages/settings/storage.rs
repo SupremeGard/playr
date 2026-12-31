@@ -106,6 +106,7 @@ pub(super) fn render_storage_section(
         ))
         .child(
             h_flex()
+                .flex_wrap()
                 .gap_2()
                 .child(storage_button(
                     "storage-clear-artwork",
@@ -131,6 +132,7 @@ pub(super) fn render_storage_section(
         .child(section::edit_row("Backup file", section.backup_input, cx))
         .child(
             h_flex()
+                .flex_wrap()
                 .gap_2()
                 .child(storage_button(
                     "storage-export-backup",

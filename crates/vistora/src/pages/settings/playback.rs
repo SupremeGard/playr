@@ -3,7 +3,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _, div,
+    AnyElement, App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _, div, rems,
 };
 
 use crate::services::settings_service::{
@@ -66,6 +66,7 @@ fn subtitle_delay_row(
     cx: &mut App,
 ) -> impl IntoElement {
     h_flex()
+        .flex_wrap()
         .items_center()
         .gap_3()
         .p_3()
@@ -75,7 +76,7 @@ fn subtitle_delay_row(
         .border_color(cx.theme().border)
         .child(
             div()
-                .w_56()
+                .w(rems(10.0))
                 .flex_shrink_0()
                 .text_sm()
                 .font_semibold()
@@ -154,21 +155,31 @@ pub(super) struct RetainedPlaybackInputs<'a> {
     pub(super) on_capture_settings: CaptureSettingsHandlers,
 }
 
-pub(super) fn retained_playback_panel(
-    inputs: RetainedPlaybackInputs<'_>,
+pub(super) fn playback_panel(
+    inputs: &RetainedPlaybackInputs<'_>,
     cx: &mut App,
 ) -> impl IntoElement {
+    panel_with_rows(playback_section_rows(inputs, cx), cx)
+}
+
+pub(super) fn subtitles_panel(
+    inputs: &RetainedPlaybackInputs<'_>,
+    cx: &mut App,
+) -> impl IntoElement {
+    panel_with_rows(subtitle_section_rows(inputs, cx), cx)
+}
+
+pub(super) fn audio_panel(inputs: &RetainedPlaybackInputs<'_>, cx: &mut App) -> impl IntoElement {
+    panel_with_rows(audio_section_rows(inputs, cx), cx)
+}
+
+pub(super) fn capture_panel(inputs: &RetainedPlaybackInputs<'_>, cx: &mut App) -> impl IntoElement {
+    panel_with_rows(capture_section_rows(inputs, cx), cx)
+}
+
+fn panel_with_rows(rows: Vec<AnyElement>, cx: &mut App) -> impl IntoElement {
     let mut panel = section::retained_panel(cx);
-    for row in playback_section_rows(&inputs, cx) {
-        panel = panel.child(row);
-    }
-    for row in subtitle_section_rows(&inputs, cx) {
-        panel = panel.child(row);
-    }
-    for row in audio_section_rows(&inputs, cx) {
-        panel = panel.child(row);
-    }
-    for row in capture_section_rows(&inputs, cx) {
+    for row in rows {
         panel = panel.child(row);
     }
     panel

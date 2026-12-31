@@ -5,9 +5,13 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, Entity, IntoElement, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{
+    App, Entity, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
+};
 
 use crate::services::profile_service::{Avatar, Profile};
+use crate::state::settings_form_state::SettingsNavigationState;
 use crate::theme::avatar_color;
 
 use super::confirmations;
@@ -74,21 +78,24 @@ fn profile_row_actions(
     profile: &Profile,
     is_current: bool,
     on_action: &ProfileActionHandler,
+    switch_focus: Option<&FocusHandle>,
 ) -> impl IntoElement {
     let mut actions: Vec<gpui_kit::AnyElement> = Vec::new();
     let slug = profile.slug.clone();
     if !is_current {
         let handler = Rc::clone(on_action);
         let target = slug.clone();
-        actions.push(
-            Button::new(format!("profile-switch-{}", profile.slug))
-                .small()
-                .label("SWITCH & RESTART")
-                .on_click(move |_, window, cx| {
-                    handler(ProfileAction::Switch(target.clone()), window, cx);
-                })
-                .into_any_element(),
-        );
+        let mut switch = Button::new(format!("profile-switch-{}", profile.slug))
+            .small()
+            .label("SWITCH & RESTART")
+            .accessibility_label(format!("Switch to {}", profile.label()))
+            .on_click(move |_, window, cx| {
+                handler(ProfileAction::Switch(target.clone()), window, cx);
+            });
+        if let Some(focus) = switch_focus {
+            switch = switch.track_focus(focus);
+        }
+        actions.push(switch.into_any_element());
     }
     {
         let handler = Rc::clone(on_action);
@@ -148,19 +155,25 @@ fn profile_row_actions(
                 .into_any_element(),
         );
     }
-    h_flex().items_center().gap_2().children(actions)
+    h_flex()
+        .items_center()
+        .gap_2()
+        .flex_wrap()
+        .children(actions)
 }
 
 fn profile_row(
     profile: &Profile,
     current_slug: &str,
     on_action: &ProfileActionHandler,
+    switch_focus: Option<&FocusHandle>,
     cx: &mut App,
 ) -> impl IntoElement {
     let is_current = profile.slug == current_slug;
 
     h_flex()
         .items_center()
+        .flex_wrap()
         .gap_3()
         .p_3()
         .rounded_lg()
@@ -210,10 +223,20 @@ fn profile_row(
                     .child("CURRENT"),
             )
         })
-        .child(profile_row_actions(profile, is_current, on_action))
+        .child(profile_row_actions(
+            profile,
+            is_current,
+            on_action,
+            switch_focus,
+        ))
 }
 
 pub(super) fn render_profiles(section: &ProfilesSection<'_>, cx: &mut App) -> impl IntoElement {
+    let switch_focus = SettingsNavigationState::profile_switch_focus(cx);
+    let has_switch_target = section
+        .profiles
+        .iter()
+        .any(|profile| profile.slug != section.current_slug);
     let mut body = v_flex().gap_3().child(section::section_header(
         section::SECTION_TITLES[0],
         PROFILES_HELP,
@@ -240,11 +263,19 @@ pub(super) fn render_profiles(section: &ProfilesSection<'_>, cx: &mut App) -> im
         );
     }
 
+    let mut focus_assigned = false;
     for profile in section.profiles {
+        let row_focus = if !focus_assigned && profile.slug != section.current_slug {
+            focus_assigned = true;
+            switch_focus.as_ref()
+        } else {
+            None
+        };
         body = body.child(profile_row(
             profile,
             section.current_slug,
             &section.on_action,
+            row_focus,
             cx,
         ));
     }
@@ -259,7 +290,17 @@ pub(super) fn render_profiles(section: &ProfilesSection<'_>, cx: &mut App) -> im
     if let Some(target) = section.pin_target {
         body = body.child(pin::profile_pin_panel(section, target, cx));
     }
-    body
+    if !has_switch_target && let Some(focus) = switch_focus.as_ref() {
+        return v_flex()
+            .gap_3()
+            .id("profiles-tab-content")
+            .track_focus(focus)
+            .role(gpui_kit::Role::Group)
+            .aria_label("Profiles")
+            .child(body)
+            .into_any_element();
+    }
+    body.into_any_element()
 }
 fn profile_create_panel(section: &ProfilesSection<'_>, cx: &mut App) -> impl IntoElement {
     let avatar_button = {

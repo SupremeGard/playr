@@ -1,5 +1,5 @@
-use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
+use gpui_kit::{App, Entity, FocusHandle, Global};
 
 use super::super::services::catalog_service::{CatalogFilters, upsert_filter_preset};
 use super::super::services::playback::capture::ScreenshotFormat;
@@ -17,6 +17,154 @@ pub(crate) enum StorageConfirm {
     ClearTvmaze,
     CleanTemps,
     ImportBackup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SettingsTab {
+    General,
+    Playback,
+    Subtitles,
+    NetworkSafety,
+    Profiles,
+    Storage,
+    Shortcuts,
+    Diagnostics,
+}
+
+impl SettingsTab {
+    pub(crate) const ALL: [Self; 8] = [
+        Self::General,
+        Self::Playback,
+        Self::Subtitles,
+        Self::NetworkSafety,
+        Self::Profiles,
+        Self::Storage,
+        Self::Shortcuts,
+        Self::Diagnostics,
+    ];
+
+    #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Playback => "Playback",
+            Self::Subtitles => "Subtitles",
+            Self::NetworkSafety => "Network & Safety",
+            Self::Profiles => "Profiles",
+            Self::Storage => "Storage",
+            Self::Shortcuts => "Shortcuts",
+            Self::Diagnostics => "Diagnostics",
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::General => 0,
+            Self::Playback => 1,
+            Self::Subtitles => 2,
+            Self::NetworkSafety => 3,
+            Self::Profiles => 4,
+            Self::Storage => 5,
+            Self::Shortcuts => 6,
+            Self::Diagnostics => 7,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SettingsNavigationState {
+    active_tab: Option<SettingsTab>,
+    pending_tab: Option<SettingsTab>,
+    focus_profiles_on_arrive: bool,
+    profile_switch_focus: Option<FocusHandle>,
+    tab_scroll: gpui_kit::ScrollHandle,
+    expanded_help: Vec<&'static str>,
+}
+
+impl Global for SettingsNavigationState {}
+
+impl SettingsNavigationState {
+    #[must_use]
+    pub(crate) fn help_expanded(cx: &App, title: &'static str) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|state| state.expanded_help.contains(&title))
+    }
+
+    pub(crate) fn toggle_help(cx: &mut App, title: &'static str) {
+        let state = cx.default_global::<Self>();
+        if let Some(index) = state.expanded_help.iter().position(|open| *open == title) {
+            state.expanded_help.remove(index);
+        } else {
+            state.expanded_help.push(title);
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn tab_scroll(cx: &App) -> gpui_kit::ScrollHandle {
+        cx.try_global::<Self>()
+            .map_or_else(gpui_kit::ScrollHandle::new, |state| {
+                state.tab_scroll.clone()
+            })
+    }
+
+    pub(crate) fn reveal_tab(cx: &mut App, tab: SettingsTab) {
+        let state = cx.default_global::<Self>();
+        state.tab_scroll.scroll_to_item(tab.index());
+    }
+    pub(crate) fn request_tab(cx: &mut App, tab: SettingsTab) {
+        let state = cx.default_global::<Self>();
+        state.pending_tab = Some(tab);
+        state.focus_profiles_on_arrive = false;
+    }
+
+    pub(crate) fn request_profiles_with_focus(cx: &mut App) {
+        let state = cx.default_global::<Self>();
+        state.pending_tab = Some(SettingsTab::Profiles);
+        state.focus_profiles_on_arrive = true;
+    }
+
+    pub(crate) fn take_pending(cx: &mut App) -> Option<(SettingsTab, bool)> {
+        let has_pending = cx
+            .try_global::<Self>()
+            .is_some_and(|state| state.pending_tab.is_some());
+        if !has_pending {
+            return None;
+        }
+        let state = cx.default_global::<Self>();
+        let tab = state.pending_tab.take()?;
+        let focus_profiles = std::mem::take(&mut state.focus_profiles_on_arrive);
+        Some((tab, focus_profiles))
+    }
+
+    #[must_use]
+    pub(crate) fn active_tab(cx: &App) -> SettingsTab {
+        Self::raw_active_tab(cx).unwrap_or(SettingsTab::NetworkSafety)
+    }
+
+    #[must_use]
+    pub(crate) fn raw_active_tab(cx: &App) -> Option<SettingsTab> {
+        cx.try_global::<Self>().and_then(|state| state.active_tab)
+    }
+
+    pub(crate) fn set_active_tab(cx: &mut App, tab: SettingsTab) {
+        cx.default_global::<Self>().active_tab = Some(tab);
+    }
+
+    #[must_use]
+    pub(crate) fn profile_switch_focus(cx: &App) -> Option<FocusHandle> {
+        cx.try_global::<Self>()
+            .and_then(|state| state.profile_switch_focus.clone())
+    }
+
+    pub(crate) fn ensure_profile_switch_focus(cx: &mut App) -> FocusHandle {
+        if let Some(handle) = Self::profile_switch_focus(cx) {
+            return handle;
+        }
+        let handle = cx.focus_handle().tab_stop(true);
+        cx.default_global::<Self>().profile_switch_focus = Some(handle.clone());
+        handle
+    }
 }
 
 #[derive(Debug)]

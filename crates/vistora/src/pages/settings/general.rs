@@ -314,6 +314,7 @@ fn limit_row(inputs: LimitRowInputs, cx: &mut App) -> impl IntoElement {
     } = inputs;
     let value = crate::pages::downloads::format_rate_limit(bps);
     h_flex()
+        .flex_wrap()
         .items_center()
         .gap_3()
         .p_3()
@@ -323,7 +324,7 @@ fn limit_row(inputs: LimitRowInputs, cx: &mut App) -> impl IntoElement {
         .border_color(cx.theme().border)
         .child(
             div()
-                .w_56()
+                .w(rems(10.0))
                 .flex_shrink_0()
                 .text_sm()
                 .font_semibold()
@@ -384,11 +385,23 @@ pub(super) fn moderation_status_row(status: &str, cx: &mut App) -> impl IntoElem
     section::row("Adult-content blocking", status, cx)
 }
 
+pub(super) fn security_panel(diagnostics: Option<&Diagnostics>, cx: &mut App) -> impl IntoElement {
+    let mut panel = section::retained_panel(cx)
+        .child(security_header(cx))
+        .child(adult_blocking_row(cx));
+    if let Some(diag) = diagnostics {
+        panel = panel.child(moderation_status_row(&diag.moderation_status, cx));
+    }
+    panel
+}
+
 pub(super) fn diagnostics_panel(
     diagnostics: Option<&Diagnostics>,
     cx: &mut App,
 ) -> impl IntoElement {
     section::retained_panel(cx)
+        .id("settings-diagnostics-panel")
+        .test_support()
         .child(section::section_header(
             section::SECTION_TITLES[8],
             DIAGNOSTICS_HELP,
