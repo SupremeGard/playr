@@ -5,6 +5,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, div};
 
+use crate::components::controls::compact_panel;
 use crate::components::states::empty_state;
 use crate::services::library_service::{
     DuplicateGroup, DuplicateHashState, DuplicateMember, HashProgress, duplicate_summary,
@@ -67,25 +68,18 @@ fn duplicate_group_section(group: &DuplicateGroup, cx: &mut App) -> impl IntoEle
     let year_label = group
         .year
         .map_or_else(|| "year unknown".to_string(), |year| year.to_string());
-    let mut section = v_flex()
-        .gap_2()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .text_base()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(format!(
-                    "{} ({year_label}) \u{b7} {} \u{b7} {}",
-                    group.display_title,
-                    group.kind_family.label(),
-                    group.classification.label()
-                )),
-        );
+    let mut section = compact_panel(cx).gap_2().child(
+        div()
+            .text_base()
+            .font_semibold()
+            .text_color(cx.theme().foreground)
+            .child(format!(
+                "{} ({year_label}) \u{b7} {} \u{b7} {}",
+                group.display_title,
+                group.kind_family.label(),
+                group.classification.label()
+            )),
+    );
     for member in &group.members {
         section = section.child(
             v_flex()

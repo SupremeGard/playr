@@ -9,6 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div};
 
+use crate::components::controls::panel_surface;
 use crate::components::page_chrome::heading_block;
 use crate::components::poster_card::{OpenHandler, PlayHandler, WatchlistHandler, poster_card};
 use crate::components::states::empty_state_with_icon;
@@ -117,12 +118,8 @@ fn saved_header(count: usize, cx: &mut App) -> impl IntoElement {
 }
 
 fn hint_panel(cx: &mut App) -> impl IntoElement {
-    div()
+    panel_surface(cx)
         .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child("Keep your next pick close. Add more titles from Explore whenever you find one worth saving.")

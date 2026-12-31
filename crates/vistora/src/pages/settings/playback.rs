@@ -1,4 +1,4 @@
-use gpui_kit::base::{StyledExt as _, h_flex};
+use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
@@ -6,6 +6,7 @@ use gpui_kit::{
     AnyElement, App, Entity, IntoElement, ParentElement as _, ScrollAnchor, Styled as _, div, rems,
 };
 
+use crate::components::controls::compact_row;
 use crate::services::settings_service::{
     UserSettings, sanitize_autoplay_countdown_secs, sanitize_subtitle_size,
 };
@@ -65,15 +66,10 @@ fn subtitle_delay_row(
     on_up: SettingsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    h_flex()
+    compact_row(cx)
         .flex_wrap()
         .items_center()
         .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .w(rems(10.0))

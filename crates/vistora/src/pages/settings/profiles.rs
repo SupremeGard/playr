@@ -10,6 +10,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
+use crate::components::controls::compact_row;
 use crate::services::profile_service::{Avatar, Profile};
 use crate::state::settings_form_state::SettingsNavigationState;
 use crate::theme::avatar_color;
@@ -171,15 +172,10 @@ fn profile_row(
 ) -> impl IntoElement {
     let is_current = profile.slug == current_slug;
 
-    h_flex()
+    compact_row(cx)
         .items_center()
         .flex_wrap()
         .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(avatar_badge(profile, cx))
         .child(
             v_flex()

@@ -1,5 +1,5 @@
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
+use gpui_kit::base::{StyledExt as _, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
@@ -7,6 +7,7 @@ use gpui_kit::{
     App, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, px, rems,
 };
 
+use crate::components::controls::compact_row;
 use crate::services::playback::player_accessibility::AccessibilitySettings;
 use crate::theme::HIT_TARGET_MIN_PX;
 
@@ -43,17 +44,12 @@ fn accessibility_row(inputs: AccessibilityRowInputs, cx: &mut App) -> impl IntoE
         tooltip,
         on_click,
     } = inputs;
-    h_flex()
+    compact_row(cx)
         .id(id)
         .test_support()
         .flex_wrap()
         .items_center()
         .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             v_flex()
                 .flex_1()

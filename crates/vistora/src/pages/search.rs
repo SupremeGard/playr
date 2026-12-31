@@ -9,6 +9,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, div};
 
+use crate::components::controls::panel_surface;
 use crate::components::filter_bar::SetFiltersHandler;
 use crate::components::page_chrome::heading_with_optional_subtitle;
 use crate::components::poster_card::{OpenHandler, PlayHandler, WatchlistHandler};
@@ -28,15 +29,7 @@ fn render_recents(
     on_clear_recents: &ClearRecentsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    let mut panel = v_flex()
-        .gap_3()
-        .flex_1()
-        .min_w_0()
-        .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border);
+    let mut panel = panel_surface(cx).v_flex().gap_3().flex_1().min_w_0().p_4();
     let mut header = h_flex().items_center().justify_between().gap_2().child(
         div()
             .text_sm()
@@ -133,15 +126,12 @@ fn source_row(
 }
 
 fn render_sources(cx: &mut App) -> impl IntoElement {
-    v_flex()
+    panel_surface(cx)
+        .v_flex()
         .gap_3()
         .flex_1()
         .min_w_0()
         .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             h_flex()
                 .items_baseline()
@@ -184,13 +174,10 @@ fn idle_body(
     cx: &mut App,
 ) -> Vec<AnyElement> {
     vec![
-        v_flex()
+        panel_surface(cx)
+            .v_flex()
             .gap_3()
             .p_5()
-            .rounded_lg()
-            .bg(cx.theme().secondary)
-            .border_1()
-            .border_color(cx.theme().border)
             .child(
                 Input::new(search_input)
                     .id("search-page-input")
@@ -229,42 +216,23 @@ fn failed_body(query: &str, message: &str, cx: &mut App) -> Vec<AnyElement> {
     ]
 }
 
-/// Inputs for [`render`], bundled so the page entry point stays
-/// within the argument budget: the search lifecycle, results, recents
-/// and filter state, grid columns, the watchlisted predicate, the
-/// retained page-field input, and the shell-owned handlers.
 pub(crate) struct SearchRenderInputs<'a> {
-    /// Search lifecycle.
     pub(crate) state: &'a SearchState,
-    /// Classified results for the last ready query.
     pub(crate) results: &'a [MediaRef],
-    /// Recently submitted queries, most recent first.
     pub(crate) recents: &'a [String],
-    /// Session-only search filter set.
     pub(crate) filters: CatalogFilters,
-    /// Watched-title keys for the filters.
     pub(crate) watched_keys: &'a HashSet<String>,
-    /// Poster-grid column count.
     pub(crate) columns: usize,
-    /// Watchlisted predicate for poster cards.
     pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
-    /// Open-details handler.
     pub(crate) on_open: OpenHandler,
-    /// Watchlist-toggle handler.
     pub(crate) on_toggle_watchlist: WatchlistHandler,
-    /// Play handler.
     pub(crate) on_play: PlayHandler,
-    /// Filter-change handler.
     pub(crate) on_set_filters: SetFiltersHandler,
-    /// Recent-search activation handler.
     pub(crate) on_recent_search: RecentHandler,
-    /// Clear-recents handler.
     pub(crate) on_clear_recents: ClearRecentsHandler,
-    /// Retained page-body search input.
     pub(crate) search_input: &'a Entity<InputState>,
 }
 
-/// Render the Search page body (the input lives in the top bar).
 pub(crate) fn render(inputs: &SearchRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
     let state = inputs.state;
     let results = inputs.results;

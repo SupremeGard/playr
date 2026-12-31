@@ -5,6 +5,7 @@ use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement as _, Styled as _, StyledImage as _, div, rems,
 };
 
+use crate::components::controls::panel_surface;
 use crate::services::MediaRef;
 use crate::services::text::plural;
 
@@ -51,12 +52,7 @@ pub(crate) fn heading_with_optional_subtitle(
 }
 
 pub(crate) fn stat_panel(cx: &App) -> gpui_kit::Div {
-    v_flex()
-        .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
+    panel_surface(cx).v_flex().p_4()
 }
 
 pub(crate) fn stat_card(label: &str, value: String, sub: String, cx: &mut App) -> impl IntoElement {
@@ -137,16 +133,12 @@ pub(crate) fn media_cover_layer(media: &MediaRef, line_clamp: usize, cx: &mut Ap
 }
 
 pub(crate) fn portrait_artwork(media: &MediaRef, cx: &mut App) -> AnyElement {
-    div()
+    panel_surface(cx)
         .relative()
         .w(rems(10.))
         .h(rems(15.))
         .flex_shrink_0()
-        .rounded_lg()
         .overflow_hidden()
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
         .child(media_cover_layer(media, 3, cx))
         .into_any_element()
 }

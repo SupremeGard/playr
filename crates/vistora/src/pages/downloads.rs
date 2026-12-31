@@ -13,7 +13,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, rems,
 };
 
-use crate::components::controls::primary_button;
+use crate::components::controls::{compact_panel, primary_button};
 use crate::components::no_vpn::no_vpn_badge;
 use crate::components::states::empty_state_with_icon;
 use crate::services::downloads_service::{SeedingPolicy, ShareState};
@@ -277,7 +277,7 @@ fn share_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyE
         return None;
     }
     let on_action = inputs.on_action.clone();
-    let mut panel = v_flex()
+    let mut panel = compact_panel(cx)
         .id("downloads-share-dialog")
         .role(Role::Dialog)
         .aria_label("Share a file or folder")
@@ -285,11 +285,6 @@ fn share_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyE
         .w_full()
         .min_w_0()
         .gap_2()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .text_sm()
@@ -529,7 +524,7 @@ fn add_bar(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoElement
 fn export_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyElement> {
     let dialog = inputs.export_dialog?;
     let on_action = inputs.on_action.clone();
-    let mut panel = v_flex()
+    let mut panel = compact_panel(cx)
         .id("downloads-export-dialog")
         .role(Role::Dialog)
         .aria_label(format!("Export .torrent for {}", dialog.title))
@@ -537,11 +532,6 @@ fn export_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<Any
         .w_full()
         .min_w_0()
         .gap_2()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .text_sm()
@@ -606,7 +596,7 @@ fn remove_confirm(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<An
     let confirm = inputs.remove_confirm?;
     let on_action = inputs.on_action.clone();
     let id = confirm.entry_id.clone();
-    let mut panel = v_flex()
+    let mut panel = compact_panel(cx)
         .id("downloads-remove-confirm")
         .role(Role::Dialog)
         .aria_label(format!("Remove {}", confirm.title))
@@ -614,11 +604,6 @@ fn remove_confirm(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<An
         .w_full()
         .min_w_0()
         .gap_2()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .text_sm()
@@ -773,7 +758,7 @@ fn share_row(
 ) -> impl IntoElement {
     let status_line = share_status_text(&share.progress);
     let magnet_label = format!("Magnet for {}", share.name);
-    v_flex()
+    compact_panel(cx)
         .id(format!("share-row-{}", share.id))
         .role(Role::Group)
         .aria_label(format!("{} · {status_line}", share.name))
@@ -781,11 +766,6 @@ fn share_row(
         .w_full()
         .min_w_0()
         .gap_1()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             h_flex()
                 .w_full()

@@ -1,5 +1,5 @@
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::h_flex;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
@@ -8,6 +8,7 @@ use gpui_kit::{
     Styled as _, div, rems,
 };
 
+use crate::components::controls::{compact_panel, panel_surface};
 use crate::components::page_chrome::{media_cover_layer, stat_card, tracked_entries_sub};
 use crate::components::poster_card::OpenHandler;
 use crate::components::sidebar::SelectHandler;
@@ -83,16 +84,11 @@ fn highlight_card(
     let meta = highlight_meta(&media, play_count, progress);
     let open = on_open.clone();
     let open_media = media.clone();
-    v_flex()
+    compact_panel(cx)
         .id(format!("library-highlight-{}", media.id))
         .gap_2()
         .flex_1()
         .min_w_0()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .cursor_pointer()
         .on_click(move |_, window, cx| open(open_media.clone(), window, cx))
         .child(
@@ -122,15 +118,12 @@ fn highlight_card(
 
 fn sources_panel(on_select: &SelectHandler, cx: &mut App) -> impl IntoElement {
     let select = on_select.clone();
-    v_flex()
+    panel_surface(cx)
+        .v_flex()
         .gap_2()
         .flex_1()
         .min_w_0()
         .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .text_xs()

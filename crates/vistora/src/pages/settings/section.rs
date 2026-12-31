@@ -8,6 +8,7 @@ use gpui_kit::{
     rems,
 };
 
+use crate::components::controls::{compact_row, panel_surface};
 use crate::components::sidebar::SelectHandler;
 use crate::navigation::Page;
 use crate::services::settings_service::UserSettings;
@@ -99,15 +100,10 @@ pub(super) fn section_header(
     header
 }
 pub(super) fn row(label: &str, value: &str, cx: &mut App) -> impl IntoElement + use<> {
-    h_flex()
+    compact_row(cx)
         .flex_wrap()
         .items_center()
         .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .w(rems(10.0))
@@ -144,15 +140,10 @@ fn edit_row_with_input_id(
     cx: &mut App,
 ) -> impl IntoElement {
     let input = input_id.map_or_else(|| Input::new(input), |id| Input::new(input).id(id));
-    h_flex()
+    compact_row(cx)
         .flex_wrap()
         .items_center()
         .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .w(rems(10.0))
@@ -171,15 +162,10 @@ pub(super) fn cycle_row(
     on_click: SettingsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    h_flex()
+    compact_row(cx)
         .flex_wrap()
         .items_center()
         .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .w(rems(10.0))
@@ -197,17 +183,12 @@ pub(super) fn cycle_row(
         )
 }
 fn frame_panel(title: &str, cx: &mut App) -> gpui_kit::Div {
-    div()
-        .flex()
-        .flex_col()
+    panel_surface(cx)
+        .v_flex()
         .flex_1()
         .min_w(rems(16.0))
         .gap_3()
         .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .text_size(rems(0.9375))
@@ -217,15 +198,7 @@ fn frame_panel(title: &str, cx: &mut App) -> gpui_kit::Div {
         )
 }
 pub(super) fn retained_panel(cx: &mut App) -> gpui_kit::Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
+    panel_surface(cx).v_flex().gap_3().p_4()
 }
 fn frame_row(
     label: &str,

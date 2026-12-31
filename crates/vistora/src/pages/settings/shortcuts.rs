@@ -9,6 +9,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, rems,
 };
 
+use crate::components::controls::compact_row;
 use crate::services::playback::player_keymap::{
     KeyChord, ShortcutAction, ShortcutGroup, ShortcutPreset, ShortcutSettings,
 };
@@ -250,18 +251,13 @@ fn preset_row(
 ) -> impl IntoElement {
     let cycle_preset = Rc::clone(&handlers.cycle_preset);
     let reset_all = Rc::clone(&handlers.reset_all);
-    h_flex()
+    compact_row(cx)
         .id("settings-shortcut-preset-row")
         .test_support()
         .flex_wrap()
         .items_center()
         .gap_3()
         .w_full()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             v_flex()
                 .flex_1()

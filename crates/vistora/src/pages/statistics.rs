@@ -4,6 +4,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, div};
 
+use crate::components::controls::{compact_panel, panel_surface};
 use crate::components::page_chrome::{heading_block, stat_card, stat_panel, tracked_entries_sub};
 use crate::components::states::{LoadState, empty_state_with_icon, loading_state};
 use crate::services::stats_service::{ActivityBucket, StatsSnapshot, format_tracked_duration};
@@ -156,40 +157,31 @@ fn activity_rows(buckets: &[ActivityBucket], cx: &mut App) -> impl IntoElement {
 }
 
 fn coverage_panel(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
-    div()
+    panel_surface(cx)
         .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child(coverage_note(stats))
 }
 
 fn untracked_note(cx: &mut App) -> impl IntoElement {
-    v_flex()
-                .gap_1()
-                .p_3()
-                .rounded_lg()
-                .bg(cx.theme().secondary)
-                .border_1()
-                .border_color(cx.theme().border)
+    compact_panel(cx)
+        .gap_1()
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child("Your history predates playback tracking"),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
                 .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().foreground)
-                        .child("Your history predates playback tracking"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            "These plays were recorded before watch-time and play-count facts existed (or in an external player). Activity, genres and series below come from what those rows do know: when you played, what, and its genres.",
-                        ),
-                )
+                    "These plays were recorded before watch-time and play-count facts existed (or in an external player). Activity, genres and series below come from what those rows do know: when you played, what, and its genres.",
+                ),
+        )
 }
 
 fn metric_cards(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
@@ -322,13 +314,9 @@ fn series_panel(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
             .child(stats.series_in_progress.join(", "))
             .into_any_element()
     };
-    div()
+    panel_surface(cx)
         .relative()
         .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .absolute()

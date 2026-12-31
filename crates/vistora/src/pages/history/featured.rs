@@ -1,3 +1,4 @@
+use crate::components::controls::panel_surface;
 use crate::components::page_chrome::portrait_artwork;
 use crate::components::poster_card::{
     OpenHandler, PlayHandler, cream_button, format_runtime_secs, media_from_title,
@@ -174,14 +175,11 @@ pub(super) fn featured_panel(
         text = text.child(progress);
     }
     text = text.child(featured_actions(media, on_play, on_open, cx));
-    h_flex()
+    panel_surface(cx)
+        .h_flex()
         .items_start()
         .gap_6()
         .p_6()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(portrait_artwork(media, cx))
         .child(text)
 }

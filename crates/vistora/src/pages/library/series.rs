@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::h_flex;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, div};
 
+use crate::components::controls::compact_panel;
 use crate::components::filter_bar::{
     DeletePresetHandler, FilterBarExtras, SavePresetHandler, SetFiltersHandler, filter_bar,
 };
@@ -63,13 +64,8 @@ fn local_series_section(inputs: &LocalSeriesInputs<'_>, cx: &mut App) -> impl In
     let on_open = *on_open;
     let on_toggle_watchlist = *on_toggle_watchlist;
     let episode_noun = plural(series.episode_count == 1, "episode", "episodes");
-    let mut section = v_flex()
+    let mut section = compact_panel(cx)
         .gap_2()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .text_base()
