@@ -308,11 +308,11 @@ fn close_button(
     aria_label: &'static str,
     on_command: &PlayerHandler,
     cx: &App,
-) -> AnyElement {
+) -> Button {
     let handler = on_command.clone();
     let muted = cx.theme().muted_foreground;
     let hover_bg = cx.theme().foreground.alpha(style::MENU_CLOSE_HOVER_ALPHA);
-    Button::new(id)
+    let button = Button::new(id)
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(cx.theme().transparent)
@@ -324,12 +324,11 @@ fn close_button(
         .flex_shrink_0()
         .justify_center()
         .size(rems(style::MENU_CLOSE_SIZE_REMS))
-        .p_0()
-        .rounded(px(style::MENU_ROW_RADIUS_PX))
+        .p_0();
+    gpui_kit::Styled::rounded(button, rems(style::MENU_ROW_RADIUS_REMS))
         .accessibility_label(aria_label)
         .on_click(move |_, window, cx| handler(PlayerCommand::CloseMenu, window, cx))
         .child(menu_icon(IconName::X, muted))
-        .into_any_element()
 }
 
 fn icon_button(spec: IconButtonSpec<'_>, cx: &App) -> AnyElement {
@@ -344,7 +343,7 @@ fn icon_button(spec: IconButtonSpec<'_>, cx: &App) -> AnyElement {
     let foreground = cx.theme().foreground;
     let background = foreground.alpha(style::MENU_ICON_BUTTON_BG_ALPHA);
     let hover_bg = foreground.alpha(style::MENU_ICON_BUTTON_HOVER_ALPHA);
-    let mut button = Button::new(id)
+    let button = Button::new(id)
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(background)
@@ -356,8 +355,8 @@ fn icon_button(spec: IconButtonSpec<'_>, cx: &App) -> AnyElement {
         .flex_shrink_0()
         .justify_center()
         .size(rems(style::MENU_ICON_BUTTON_SIZE_REMS))
-        .p_0()
-        .rounded(px(style::MENU_ROW_RADIUS_PX))
+        .p_0();
+    let mut button = gpui_kit::Styled::rounded(button, rems(style::MENU_ROW_RADIUS_REMS))
         .border_1()
         .border_color(foreground.alpha(style::MENU_ICON_BUTTON_BORDER_ALPHA))
         .accessibility_label(aria_label.clone())
@@ -394,7 +393,7 @@ fn action_row(spec: ActionRowSpec<'_>, children: Vec<AnyElement>, cx: &App) -> A
     } else {
         foreground.alpha(style::MENU_HOVER_ALPHA)
     };
-    let mut row = Button::new(id)
+    let row = Button::new(id)
         .custom(
             ButtonCustomVariant::new(cx)
                 .color(rest)
@@ -409,8 +408,8 @@ fn action_row(spec: ActionRowSpec<'_>, children: Vec<AnyElement>, cx: &App) -> A
         .min_h(rems(style::MENU_ROW_MIN_HEIGHT_REMS))
         .flex_shrink_0()
         .justify_start()
-        .p(rems(style::MENU_ROW_PADDING_REMS))
-        .rounded(px(style::MENU_ROW_RADIUS_PX))
+        .p(rems(style::MENU_ROW_PADDING_REMS));
+    let mut row = gpui_kit::Styled::rounded(row, rems(style::MENU_ROW_RADIUS_REMS))
         .text_size(rems(style::MENU_TEXT_REMS))
         .text_color(ink)
         .when(toggle, |this| this.toggled(selected))
@@ -1128,11 +1127,41 @@ mod tests {
         assert_eq!(style::MENU_EDGE_PX, 16.0);
         assert_eq!(style::MENU_TOP_PX, 8.0);
         assert_eq!(style::MENU_GAP_PX, 8.0);
-        assert_eq!(style::MENU_ROW_RADIUS_PX, 8.0);
-        assert_eq!(
-            style::MENU_ROW_RADIUS_PX,
-            style::MENU_ROW_RADIUS_REMS * crate::theme::REM_BASE_PX
-        );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn menu_row_radius_scales_with_text_zoom(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::Styled as _;
+
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::theme::apply(app);
+            let handler: PlayerHandler = std::rc::Rc::new(|_, _, _| {});
+            let mut close = close_button("radius-close", "Close", &handler, app);
+            let top_left = close
+                .style()
+                .corner_radii
+                .top_left
+                .expect("menu row top-left radius");
+            assert_eq!(
+                top_left.to_pixels(px(crate::theme::text_scale_font_px(100))),
+                px(8.0)
+            );
+            assert_eq!(
+                top_left.to_pixels(px(crate::theme::text_scale_font_px(150))),
+                px(12.0)
+            );
+            assert_eq!(
+                close
+                    .style()
+                    .corner_radii
+                    .bottom_right
+                    .expect("menu row bottom-right radius")
+                    .to_pixels(px(crate::theme::text_scale_font_px(100))),
+                px(8.0)
+            );
+        });
     }
 
     fn trigger(left: f32, width: f32) -> Bounds<Pixels> {

@@ -570,7 +570,7 @@ fn search_field(
     narrow: bool,
     width_px: f32,
     cx: &mut App,
-) -> impl IntoElement {
+) -> impl IntoElement + gpui_kit::Styled {
     let background = if focused {
         cx.theme().popover
     } else if narrow {
@@ -594,7 +594,7 @@ fn search_field(
         .items_center()
         .gap(px(8.))
         .px(px(14.))
-        .rounded(px(RADIUS_CARD_REMS * REM_BASE_PX))
+        .rounded(rems(RADIUS_CARD_REMS))
         .bg(background)
         .border_1()
         .border_color(border)
@@ -810,6 +810,57 @@ mod tests {
                 cx,
             ))
         }
+    }
+
+    struct SearchFieldHarness;
+
+    impl Render for SearchFieldHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn search_field_uses_rem_card_radius_that_scales_with_text_zoom(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+
+        use gpui_kit::Styled as _;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let input_slot: Rc<RefCell<Option<gpui_kit::Entity<InputState>>>> =
+            Rc::new(RefCell::new(None));
+        let slot = Rc::clone(&input_slot);
+        let handle = cx.open_window(size(px(800.0), px(600.0)), |window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            *slot.borrow_mut() = Some(input);
+            let view = cx.new(|_| SearchFieldHarness);
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, _window, cx| {
+            let input = input_slot
+                .borrow()
+                .clone()
+                .expect("search field test creates an input entity");
+            let mut field = search_field(&input, false, false, 320.0, cx);
+            let radius = field
+                .style()
+                .corner_radii
+                .top_left
+                .expect("search field top-left radius");
+            assert_eq!(
+                radius.to_pixels(px(crate::theme::text_scale_font_px(100))),
+                px(12.0)
+            );
+            assert_eq!(
+                radius.to_pixels(px(crate::theme::text_scale_font_px(150))),
+                px(18.0)
+            );
+        })
+        .expect("render search field");
     }
 
     #[gpui_kit::test]

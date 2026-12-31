@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _,
-    Task, TestSupportExt as _, Window, div, px, relative, rems,
+    Task, TestSupportExt as _, Window, div, relative, rems,
 };
 
 use super::super::components::controls::chip;
@@ -22,8 +22,8 @@ use super::super::services::episode_service::{
 use super::super::services::library_service::LocalEpisodeMap;
 use super::super::services::{MediaRef, ProfileContext, artwork_service, history_service};
 use super::super::theme::{
-    FONT_DISPLAY, NARROW_BREAKPOINT_PX, RADIUS_CARD_REMS, RADIUS_PILL_REMS, REM_BASE_PX,
-    TABLET_BREAKPOINT_PX, page_padding_rems,
+    FONT_DISPLAY, NARROW_BREAKPOINT_PX, RADIUS_CARD_REMS, RADIUS_PILL_REMS, TABLET_BREAKPOINT_PX,
+    page_padding_rems,
 };
 
 const EPISODE_CARD_PADDING_REMS: f32 = 0.75;
@@ -600,7 +600,7 @@ fn episode_card(
     episode: &EpisodeView,
     thumb_width_rems: f32,
     cx: &mut App,
-) -> AnyElement {
+) -> Button {
     let EpisodeCardContext {
         media,
         local_episodes,
@@ -639,12 +639,12 @@ fn episode_card(
     let card_height_rems = thumb_height_rems + 2.0 * EPISODE_CARD_PADDING_REMS;
     let thumbnail = episode_thumbnail(episode, thumb_path, thumb_width_rems, is_current, cx);
     let info = episode_card_info(title, subtitle, is_current, watched, cx);
-    Button::new(format!("player-episode-{season}-{number}"))
+    let card = Button::new(format!("player-episode-{season}-{number}"))
         .ghost()
         .w_full()
         .h(rems(card_height_rems))
-        .p(rems(EPISODE_CARD_PADDING_REMS))
-        .rounded(px(RADIUS_CARD_REMS * REM_BASE_PX))
+        .p(rems(EPISODE_CARD_PADDING_REMS));
+    gpui_kit::Styled::rounded(card, rems(RADIUS_CARD_REMS))
         .border_1()
         .border_color(border_color)
         .bg(if is_current {
@@ -664,7 +664,6 @@ fn episode_card(
                 .child(thumbnail)
                 .child(info),
         )
-        .into_any_element()
 }
 
 fn header(show_name: String, subtitle: String, cx: &mut App) -> impl IntoElement {
@@ -826,6 +825,65 @@ mod tests {
         assert_eq!(episode_thumb_width_rems(1024.0), 11.5);
         assert_eq!(episode_thumb_width_rems(820.0), 10.0);
         assert_eq!(episode_thumb_width_rems(390.0), 7.0);
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn episode_card_uses_rem_radius_that_scales_with_text_zoom(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::Styled as _;
+        use gpui_kit::px;
+
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::theme::apply(app);
+            let media = MediaRef {
+                title: "Signal Lost".to_string(),
+                kind: MediaKind::Episode,
+                episode_label: Some("S01E01".to_string()),
+                ..MediaRef::default()
+            };
+            let thumbnails = HashMap::new();
+            let play: EpisodePlayHandler = Rc::new(|_, _, _| {});
+            let close: EpisodeCloseHandler = Rc::new(|_, _| {});
+            let ctx = EpisodeCardContext {
+                media: &media,
+                local_episodes: None,
+                thumbnails: &thumbnails,
+                play: &play,
+                close: &close,
+                current: (1, 1),
+            };
+            let episode = EpisodeView {
+                season: 1,
+                episode: 1,
+                title: Some("Pilot".to_string()),
+                watched: false,
+                image: None,
+                runtime: Some(30),
+            };
+            let mut card = episode_card(ctx, &episode, 14.0, app);
+            let top_left = card
+                .style()
+                .corner_radii
+                .top_left
+                .expect("episode card top-left radius");
+            assert_eq!(
+                top_left.to_pixels(px(crate::theme::text_scale_font_px(100))),
+                px(12.0)
+            );
+            assert_eq!(
+                top_left.to_pixels(px(crate::theme::text_scale_font_px(150))),
+                px(18.0)
+            );
+            assert_eq!(
+                card.style()
+                    .corner_radii
+                    .bottom_left
+                    .expect("episode card bottom-left radius")
+                    .to_pixels(px(crate::theme::text_scale_font_px(150))),
+                px(18.0)
+            );
+        });
     }
 
     #[test]

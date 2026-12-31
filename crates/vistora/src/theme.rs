@@ -93,6 +93,9 @@ pub const PAGE_PADDING_TABLET_REMS: f32 = 2.;
 /// Horizontal page padding on phone windows, in rem.
 pub const PAGE_PADDING_NARROW_REMS: f32 = 1.;
 
+/// Fixed page frame padding on every side, in rem (matches `p_6`).
+pub const PAGE_PADDING_FIXED_REMS: f32 = 1.5;
+
 /// Base rem size in px (the theme's `font_size` default, used by pure
 /// layout math that shares the rem design scale).
 pub const REM_BASE_PX: f32 = 16.;
@@ -459,6 +462,35 @@ mod tests {
     }
 
     #[test]
+    fn fixed_page_padding_matches_p6_at_base_and_zoom() {
+        use gpui_kit::{AbsoluteLength, Styled as _, div, rems};
+
+        let mut token = div().p(rems(PAGE_PADDING_FIXED_REMS));
+        let mut p6 = div().p_6();
+        let base_size = AbsoluteLength::Pixels(px(16.));
+        for font_px in [text_scale_font_px(100), text_scale_font_px(150)] {
+            let curve = px(font_px);
+            let token_style = token.style();
+            let p6_style = p6.style();
+            for (token_padding, p6_padding) in [
+                (token_style.padding.top, p6_style.padding.top),
+                (token_style.padding.right, p6_style.padding.right),
+                (token_style.padding.bottom, p6_style.padding.bottom),
+                (token_style.padding.left, p6_style.padding.left),
+            ] {
+                assert_eq!(
+                    token_padding
+                        .expect("fixed token sets padding")
+                        .to_pixels(base_size, curve),
+                    p6_padding
+                        .expect("p_6 sets padding")
+                        .to_pixels(base_size, curve),
+                );
+            }
+        }
+    }
+
+    #[test]
     fn page_content_width_and_bottom_padding_follow_the_padding_scale() {
         for viewport in [390., 820., 1440.] {
             let expected = viewport - page_padding_rems(viewport) * 2.0 * REM_BASE_PX;
@@ -487,6 +519,34 @@ mod tests {
         assert_eq!(PLAYER_OVERLAY_MAX_WIDTH_REMS, 60.0);
         assert_eq!(RADIUS_POPOVER_REMS * REM_BASE_PX, 14.0);
         assert_eq!(PLAYER_OVERLAY_MAX_WIDTH_REMS * REM_BASE_PX, 960.0);
+    }
+
+    #[test]
+    fn radius_tokens_match_old_pixels_at_100_percent_and_scale_with_text_zoom() {
+        use gpui_kit::{Styled as _, div, rems};
+
+        for (token, base_px, zoom_px) in [
+            (RADIUS_CARD_REMS, 12.0, 18.0),
+            (RADIUS_PANEL_REMS, 18.0, 27.0),
+            (RADIUS_POPOVER_REMS, 14.0, 21.0),
+        ] {
+            let mut surface = div().rounded(rems(token));
+            let radius = surface
+                .style()
+                .corner_radii
+                .top_left
+                .expect("radius construction sets top-left corner");
+            assert_eq!(
+                radius.to_pixels(px(text_scale_font_px(100))),
+                px(base_px),
+                "radius token {token} at 100% text scale"
+            );
+            assert_eq!(
+                radius.to_pixels(px(text_scale_font_px(150))),
+                px(zoom_px),
+                "radius token {token} at 150% text scale"
+            );
+        }
     }
 
     #[test]

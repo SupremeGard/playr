@@ -15,7 +15,6 @@ pub(super) const MENU_INFO_ROW_GAP_REMS: f32 = 0.75;
 pub(super) const MENU_ROW_GAP_REMS: f32 = 0.625;
 pub(super) const MENU_HEADER_GAP_REMS: f32 = 0.5;
 pub(super) const MENU_ROW_RADIUS_REMS: f32 = 0.5;
-pub(super) const MENU_ROW_RADIUS_PX: f32 = MENU_ROW_RADIUS_REMS * crate::theme::REM_BASE_PX;
 pub(super) const MENU_BADGE_SIZE_REMS: f32 = 1.5;
 pub(super) const MENU_BADGE_RADIUS_REMS: f32 = 0.5;
 pub(super) const MENU_CLOSE_SIZE_REMS: f32 = 1.75;
