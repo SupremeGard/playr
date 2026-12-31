@@ -21,6 +21,16 @@ fn byte_and_speed_formatting_use_decimal_units() {
 }
 
 #[test]
+fn byte_and_speed_formatting_promote_at_rounded_unit_boundaries() {
+    assert_eq!(format_download_bytes(1_048_524), "1023.9 KB");
+    assert_eq!(format_download_bytes(1_048_575), "1.0 MB");
+    assert_eq!(format_download_bytes(1_073_741_823), "1.0 GB");
+    assert_eq!(format_download_bytes(1_099_511_627_775), "1.0 TB");
+    assert_eq!(format_speed(1_048_575), "1.0 MB/s");
+    assert_eq!(format_download_bytes(u64::MAX), "16777216.0 TB");
+}
+
+#[test]
 fn percent_clamps_to_zero_through_one_hundred() {
     assert_eq!(clamp_percent(0, 0), 0);
     assert_eq!(clamp_percent(5, 0), 0);

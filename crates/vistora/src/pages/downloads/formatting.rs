@@ -32,6 +32,10 @@ pub(super) fn format_download_bytes(bytes: u64) -> String {
     if tenth >= 10 {
         whole = whole.saturating_add(1);
         tenth = 0;
+        if whole == 1024 && unit + 1 < UNITS.len() {
+            whole = 1;
+            unit += 1;
+        }
     }
     let tenth = u8::try_from(tenth).unwrap_or(0);
     format!("{whole}.{tenth} {}", UNITS[unit])
