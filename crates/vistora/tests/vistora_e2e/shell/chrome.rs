@@ -3,9 +3,9 @@ use gpui_kit::{AppContext as _, TestAppContext};
 use vistora::test_api::{Page, SearchState};
 
 use crate::harness::fixture::Fixture;
-use crate::harness::ui_helpers::{
-    assert_id_visible, click_expect_page, click_id, open_settings_from_menu, open_shell_window,
-    open_shell_window_sized,
+use crate::harness::support::{
+    assert_element_visible, click_expect_page, click_id, open_settings_from_menu,
+    open_shell_window, open_shell_window_sized,
 };
 
 #[gpui_kit::test]
@@ -33,7 +33,7 @@ fn desktop_shell_navigation_flow(cx: &mut TestAppContext) {
             "header-nav-my-list",
             "header-nav-downloads",
         ] {
-            assert_id_visible(window, &nav_id.into(), "desktop header nav link");
+            assert_element_visible(window, &nav_id.into(), "desktop header nav link");
         }
         for (id, page) in [
             ("header-nav-movies", Page::Explore),
@@ -47,7 +47,7 @@ fn desktop_shell_navigation_flow(cx: &mut TestAppContext) {
         click_id(window, cx, "header-profile-menu");
         assert!(view.read(cx).profile_menu_is_open(), "avatar opens menu");
         window.render_frame(cx);
-        assert_id_visible(window, &"profile-menu-panel".into(), "profile menu panel");
+        assert_element_visible(window, &"profile-menu-panel".into(), "profile menu panel");
         click_expect_page(window, &view, cx, "profile-menu-settings", Page::Settings);
         assert!(
             !view.read(cx).profile_menu_is_open(),
@@ -74,7 +74,7 @@ fn header_search_flow(cx: &mut TestAppContext) {
         window.click("search-input", cx);
         assert_eq!(window.find("search-input").focused(), Some(true));
         window.render_frame(cx);
-        assert_id_visible(window, &"search-panel".into(), "search dropdown");
+        assert_element_visible(window, &"search-panel".into(), "search dropdown");
         window.press("enter", cx);
         assert_eq!(view.read(cx).page(), Page::Settings);
         window.press("escape", cx);
@@ -92,7 +92,7 @@ fn header_search_flow(cx: &mut TestAppContext) {
         window.render_frame(cx);
         window.input("https://example.com/movie.mp4", cx);
         window.render_frame(cx);
-        assert_id_visible(window, &"search-panel-play-link".into(), "play link");
+        assert_element_visible(window, &"search-panel-play-link".into(), "play link");
         assert_eq!(
             view.read(cx).search_input().read(cx).value(),
             "https://example.com/movie.mp4"
@@ -136,16 +136,16 @@ fn narrow_shell_flow(cx: &mut TestAppContext) {
             "bottom-nav-my-list",
             "bottom-nav-downloads",
         ] {
-            assert_id_visible(window, &tab_id.into(), "narrow bottom tab visible");
+            assert_element_visible(window, &tab_id.into(), "narrow bottom tab visible");
         }
-        assert_id_visible(window, &"search-input".into(), "narrow search mounted");
+        assert_element_visible(window, &"search-input".into(), "narrow search mounted");
         click_expect_page(window, &view, cx, "bottom-nav-movies", Page::Explore);
         click_expect_page(window, &view, cx, "bottom-nav-tv-shows", Page::TvShows);
         click_expect_page(window, &view, cx, "bottom-nav-home", Page::Home);
         click_id(window, cx, "header-profile-menu");
         assert!(view.read(cx).profile_menu_is_open());
         window.render_frame(cx);
-        assert_id_visible(window, &"profile-menu-panel".into(), "narrow avatar menu");
+        assert_element_visible(window, &"profile-menu-panel".into(), "narrow avatar menu");
         window.press("escape", cx);
         assert!(!view.read(cx).profile_menu_is_open());
     })
@@ -183,7 +183,7 @@ fn sidebar_and_notifications_flow(cx: &mut TestAppContext) {
             "opening notifications should close the avatar menu"
         );
         window.render_frame(cx);
-        assert_id_visible(
+        assert_element_visible(
             window,
             &gpui_kit::ElementId::from("notifications-panel"),
             "notifications panel should be visible while open",

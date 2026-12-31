@@ -48,8 +48,39 @@ pub fn click_expect_page(
     assert_eq!(view.read(cx).page(), page, "clicking {id}");
 }
 
+pub fn open_search_page_via_palette(window: &mut Window, view: &Entity<VistoraView>, cx: &mut App) {
+    window.render_frame(cx);
+    window.press("escape", cx);
+    window.press("ctrl-k", cx);
+    assert!(view.read(cx).palette_is_open(), "ctrl-k opens the palette");
+    window.render_frame(cx);
+    window.click("palette-item-go-search", cx);
+    assert!(
+        !view.read(cx).palette_is_open(),
+        "clicking Go to Search closes the palette"
+    );
+}
+
+pub fn open_settings_from_menu(window: &mut Window, view: &Entity<VistoraView>, cx: &mut App) {
+    window.render_frame(cx);
+    window.click("header-profile-menu", cx);
+    window.render_frame(cx);
+    window.click("profile-menu-settings", cx);
+    assert_eq!(view.read(cx).page(), Page::Settings);
+}
+
 pub fn assert_id_visible(window: &Window, id: &str, message: &str) {
     let id = ElementId::from(id.to_owned());
+    assert!(
+        window
+            .find_all(id.clone())
+            .iter()
+            .any(ElementSnapshot::visible),
+        "{message}; id: {id:?}"
+    );
+}
+
+pub fn assert_element_visible(window: &Window, id: &ElementId, message: &str) {
     assert!(
         window
             .find_all(id.clone())
@@ -112,6 +143,55 @@ pub fn element_label(window: &Window, id: &str) -> Option<String> {
     window
         .try_find(ElementId::from(id.to_owned()))
         .and_then(|snapshot| snapshot.label().map(str::to_owned))
+}
+
+pub fn input_value(window: &Window, frame_id: &ElementId) -> Option<String> {
+    window
+        .find_all(frame_id.clone())
+        .into_iter()
+        .find_map(|snapshot| snapshot.value().map(str::to_owned))
+}
+
+pub fn text_input_with_value(window: &Window, want: &str) -> ElementId {
+    let inputs: Vec<_> = window
+        .elements()
+        .into_iter()
+        .filter(|element| element.role() == Some(Role::TextInput))
+        .collect();
+    let inner_id = ElementId::from("input-state");
+    let found = inputs
+        .iter()
+        .filter(|element| element.value() == Some(want))
+        .min_by_key(|element| element.path().last() == Some(&inner_id));
+    let snapshot = found.unwrap_or_else(|| {
+        panic!(
+            "no text input with value {want:?}; inputs (last id segment, value, label, placeholder): {:?}",
+            inputs
+                .iter()
+                .map(|element| (
+                    element.path().last().cloned(),
+                    element.value().map(str::to_owned),
+                    element.label().map(str::to_owned),
+                    element.placeholder().map(str::to_owned),
+                ))
+                .collect::<Vec<_>>()
+        )
+    });
+    let last = snapshot
+        .path()
+        .last()
+        .expect("observed element paths are nonempty");
+    let frame = if last == &inner_id {
+        snapshot
+            .path()
+            .iter()
+            .rev()
+            .nth(2)
+            .expect("inner editor sits below its input frame segment")
+    } else {
+        last
+    };
+    frame.clone()
 }
 
 pub fn focused_snapshot(window: &Window) -> Option<ElementSnapshot> {
@@ -226,6 +306,64 @@ pub fn scroll_until_visible(window: &mut Window, cx: &mut App, id: &str) {
         "element {id} never became comfortably visible after scrolling; snapshots: {:?}",
         window
             .find_all(target)
+            .iter()
+            .map(|s| format!("{:?} visible={}", s.bounds(), s.visible()))
+            .collect::<Vec<_>>()
+    );
+}
+
+fn scroll_anchor_id_visible(window: &Window) -> ElementId {
+    let page_scroll = ElementId::from("page-scroll");
+    let inside =
+        |element: &ElementSnapshot| element.visible() && element.path().contains(&page_scroll);
+    let unique_last = |element: &ElementSnapshot| {
+        let last = element
+            .path()
+            .last()
+            .expect("observed element paths are nonempty");
+        (window.find_all(last.clone()).len() == 1).then(|| last.clone())
+    };
+    window
+        .elements()
+        .iter()
+        .filter(|element| inside(element) && element.role() == Some(Role::Button))
+        .find_map(&unique_last)
+        .or_else(|| {
+            window
+                .elements()
+                .iter()
+                .filter(|element| inside(element))
+                .find_map(&unique_last)
+        })
+        .expect("a visible element inside the page scroll container")
+}
+
+pub fn scroll_until_visible_loose(window: &mut Window, cx: &mut App, id: &ElementId) {
+    for _ in 0..6 {
+        window.render_frame(cx);
+        let snapshots = window.find_all(id.clone());
+        if snapshots.iter().any(ElementSnapshot::visible) {
+            return;
+        }
+        let target_y = snapshots
+            .first()
+            .map_or(px(0.), |snapshot| snapshot.bounds().origin.y);
+        let anchor = scroll_anchor_id_visible(window);
+        window.scroll(
+            anchor,
+            ScrollDelta::Pixels(point(px(0.), px(200.) - target_y)),
+            cx,
+        );
+    }
+    window.render_frame(cx);
+    assert!(
+        window
+            .find_all(id.clone())
+            .iter()
+            .any(ElementSnapshot::visible),
+        "element {id:?} never became visible after scrolling the settings page; snapshots: {:?}",
+        window
+            .find_all(id.clone())
             .iter()
             .map(|s| format!("{:?} visible={}", s.bounds(), s.visible()))
             .collect::<Vec<_>>()

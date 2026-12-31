@@ -3,9 +3,8 @@ use gpui_kit::{AppContext as _, Role, TestAppContext};
 use vistora::test_api::{Page, profile_service};
 
 use crate::harness::fixture::Fixture;
-use crate::harness::support::focused_snapshot;
-use crate::harness::ui_helpers::{
-    open_shell_window, open_shell_window_sized, scroll_until_visible,
+use crate::harness::support::{
+    focused_snapshot, open_shell_window, open_shell_window_sized, scroll_until_visible_loose,
 };
 
 fn persisted_profile(state: &std::path::Path) -> String {
@@ -247,7 +246,7 @@ fn switch_profile_menu_works_from_any_page_and_at_narrow_width(cx: &mut TestAppC
                 && profiles_tab.right() <= viewport.width + gpui_kit::px(0.5),
             "selected Profiles tab fits the narrow viewport: {profiles_tab:?} viewport={viewport:?}"
         );
-        scroll_until_visible(
+        scroll_until_visible_loose(
             window,
             cx,
             &gpui_kit::ElementId::from("profile-switch-alice"),

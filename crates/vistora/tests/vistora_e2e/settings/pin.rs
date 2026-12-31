@@ -4,7 +4,7 @@ use vistora::test_api::profile_service::{self, Avatar};
 use vistora::test_api::{Page, VistoraView};
 
 use crate::harness::fixture::Fixture;
-use crate::harness::ui_helpers::{assert_id_visible, open_shell_window};
+use crate::harness::support::{assert_element_visible, open_shell_window};
 
 #[gpui_kit::test]
 fn pin_gate_flow(cx: &mut TestAppContext) {
@@ -88,12 +88,12 @@ fn pin_gate_flow(cx: &mut TestAppContext) {
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_id_visible(
+        assert_element_visible(
             window,
             &header_home_id,
             "header navigation returns after unlock",
         );
-        assert_id_visible(
+        assert_element_visible(
             window,
             &profile_menu_id,
             "profile menu trigger returns after unlock",

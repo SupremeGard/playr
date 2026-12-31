@@ -2,8 +2,8 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
 
 use crate::harness::fixture::Fixture;
-use crate::harness::ui_helpers::{
-    input_value, open_settings_from_menu, open_shell_window, scroll_until_visible,
+use crate::harness::support::{
+    input_value, open_settings_from_menu, open_shell_window, scroll_until_visible_loose,
     text_input_with_value,
 };
 
@@ -19,7 +19,7 @@ fn settings_save_flow(cx: &mut TestAppContext) {
         click_settings_tab(window, cx, "Playback");
         window.render_frame(cx);
         let player_id = text_input_with_value(window, "vlc");
-        scroll_until_visible(window, cx, &player_id);
+        scroll_until_visible_loose(window, cx, &player_id);
         window.click(player_id.clone(), cx);
         assert_eq!(
             window.find(player_id.clone()).focused(),
@@ -35,7 +35,7 @@ fn settings_save_flow(cx: &mut TestAppContext) {
             "typing should replace the default player value"
         );
         let save_id = gpui_kit::ElementId::from("settings-save");
-        scroll_until_visible(window, cx, &save_id);
+        scroll_until_visible_loose(window, cx, &save_id);
         window.click("settings-save", cx);
     })
     .expect("update_window failed");
@@ -47,7 +47,7 @@ fn settings_save_flow(cx: &mut TestAppContext) {
         click_settings_tab(window, cx, "Playback");
         window.render_frame(cx);
         let player_id = text_input_with_value(window, "mpv");
-        scroll_until_visible(window, cx, &player_id);
+        scroll_until_visible_loose(window, cx, &player_id);
         window.render_frame(cx);
         assert!(
             window.find(player_id.clone()).visible(),
@@ -72,15 +72,15 @@ fn settings_transfer_flow(cx: &mut TestAppContext) {
         click_settings_tab(window, cx, "Network & Safety");
         window.render_frame(cx);
         let seeding = gpui_kit::ElementId::from("settings-seeding-policy");
-        scroll_until_visible(window, cx, &seeding);
+        scroll_until_visible_loose(window, cx, &seeding);
         window.click("settings-seeding-policy", cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).downloads_seeding_policy_label(), "seed");
         let download_up = gpui_kit::ElementId::from("settings-download-limit-up");
-        scroll_until_visible(window, cx, &download_up);
+        scroll_until_visible_loose(window, cx, &download_up);
         window.click("settings-download-limit-up", cx);
         let upload_up = gpui_kit::ElementId::from("settings-upload-limit-up");
-        scroll_until_visible(window, cx, &upload_up);
+        scroll_until_visible_loose(window, cx, &upload_up);
         window.scroll(
             gpui_kit::ElementId::from("page-scroll"),
             gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-120.))),
@@ -123,7 +123,7 @@ fn settings_transfer_flow(cx: &mut TestAppContext) {
             (256 * 1024, 256 * 1024)
         );
         let seeding = gpui_kit::ElementId::from("settings-seeding-policy");
-        scroll_until_visible(window, cx, &seeding);
+        scroll_until_visible_loose(window, cx, &seeding);
         assert_eq!(
             window
                 .try_find(seeding)
@@ -131,7 +131,7 @@ fn settings_transfer_flow(cx: &mut TestAppContext) {
             Some("ALWAYS".to_string())
         );
         let download = gpui_kit::ElementId::from("settings-download-limit-value");
-        scroll_until_visible(window, cx, &download);
+        scroll_until_visible_loose(window, cx, &download);
         assert_eq!(
             window
                 .try_find(download)
@@ -161,7 +161,7 @@ fn settings_capture_flow(cx: &mut TestAppContext) {
             ("settings-capture-buttons", 2_u8),
         ] {
             let element_id = gpui_kit::ElementId::from(id);
-            scroll_until_visible(window, cx, &element_id);
+            scroll_until_visible_loose(window, cx, &element_id);
             window.click(id, cx);
             window.render_frame(cx);
             let capture = view.read(cx).capture_settings();
@@ -180,7 +180,7 @@ fn settings_capture_flow(cx: &mut TestAppContext) {
             ("settings-capture-recordings-folder", recordings.as_str()),
         ] {
             let input_id = gpui_kit::ElementId::from(id);
-            scroll_until_visible(window, cx, &input_id);
+            scroll_until_visible_loose(window, cx, &input_id);
             window.click(id, cx);
             assert_eq!(window.find(input_id.clone()).focused(), Some(true));
             window.press("ctrl-a", cx);
@@ -189,7 +189,7 @@ fn settings_capture_flow(cx: &mut TestAppContext) {
             assert_eq!(input_value(window, &input_id).as_deref(), Some(value));
         }
         let save_id = gpui_kit::ElementId::from("settings-save");
-        scroll_until_visible(window, cx, &save_id);
+        scroll_until_visible_loose(window, cx, &save_id);
         window.click("settings-save", cx);
     })
     .expect("capture settings update failed");
@@ -214,7 +214,7 @@ fn settings_capture_flow(cx: &mut TestAppContext) {
             ("settings-capture-recordings-folder", recordings.as_str()),
         ] {
             let input_id = gpui_kit::ElementId::from(id);
-            scroll_until_visible(window, cx, &input_id);
+            scroll_until_visible_loose(window, cx, &input_id);
             assert_eq!(input_value(window, &input_id).as_deref(), Some(value));
         }
     })

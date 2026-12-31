@@ -8,7 +8,7 @@ use gpui_kit::{
 use vistora::test_api::{Page, VistoraView};
 
 use crate::harness::fixture::Fixture;
-use crate::harness::ui_helpers::{
+use crate::harness::support::{
     open_search_page_via_palette, open_settings_from_menu, open_shell_window,
     open_shell_window_sized,
 };

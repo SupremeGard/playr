@@ -3,8 +3,8 @@ use gpui_kit::{AppContext as _, TestAppContext};
 use vistora::test_api::{Page, SearchState};
 
 use crate::harness::fixture::Fixture;
-use crate::harness::ui_helpers::{
-    assert_id_visible, open_search_page_via_palette, open_shell_window,
+use crate::harness::support::{
+    assert_element_visible, open_search_page_via_palette, open_shell_window,
 };
 
 #[gpui_kit::test]
@@ -46,7 +46,7 @@ fn watchlist_toggle_flow(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_id_visible(window, &bookmark_id, "result bookmark should be visible");
+        assert_element_visible(window, &bookmark_id, "result bookmark should be visible");
         window.click(bookmark_id.clone(), cx);
         assert!(
             view.read(cx).watchlist_contains(QUERY),
@@ -65,7 +65,7 @@ fn watchlist_toggle_flow(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_id_visible(
+        assert_element_visible(
             window,
             &bookmark_id,
             "saved title's bookmark should be visible inside its Watchlist card",
@@ -78,7 +78,7 @@ fn watchlist_toggle_flow(cx: &mut TestAppContext) {
         open_search_page_via_palette(window, &view, cx);
         assert_eq!(view.read(cx).page(), Page::Search);
         window.render_frame(cx);
-        assert_id_visible(
+        assert_element_visible(
             window,
             &bookmark_id,
             "result bookmark should still be visible after navigating away and back",
@@ -104,7 +104,7 @@ fn watchlist_toggle_flow(cx: &mut TestAppContext) {
                 .any(gpui_kit::test::ElementSnapshot::visible),
             "toggled-off title's bookmark should be gone from the Watchlist page"
         );
-        assert_id_visible(
+        assert_element_visible(
             window,
             &gpui_kit::ElementId::from("watchlist-tab-all"),
             "watchlist tabs should render on the empty page",

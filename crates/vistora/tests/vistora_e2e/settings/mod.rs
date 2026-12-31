@@ -24,7 +24,7 @@ pub(crate) fn click_settings_tab(
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 
     window.render_frame(cx);
-    crate::harness::ui_helpers::scroll_until_visible(
+    crate::harness::support::scroll_until_visible_loose(
         window,
         cx,
         &gpui_kit::ElementId::from("settings-tabs"),

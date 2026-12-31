@@ -2,8 +2,8 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, ElementId, Role, TestAppContext, Window};
 
 use crate::harness::fixture::Fixture;
-use crate::harness::ui_helpers::{
-    input_value, open_settings_from_menu, open_shell_window, scroll_until_visible,
+use crate::harness::support::{
+    input_value, open_settings_from_menu, open_shell_window, scroll_until_visible_loose,
     text_input_with_value,
 };
 
@@ -197,7 +197,7 @@ fn settings_tabs_preserve_unsaved_edits_and_save_across_tabs(cx: &mut TestAppCon
         window.render_frame(cx);
         click_settings_tab(window, cx, "Playback");
         let player_id = text_input_with_value(window, "vlc");
-        scroll_until_visible(window, cx, &player_id);
+        scroll_until_visible_loose(window, cx, &player_id);
         window.click(player_id.clone(), cx);
         window.press("ctrl-a", cx);
         window.input("mpv", cx);
@@ -266,7 +266,7 @@ fn settings_help_details_expand_and_collapse_full_copy(cx: &mut TestAppContext) 
         let toggle = "settings-help-toggle-Accessibility";
         let body = "settings-help-body-Accessibility";
         let toggle_id = ElementId::from(toggle);
-        scroll_until_visible(window, cx, &toggle_id);
+        scroll_until_visible_loose(window, cx, &toggle_id);
         assert_absent_id(window, body, "full help starts collapsed");
         window.click(toggle, cx);
         window.render_frame(cx);
@@ -282,7 +282,7 @@ fn settings_help_details_expand_and_collapse_full_copy(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn settings_narrow_layout_keeps_controls_inside_the_window(cx: &mut TestAppContext) {
     let _fixture = Fixture::new(cx);
-    let (handle, view) = crate::harness::ui_helpers::open_shell_window_sized(cx, 390., 820.);
+    let (handle, view) = crate::harness::support::open_shell_window_sized(cx, 390., 820.);
     cx.update_window(handle.into(), |_, window, cx| {
         open_settings_from_menu(window, &view, cx);
         window.render_frame(cx);
@@ -322,7 +322,7 @@ fn settings_narrow_layout_keeps_controls_inside_the_window(cx: &mut TestAppConte
                 "{tab}: selected tab stays inside narrow viewport: {selected_tab:?} viewport={viewport:?}"
             );
             let element = ElementId::from(id);
-            scroll_until_visible(window, cx, &element);
+            scroll_until_visible_loose(window, cx, &element);
             let bounds = window.find(id).bounds();
             assert!(
                 bounds.left() >= gpui_kit::px(0.)
