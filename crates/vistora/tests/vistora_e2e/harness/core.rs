@@ -135,6 +135,32 @@ pub(crate) fn reset_serve(cx: &mut TestAppContext, view: &Entity<VistoraView>) {
     });
 }
 
+pub(crate) fn queue_stream_remux(
+    cx: &mut TestAppContext,
+    view: &Entity<VistoraView>,
+    kind: &str,
+    payload: &str,
+) {
+    cx.update(|cx| {
+        view.update(cx, |view, _| {
+            view.test_queue_stream_remux_result(kind, payload);
+        });
+    });
+}
+
+pub(crate) fn deliver_stream_remux(
+    cx: &mut TestAppContext,
+    view: &Entity<VistoraView>,
+    kind: &str,
+    payload: &str,
+) {
+    cx.update(|cx| {
+        view.update(cx, |view, _| {
+            view.test_deliver_pending_stream_remux_outcome(kind, payload);
+        });
+    });
+}
+
 pub(crate) fn assert_player_loading(
     window: &Window,
     view: &Entity<VistoraView>,
