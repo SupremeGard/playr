@@ -118,7 +118,7 @@ impl YtDlp {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) const fn with_limits(
         mut self,
         capture: Duration,

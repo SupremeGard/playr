@@ -513,11 +513,13 @@ mod test_override {
     }
 
     /// Thread-scoped handle that installs a test gate override on another thread.
+    #[cfg(unix)]
     #[derive(Clone)]
     pub(crate) struct TestVpnThread {
         status: Arc<Mutex<VpnGateStatus>>,
     }
 
+    #[cfg(unix)]
     impl TestVpnThread {
         pub(crate) fn enter(&self) {
             ACTIVE.with(|active| {
@@ -539,6 +541,7 @@ mod test_override {
             }
         }
 
+        #[cfg(unix)]
         pub(crate) fn thread(&self) -> TestVpnThread {
             TestVpnThread {
                 status: Arc::clone(&self.status),

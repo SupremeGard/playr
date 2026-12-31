@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(unix)]
 use tracing::debug;
@@ -61,6 +63,7 @@ fn random_hex() -> String {
     hex
 }
 
+#[cfg(not(windows))]
 fn ipc_token() -> String {
     let seq = IPC_ENDPOINT_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();

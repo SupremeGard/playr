@@ -1,12 +1,18 @@
 use std::io;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::process::Command;
+#[cfg(unix)]
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::error::Error;
 
 use super::commands::{Probe, YtDlp, parse_probe_urls};
-use super::output::{StderrMode, WaitPolicy, join_reader, run_child, run_spawned, run_streaming};
+use super::output::join_reader;
+#[cfg(unix)]
+use super::output::{StderrMode, WaitPolicy, run_child, run_spawned, run_streaming};
 use super::pump::{
     MAX_CAPTURED_STDERR, StderrPump, is_outdated, outdated_line, segment_is_outdated,
 };

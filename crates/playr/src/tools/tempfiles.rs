@@ -50,12 +50,15 @@ pub(super) fn create_unique_temp_dir(target: &Path) -> std::io::Result<PathBuf> 
     let mut last_error: Option<std::io::Error> = None;
     for _ in 0..16 {
         let path = next_provision_temp_path(target);
+        #[cfg(unix)]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt as _;
             builder.mode(0o700);
         }
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         match builder.create(&path) {
             Ok(()) => return Ok(path),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
