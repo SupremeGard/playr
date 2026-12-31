@@ -62,7 +62,7 @@ pub(crate) use paths::{
 pub(crate) use runtime::{
     ActiveStartOutcome, ActiveStartSubmission, CompletionReceiver, DownloadRuntime, EntryCleanup,
     PreparedShare, SeedStartFailure, SeedStartOutcome, SeedStartSubmission, ShareStartOutcome,
-    ShareStartSubmission, ShutdownWaiter, StartedShare,
+    ShareStartSubmission, ShutdownWaiter, StartedShare, TorrentBytesSource,
 };
 pub(crate) use storage::{load, save};
 pub(crate) use torrent_state::{
