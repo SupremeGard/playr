@@ -14,6 +14,7 @@ use gpui_kit::{
 use crate::motion;
 use crate::pages::player::{PlayerHandler, PlayerPresentation};
 use crate::state::player_ui_state::{PlayerCommand, PlayerMenuKind, PlayerMenuModel};
+use crate::theme::RADIUS_POPOVER_REMS;
 
 #[cfg(test)]
 use crate::state::player_ui_state::INFO_PANEL_TITLE;
@@ -227,7 +228,7 @@ fn panel_root(
         .w(placement.width)
         .max_h(placement.max_height)
         .overflow_y_scroll()
-        .rounded(rems(style::MENU_PANEL_RADIUS_REMS))
+        .rounded(rems(RADIUS_POPOVER_REMS))
         .bg(cx.theme().popover)
         .border_1()
         .border_color(cx.theme().border)
@@ -324,7 +325,7 @@ fn close_button(
         .justify_center()
         .size(rems(style::MENU_CLOSE_SIZE_REMS))
         .p_0()
-        .rounded(px(style::MENU_ROW_RADIUS_REMS * crate::theme::REM_BASE_PX))
+        .rounded(px(style::MENU_ROW_RADIUS_PX))
         .accessibility_label(aria_label)
         .on_click(move |_, window, cx| handler(PlayerCommand::CloseMenu, window, cx))
         .child(menu_icon(IconName::X, muted))
@@ -356,7 +357,7 @@ fn icon_button(spec: IconButtonSpec<'_>, cx: &App) -> AnyElement {
         .justify_center()
         .size(rems(style::MENU_ICON_BUTTON_SIZE_REMS))
         .p_0()
-        .rounded(px(style::MENU_ROW_RADIUS_REMS * crate::theme::REM_BASE_PX))
+        .rounded(px(style::MENU_ROW_RADIUS_PX))
         .border_1()
         .border_color(foreground.alpha(style::MENU_ICON_BUTTON_BORDER_ALPHA))
         .accessibility_label(aria_label.clone())
@@ -409,7 +410,7 @@ fn action_row(spec: ActionRowSpec<'_>, children: Vec<AnyElement>, cx: &App) -> A
         .flex_shrink_0()
         .justify_start()
         .p(rems(style::MENU_ROW_PADDING_REMS))
-        .rounded(px(style::MENU_ROW_RADIUS_REMS * crate::theme::REM_BASE_PX))
+        .rounded(px(style::MENU_ROW_RADIUS_PX))
         .text_size(rems(style::MENU_TEXT_REMS))
         .text_color(ink)
         .when(toggle, |this| this.toggled(selected))
@@ -1117,6 +1118,20 @@ mod tests {
                 PlayerCommand::ToggleSubtitles,
                 PlayerCommand::AdjustAudioDelay(0.05),
             ]
+        );
+    }
+
+    #[test]
+    fn player_menu_placement_constants_stay_unchanged() {
+        assert_eq!(style::MENU_WIDTH_PX, 300.0);
+        assert_eq!(style::MENU_MAX_HEIGHT_PX, 420.0);
+        assert_eq!(style::MENU_EDGE_PX, 16.0);
+        assert_eq!(style::MENU_TOP_PX, 8.0);
+        assert_eq!(style::MENU_GAP_PX, 8.0);
+        assert_eq!(style::MENU_ROW_RADIUS_PX, 8.0);
+        assert_eq!(
+            style::MENU_ROW_RADIUS_PX,
+            style::MENU_ROW_RADIUS_REMS * crate::theme::REM_BASE_PX
         );
     }
 

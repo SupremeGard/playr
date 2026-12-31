@@ -90,9 +90,17 @@ fn overlay_layout_stability_flow(window: &mut Window, view: &Entity<VistoraView>
     assert_eq!(element_bounds(window, "home-hero"), hero);
     let avatar = element_bounds(window, "header-profile-menu");
     let menu = element_bounds(window, "profile-menu-panel");
+    let viewport = window.viewport_size();
     assert!(
         menu.top() >= avatar.bottom() && (menu.right() - avatar.right()).abs() <= px(1.5),
         "profile menu anchors under the avatar: avatar={avatar:?} menu={menu:?}"
+    );
+    assert!(
+        menu.left() >= px(0.0)
+            && menu.top() >= px(0.0)
+            && menu.right() <= viewport.width
+            && menu.bottom() <= viewport.height,
+        "profile menu stays inside the viewport: menu={menu:?} viewport={viewport:?}"
     );
     window.press("escape", cx);
     window.render_frame(cx);
@@ -111,6 +119,13 @@ fn overlay_layout_stability_flow(window: &mut Window, view: &Entity<VistoraView>
             && (notifications.right() - avatar.right()).abs() <= px(1.5),
         "notifications anchor under the avatar: avatar={avatar:?} panel={notifications:?}"
     );
+    assert!(
+        notifications.left() >= px(0.0)
+            && notifications.top() >= px(0.0)
+            && notifications.right() <= viewport.width
+            && notifications.bottom() <= viewport.height,
+        "notifications panel stays inside the viewport: panel={notifications:?} viewport={viewport:?}"
+    );
     window.press("escape", cx);
     window.render_frame(cx);
 
@@ -124,6 +139,13 @@ fn overlay_layout_stability_flow(window: &mut Window, view: &Entity<VistoraView>
     assert!(
         panel.top() >= input.bottom() && panel.top() - input.bottom() <= px(24.),
         "search dropdown sits directly under the expanded field: input={input:?} panel={panel:?}"
+    );
+    assert!(
+        panel.left() >= px(0.0)
+            && panel.top() >= px(0.0)
+            && panel.right() <= viewport.width
+            && panel.bottom() <= viewport.height,
+        "search panel stays inside the viewport: panel={panel:?} viewport={viewport:?}"
     );
     window.press("escape", cx);
     window.render_frame(cx);

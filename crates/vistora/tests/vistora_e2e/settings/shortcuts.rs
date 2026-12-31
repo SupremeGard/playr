@@ -603,6 +603,19 @@ fn assert_player_shortcut_rebind_and_overlay(
         Some(true),
         "overlay focus moves to the panel"
     );
+    let panel_bounds = panel.bounds();
+    let viewport = window.viewport_size();
+    assert!(
+        panel_bounds.left() >= px(0.0)
+            && panel_bounds.top() >= px(0.0)
+            && panel_bounds.right() <= viewport.width
+            && panel_bounds.bottom() <= viewport.height,
+        "shortcuts overlay stays inside the viewport: panel={panel_bounds:?} viewport={viewport:?}"
+    );
+    assert!(
+        panel_bounds.size.width <= px(704.0) + px(0.5),
+        "shortcuts overlay keeps its 44rem max width: panel={panel_bounds:?}"
+    );
     let row_id = ElementId::from("shortcuts-overlay-row-toggle_play");
     assert!(
         window

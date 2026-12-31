@@ -18,6 +18,7 @@ use crate::player_backend::MenuPresentation;
 use crate::state::player_ui_state::{
     PlayerCommand, PlayerUiState, WHEEL_LINE_PX, duration_known, feedback_animation, format_clock,
 };
+use crate::theme::{PLAYER_OVERLAY_MAX_WIDTH_REMS, RADIUS_POPOVER_REMS};
 
 use super::player_controls::{control_bar, seek_preview_overlay};
 use super::player_menu_panel::menu_elements;
@@ -248,7 +249,7 @@ fn goto_time_panel(
         .max_w(rems(20.0))
         .gap_2()
         .p_4()
-        .rounded(rems(0.875))
+        .rounded(rems(RADIUS_POPOVER_REMS))
         .bg(cx.theme().popover)
         .border_1()
         .border_color(cx.theme().border)
@@ -553,7 +554,7 @@ fn capture_note_banner(state: &PlayerUiState, cx: &mut App) -> Option<AnyElement
             .id("player-capture-note")
             .role(role)
             .aria_label(message.clone())
-            .max_w(rems(60.0))
+            .max_w(rems(PLAYER_OVERLAY_MAX_WIDTH_REMS))
             .mx_3()
             .px_3()
             .py_1()

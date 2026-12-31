@@ -1195,6 +1195,46 @@ fn gpui_tracks_panel_with_subtitle_tracks_fits_narrow_window() {
 }
 
 #[test]
+fn gpui_menu_panel_geometry_stays_bounded_at_desktop_and_narrow_sizes() {
+    let mut cx = TestAppContext::single();
+    for (width, height) in [(1440.0, 900.0), (390.0, 800.0)] {
+        let harness = open_menu_window(
+            &mut cx,
+            tracks_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(width), px(height)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let viewport = window.viewport_size();
+            let chrome = harness
+                .chrome_bounds
+                .get()
+                .expect("chrome bounds recorded for open menu");
+            let panel = window.find("player-tracks-panel").bounds();
+            assert!(
+                panel.size.width <= px(300.0) + px(0.5),
+                "menu width stays at 300px at {width}x{height}; panel={panel:?}"
+            );
+            assert!(
+                panel.left() >= px(16.0) - px(0.5)
+                    && panel.right() <= viewport.width - px(16.0) + px(0.5),
+                "menu respects the 16px viewport edges at {width}x{height}; panel={panel:?} viewport={viewport:?}"
+            );
+            assert!(
+                panel.size.height <= px(420.0) + px(0.5),
+                "menu height stays at 420px at {width}x{height}; panel={panel:?}"
+            );
+            assert!(
+                panel.bottom() <= chrome.top() - px(7.0),
+                "menu stays above the measured chrome at {width}x{height}; panel={panel:?} chrome={chrome:?}"
+            );
+        })
+        .expect("menu panel geometry bounds test");
+    }
+}
+
+#[test]
 fn gpui_menu_rows_accept_keyboard_focus_and_enter_activation() {
     let mut cx = TestAppContext::single();
     let harness = open_menu_window(
@@ -1642,6 +1682,10 @@ fn gpui_goto_time_dialog_renders_input_error_and_emits_dialog_commands() {
         assert!(
             dialog.left() >= px(0.0) && dialog.right() <= viewport.width,
             "narrow goto dialog fits; dialog={dialog:?} viewport={viewport:?}"
+        );
+        assert!(
+            dialog.size.width <= px(320.0) + px(0.5),
+            "goto dialog keeps its 20rem max width; dialog={dialog:?}"
         );
     })
     .expect("render goto dialog empty narrow test");
