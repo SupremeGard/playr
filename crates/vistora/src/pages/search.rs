@@ -18,7 +18,7 @@ use crate::components::states::{error_state, loading_state};
 use crate::services::MediaRef;
 use crate::services::catalog_service::CatalogFilters;
 use crate::state::search_state::SearchState;
-use crate::theme::PAGE_PADDING_FIXED_REMS;
+use crate::theme::page_padding_rems;
 
 mod ready;
 
@@ -224,6 +224,7 @@ pub(crate) struct SearchRenderInputs<'a> {
     pub(crate) filters: CatalogFilters,
     pub(crate) watched_keys: &'a HashSet<String>,
     pub(crate) columns: usize,
+    pub(crate) viewport_width: f32,
     pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
     pub(crate) on_open: OpenHandler,
     pub(crate) on_toggle_watchlist: WatchlistHandler,
@@ -249,7 +250,12 @@ pub(crate) fn render(inputs: &SearchRenderInputs<'_>, cx: &mut App) -> impl Into
     let on_recent_search = &inputs.on_recent_search;
     let on_clear_recents = &inputs.on_clear_recents;
     let search_input = inputs.search_input;
-    let mut page = v_flex().gap_4().p(rems(PAGE_PADDING_FIXED_REMS));
+    let padding_rems = page_padding_rems(inputs.viewport_width);
+    let mut page = v_flex()
+        .gap_4()
+        .px(rems(padding_rems))
+        .pt(rems(1.5))
+        .pb(rems(1.5));
     let subtitle = matches!(state, SearchState::Idle)
         .then_some("Titles, streams, links, and local files — all in one place.");
     page = page.child(heading_with_optional_subtitle(

@@ -93,9 +93,6 @@ pub const PAGE_PADDING_TABLET_REMS: f32 = 2.;
 /// Horizontal page padding on phone windows, in rem.
 pub const PAGE_PADDING_NARROW_REMS: f32 = 1.;
 
-/// Fixed page frame padding on every side, in rem (matches `p_6`).
-pub const PAGE_PADDING_FIXED_REMS: f32 = 1.5;
-
 /// Base rem size in px (the theme's `font_size` default, used by pure
 /// layout math that shares the rem design scale).
 pub const REM_BASE_PX: f32 = 16.;
@@ -453,41 +450,19 @@ mod tests {
     #[test]
     fn responsive_padding_and_narrow_breakpoints_follow_design_scale() {
         assert_eq!(page_padding_rems(390.), PAGE_PADDING_NARROW_REMS);
+        assert_eq!(page_padding_rems(759.9), PAGE_PADDING_NARROW_REMS);
+        assert_eq!(page_padding_rems(760.), PAGE_PADDING_TABLET_REMS);
+        assert_eq!(page_padding_rems(1099.), PAGE_PADDING_TABLET_REMS);
+        assert_eq!(page_padding_rems(1100.), PAGE_PADDING_WIDE_REMS);
         assert_eq!(page_padding_rems(820.), PAGE_PADDING_TABLET_REMS);
         assert_eq!(page_padding_rems(1440.), PAGE_PADDING_WIDE_REMS);
+        assert_eq!(page_padding_rems(1280.) * REM_BASE_PX, 56.0);
+        assert_eq!(page_padding_rems(820.) * REM_BASE_PX, 32.0);
+        assert_eq!(page_padding_rems(390.) * REM_BASE_PX, 16.0);
         assert!(is_narrow(759.9));
         assert!(!is_narrow(760.));
         assert!((layout_row_panel_max_height_rems(696.) - 14.5).abs() < 0.001);
         assert_eq!(layout_row_panel_max_height_rems(-10.), 0.0);
-    }
-
-    #[test]
-    fn fixed_page_padding_matches_p6_at_base_and_zoom() {
-        use gpui_kit::{AbsoluteLength, Styled as _, div, rems};
-
-        let mut token = div().p(rems(PAGE_PADDING_FIXED_REMS));
-        let mut p6 = div().p_6();
-        let base_size = AbsoluteLength::Pixels(px(16.));
-        for font_px in [text_scale_font_px(100), text_scale_font_px(150)] {
-            let curve = px(font_px);
-            let token_style = token.style();
-            let p6_style = p6.style();
-            for (token_padding, p6_padding) in [
-                (token_style.padding.top, p6_style.padding.top),
-                (token_style.padding.right, p6_style.padding.right),
-                (token_style.padding.bottom, p6_style.padding.bottom),
-                (token_style.padding.left, p6_style.padding.left),
-            ] {
-                assert_eq!(
-                    token_padding
-                        .expect("fixed token sets padding")
-                        .to_pixels(base_size, curve),
-                    p6_padding
-                        .expect("p_6 sets padding")
-                        .to_pixels(base_size, curve),
-                );
-            }
-        }
     }
 
     #[test]

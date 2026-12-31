@@ -16,7 +16,7 @@ use crate::components::poster_card::{OpenHandler, WatchlistHandler, poster_card}
 use crate::components::states::empty_state;
 use crate::services::MediaRef;
 use crate::services::collections_service::{Collection, MoveDirection};
-use crate::theme::PAGE_PADDING_FIXED_REMS;
+use crate::theme::page_padding_rems;
 
 fn delete_panel(
     collection: &Collection,
@@ -317,6 +317,7 @@ pub(crate) struct CollectionRenderInputs<'a> {
     pub(crate) delete_target: Option<&'a str>,
     pub(crate) rename_input: &'a Entity<InputState>,
     pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
+    pub(crate) viewport_width: f32,
     pub(crate) on_open: OpenHandler,
     pub(crate) on_toggle_watchlist: WatchlistHandler,
     pub(crate) on_action: &'a CollectionActionHandler,
@@ -334,7 +335,12 @@ pub(crate) fn render(inputs: &CollectionRenderInputs<'_>, cx: &mut App) -> impl 
     let on_toggle_watchlist = &inputs.on_toggle_watchlist;
     let on_action = inputs.on_action;
     let back_label = inputs.back_label;
-    let mut page = v_flex().gap_4().p(rems(PAGE_PADDING_FIXED_REMS));
+    let padding_rems = page_padding_rems(inputs.viewport_width);
+    let mut page = v_flex()
+        .gap_4()
+        .px(rems(padding_rems))
+        .pt(rems(1.5))
+        .pb(rems(1.5));
     page = page.child(back_row(on_action, back_label));
     page = page.child(header_block(collection, members.len(), cx));
     let Some(collection) = collection else {

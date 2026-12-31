@@ -10,7 +10,7 @@ use crate::components::states::{LoadState, empty_state_with_icon, loading_state}
 use crate::services::stats_service::{ActivityBucket, StatsSnapshot, format_tracked_duration};
 use crate::services::text::plural;
 use crate::state::ui_copy::{TRACKED_PLAYS_LABEL, UNIQUE_TITLES_PLAYED_LABEL};
-use crate::theme::PAGE_PADDING_FIXED_REMS;
+use crate::theme::page_padding_rems;
 
 fn coverage_note(stats: &StatsSnapshot) -> String {
     if stats.tracked_entries == 0 && stats.untracked_entries > 0 {
@@ -371,8 +371,18 @@ fn yearly_section(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
     yearly_section
 }
 
-pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> impl IntoElement {
-    let mut page = v_flex().gap_4().p(rems(PAGE_PADDING_FIXED_REMS));
+pub(crate) fn render(
+    stats: &StatsSnapshot,
+    load: &LoadState,
+    viewport_width: f32,
+    cx: &mut App,
+) -> impl IntoElement {
+    let padding_rems = page_padding_rems(viewport_width);
+    let mut page = v_flex()
+        .gap_4()
+        .px(rems(padding_rems))
+        .pt(rems(1.5))
+        .pb(rems(1.5));
     page = page.child(heading_block(
         "YOUR ACTIVITY",
         "Statistics",

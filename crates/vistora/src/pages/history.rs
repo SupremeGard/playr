@@ -23,7 +23,7 @@ use crate::services::text::plural;
 use crate::state::ui_copy::{
     CONTINUE_WATCHING_LABEL, NOTHING_TO_CONTINUE_LABEL, TRACKED_PLAYS_LABEL, play_aria_label,
 };
-use crate::theme::PAGE_PADDING_FIXED_REMS;
+use crate::theme::page_padding_rems;
 
 mod featured;
 
@@ -323,6 +323,7 @@ pub(crate) struct HistoryRenderInputs<'a> {
     pub(crate) continue_only: bool,
     pub(crate) pool: &'a [&'a MediaRef],
     pub(crate) snapshot: &'a StatsSnapshot,
+    pub(crate) viewport_width: f32,
     pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
     pub(crate) on_open: OpenHandler,
     pub(crate) on_toggle_watchlist: WatchlistHandler,
@@ -339,11 +340,13 @@ pub(crate) fn render(inputs: &HistoryRenderInputs<'_>, cx: &mut App) -> impl Int
     let on_open = &inputs.on_open;
     let on_toggle_watchlist = &inputs.on_toggle_watchlist;
     let on_play = &inputs.on_play;
+    let padding_rems = page_padding_rems(inputs.viewport_width);
     let mut page = v_flex()
         .w_full()
         .min_w_0()
         .gap_4()
-        .p(rems(PAGE_PADDING_FIXED_REMS))
+        .px(rems(padding_rems))
+        .pt(rems(1.5))
         .pb(rems(4.0));
     page = page.child(if continue_only {
         heading_block(

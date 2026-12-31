@@ -780,7 +780,8 @@ mod ui {
     }
 
     impl Render for DownloadsHarness {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let viewport_width = window.viewport_size().width.as_f32();
             let actions = Rc::clone(&self.actions);
             let on_action: ActionHandler =
                 Rc::new(move |action, _, _| actions.borrow_mut().push(action));
@@ -805,6 +806,7 @@ mod ui {
                 download_limit_bps: 0,
                 upload_limit_bps: 0,
                 columns: 3,
+                viewport_width,
                 on_action,
             };
             div()
@@ -1065,5 +1067,30 @@ mod ui {
             );
         })
         .expect("render download badge");
+    }
+
+    #[gpui_kit::test]
+    fn downloads_page_uses_responsive_horizontal_padding(cx: &mut TestAppContext) {
+        use crate::theme::{REM_BASE_PX, page_padding_rems};
+
+        let (handle, _page) = DownloadsHarness::open(cx);
+        for viewport in [1440., 820., 390.] {
+            cx.simulate_window_resize(handle.into(), size(px(viewport), px(1000.)));
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let padding = px(page_padding_rems(viewport) * REM_BASE_PX);
+                let toolbar = window.find("downloads-toolbar").bounds();
+                assert!(
+                    (toolbar.left() - padding).abs() <= px(0.5),
+                    "toolbar left inset at {viewport}px: {toolbar:?} expected {padding:?}"
+                );
+                assert!(
+                    (toolbar.right() - (px(viewport) - padding)).abs() <= px(0.5),
+                    "toolbar right inset at {viewport}px: {toolbar:?} expected {:?}",
+                    px(viewport) - padding
+                );
+            })
+            .expect("render downloads padding");
+        }
     }
 }

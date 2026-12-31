@@ -54,47 +54,54 @@ fn player_html_path_is_unique_per_play() {
 }
 
 #[test]
-fn grid_columns_budgets_fixed_page_content_width() {
+fn grid_columns_budget_responsive_page_content_width() {
     use crate::components::poster_card::POSTER_WIDTH_REMS;
-    use crate::theme::{PAGE_PADDING_FIXED_REMS, REM_BASE_PX};
+    use crate::theme::{REM_BASE_PX, page_padding_rems};
 
     let columns = |viewport: f32| {
         grid_columns(
             gpui_kit::px(viewport),
             gpui_kit::px(REM_BASE_PX),
-            PAGE_PADDING_FIXED_REMS,
+            page_padding_rems(viewport),
             POSTER_WIDTH_REMS,
         )
     };
     assert_eq!(columns(1440.), 6);
-    assert_eq!(columns(1280.), 6);
+    assert_eq!(columns(1280.), 5);
+    assert_eq!(columns(1100.), 4);
+    assert_eq!(columns(1099.), 5);
     assert_eq!(columns(820.), 3);
     assert_eq!(columns(642.), 3);
-    assert_eq!(columns(641.), 2);
-    assert_eq!(columns(626.), 2);
+    assert_eq!(columns(641.), 3);
+    assert_eq!(columns(626.), 3);
+    assert_eq!(columns(625.), 2);
     assert_eq!(columns(600.), 2);
+    assert_eq!(columns(424.), 2);
+    assert_eq!(columns(423.), 1);
     assert_eq!(columns(390.), 1);
     assert_eq!(columns(200.), 1);
     assert_eq!(columns(2400.), 8);
 }
 
 #[test]
-fn search_compact_grid_fills_fixed_page_content_width() {
+fn search_compact_grid_fills_responsive_page_content_width() {
     use crate::components::poster_card::POSTER_WIDTH_COMPACT_REMS;
-    use crate::theme::{PAGE_PADDING_FIXED_REMS, REM_BASE_PX};
+    use crate::theme::{REM_BASE_PX, page_padding_rems};
 
     let columns = |viewport: f32| {
         grid_columns(
             gpui_kit::px(viewport),
             gpui_kit::px(REM_BASE_PX),
-            PAGE_PADDING_FIXED_REMS,
+            page_padding_rems(viewport),
             POSTER_WIDTH_COMPACT_REMS,
         )
     };
     assert_eq!(columns(390.), 2);
+    assert_eq!(columns(323.), 1);
     assert_eq!(columns(820.), 5);
-    assert_eq!(columns(1280.), 8);
+    assert_eq!(columns(1280.), 7);
     assert_eq!(columns(1440.), 8);
+    assert_eq!(columns(2400.), 8);
 }
 
 #[test]
@@ -122,14 +129,13 @@ fn grid_columns_follow_tv_shows_padding_and_compact_width() {
 }
 
 #[test]
-fn poster_grid_fits_content_at_base_and_zoom_150() {
+fn poster_grid_fits_responsive_content_at_base_and_zoom_150() {
     use crate::app_helpers::POSTER_GRID_GAP_REMS;
     use crate::components::poster_card::{POSTER_WIDTH_COMPACT_REMS, POSTER_WIDTH_REMS};
-    use crate::theme::{PAGE_PADDING_FIXED_REMS, REM_BASE_PX, is_narrow, page_padding_rems};
+    use crate::theme::{REM_BASE_PX, is_narrow, page_padding_rems};
 
     struct Case {
         viewport: f32,
-        padding_rems: f32,
         card_width_rems: f32,
     }
 
@@ -144,14 +150,13 @@ fn poster_grid_fits_content_at_base_and_zoom_150() {
 
     for rem in [REM_BASE_PX, 24.0] {
         for viewport in [390., 626., 820., 1280., 1440.] {
-            let fixed = Case {
+            let padding_rems = page_padding_rems(viewport);
+            let full = Case {
                 viewport,
-                padding_rems: PAGE_PADDING_FIXED_REMS,
                 card_width_rems: POSTER_WIDTH_REMS,
             };
             let search = Case {
                 viewport,
-                padding_rems: PAGE_PADDING_FIXED_REMS,
                 card_width_rems: POSTER_WIDTH_COMPACT_REMS,
             };
             let tv_card_width_rems = if is_narrow(viewport) {
@@ -161,17 +166,16 @@ fn poster_grid_fits_content_at_base_and_zoom_150() {
             };
             let tv = Case {
                 viewport,
-                padding_rems: page_padding_rems(viewport),
                 card_width_rems: tv_card_width_rems,
             };
-            for (label, case) in [("fixed", fixed), ("search", search), ("tv", tv)] {
+            for (label, case) in [("full", full), ("search", search), ("tv", tv)] {
                 let columns = grid_columns(
                     gpui_kit::px(case.viewport),
                     gpui_kit::px(rem),
-                    case.padding_rems,
+                    padding_rems,
                     case.card_width_rems,
                 );
-                let content = case.viewport - case.padding_rems * 2.0 * rem;
+                let content = case.viewport - padding_rems * 2.0 * rem;
                 let count = u8::try_from(columns).map_or(0.0, f32::from);
                 let row_width =
                     count * case.card_width_rems * rem + (count - 1.0) * POSTER_GRID_GAP_REMS * rem;

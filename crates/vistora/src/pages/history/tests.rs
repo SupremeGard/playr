@@ -214,7 +214,8 @@ mod ui {
     }
 
     impl Render for HistoryHarness {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let viewport_width = window.viewport_size().width.as_f32();
             let calls = Rc::clone(&self.calls);
             let on_open: OpenHandler = {
                 let calls = Rc::clone(&calls);
@@ -236,6 +237,7 @@ mod ui {
                 continue_only: false,
                 pool: &[],
                 snapshot: &self.snapshot,
+                viewport_width,
                 watchlisted: &watchlisted,
                 on_open,
                 on_toggle_watchlist,
@@ -329,5 +331,37 @@ mod ui {
             );
         })
         .expect("update_window failed");
+    }
+
+    #[gpui_kit::test]
+    fn history_page_uses_responsive_horizontal_padding(cx: &mut gpui_kit::TestAppContext) {
+        use crate::theme::{REM_BASE_PX, page_padding_rems};
+
+        init_theme(cx);
+        let calls = Rc::new(RefCell::new(Calls::default()));
+        let items = vec![named("Harbor Light", "movie", Some(54), Some(600), 3)];
+        let handle = cx.open_window(size(px(1440.), px(1000.)), |window, cx| {
+            let view = cx.new(|_| HistoryHarness::new(items, Rc::clone(&calls)));
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        for viewport in [1440., 820., 390.] {
+            cx.simulate_window_resize(handle.into(), size(px(viewport), px(1000.)));
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let padding = px(page_padding_rems(viewport) * REM_BASE_PX);
+                let section = window.find("history-section-tracked").bounds();
+                assert!(
+                    (section.left() - padding).abs() <= px(0.5),
+                    "history left inset at {viewport}px: {section:?} expected {padding:?}"
+                );
+                assert!(
+                    (section.right() - (px(viewport) - padding)).abs() <= px(0.5),
+                    "history right inset at {viewport}px: {section:?} expected {:?}",
+                    px(viewport) - padding
+                );
+            })
+            .expect("update_window failed");
+        }
     }
 }

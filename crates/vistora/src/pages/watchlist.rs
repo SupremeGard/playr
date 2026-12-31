@@ -17,7 +17,7 @@ use crate::components::states::empty_state_with_icon;
 use crate::services::MediaRef;
 use crate::services::text::plural;
 use crate::state::watchlist_state::WatchlistTab;
-use crate::theme::PAGE_PADDING_FIXED_REMS;
+use crate::theme::page_padding_rems;
 
 pub(crate) type SetTabHandler = Rc<dyn Fn(WatchlistTab, &mut Window, &mut App)>;
 
@@ -106,6 +106,7 @@ pub(crate) struct WatchlistRenderInputs<'a> {
     pub(crate) tab: WatchlistTab,
     pub(crate) on_set_tab: &'a SetTabHandler,
     pub(crate) columns: usize,
+    pub(crate) viewport_width: f32,
     pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
     pub(crate) on_open: OpenHandler,
     pub(crate) on_toggle_watchlist: WatchlistHandler,
@@ -121,7 +122,12 @@ pub(crate) fn render(inputs: &WatchlistRenderInputs<'_>, cx: &mut App) -> impl I
     let on_open = inputs.on_open.clone();
     let on_toggle_watchlist = inputs.on_toggle_watchlist.clone();
     let on_play = inputs.on_play.clone();
-    let mut page = v_flex().gap_4().p(rems(PAGE_PADDING_FIXED_REMS));
+    let padding_rems = page_padding_rems(inputs.viewport_width);
+    let mut page = v_flex()
+        .gap_4()
+        .px(rems(padding_rems))
+        .pt(rems(1.5))
+        .pb(rems(1.5));
     page = page.child(heading_block(
         "YOUR COLLECTION",
         "Watchlist",

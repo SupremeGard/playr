@@ -19,7 +19,7 @@ use crate::components::no_vpn::no_vpn_badge;
 use crate::components::states::empty_state_with_icon;
 use crate::services::downloads_service::{SeedingPolicy, ShareState};
 use crate::state::downloads_state::{DownloadEntry, ExportDialog, RemoveConfirm, ShareEntry};
-use crate::theme::PAGE_PADDING_FIXED_REMS;
+use crate::theme::page_padding_rems;
 
 mod cards;
 mod formatting;
@@ -83,13 +83,16 @@ pub(crate) struct DownloadsRenderInputs<'a> {
     pub(crate) download_limit_bps: u32,
     pub(crate) upload_limit_bps: u32,
     pub(crate) columns: usize,
+    pub(crate) viewport_width: f32,
     pub(crate) on_action: ActionHandler,
 }
 
 pub(crate) fn render(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
+    let padding_rems = page_padding_rems(inputs.viewport_width);
     let mut page = v_flex()
         .gap_3()
-        .p(rems(PAGE_PADDING_FIXED_REMS))
+        .px(rems(padding_rems))
+        .pt(rems(1.5))
         .pb(rems(4.0))
         .min_w_0();
     page = page.child(header(inputs, cx));

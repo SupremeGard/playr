@@ -31,7 +31,7 @@ use crate::services::history_service::HistoryItem;
 use crate::services::library_service::{ScanProgress, ScanReport};
 use crate::services::stats_service::StatsSnapshot;
 use crate::services::text::plural;
-use crate::theme::PAGE_PADDING_FIXED_REMS;
+use crate::theme::page_padding_rems;
 
 use duplicates::duplicates_section;
 use highlights::{highlights_and_sources_row, summary_cards_row};
@@ -131,6 +131,7 @@ pub(crate) struct LibraryRenderInputs<'a> {
     pub(crate) on_save_preset: &'a SavePresetHandler,
     pub(crate) on_delete_preset: &'a DeletePresetHandler,
     pub(crate) columns: usize,
+    pub(crate) viewport_width: f32,
     pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
     pub(crate) collection_summaries: &'a [CollectionSummary],
     pub(crate) collection_new_name_input: &'a Entity<InputState>,
@@ -150,7 +151,12 @@ fn library_header_sections(
     loading: bool,
     cx: &mut App,
 ) -> gpui_kit::Div {
-    let mut page = v_flex().gap_4().p(rems(PAGE_PADDING_FIXED_REMS));
+    let padding_rems = page_padding_rems(inputs.viewport_width);
+    let mut page = v_flex()
+        .gap_4()
+        .px(rems(padding_rems))
+        .pt(rems(1.5))
+        .pb(rems(1.5));
     page = page.child(heading_block(
         "YOUR MEDIA",
         "Local library",
