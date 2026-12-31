@@ -3,7 +3,7 @@
 Repository: `playr` (CLI + core library `playr` in `crates/playr`, desktop crate `vistora` in `crates/vistora` / binary `vistora`)
 Branch: `chore/maintainability-pass` (starting commit `66eb66d`)
 Plan: `temp/playr-production-readiness.md`, operating rules: `temp/START.md`
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 ## Decisions taken without approval (START.md safe choices)
 
@@ -1838,7 +1838,7 @@ require a VPN even when the opt-in is on. No new dependencies or `vendor/` edits
   `crates/playr/src/lib.rs` denies `unsafe` except narrow expects. No implementation,
   dependency, or `vendor/` change was made.
 
-## Verification and open failures (code HEAD `1f31d78`)
+## Verification and open failures (code HEAD `aec86d8`)
 
 ### Dependency advisory update (fixed by `fb68491`)
 
@@ -1913,6 +1913,77 @@ and `0 passed; 1 failed` after 3.11 s. After the fix it passed (`1 passed; 0 fai
 about 3.16 s. Existing
 `stop_and_cancel_during_initialize_have_distinct_partial_cleanup` and allow-no-VPN tests
 pass, including `allow_no_vpn_without_vpn_download_starts_unprotected_and_completes`.
+
+### VISTORA UI fixes and verification (code HEAD `aec86d8`, 2026-12-31)
+
+Commit `aec86d8` (`fix(vistora): repair header warnings and player overlays`) is on
+`chore/maintainability-pass`. The branch is 12 commits ahead of origin and not pushed. The
+working tree is clean except untracked `temp/`.
+
+- Header: the wordmark had a fixed 5.9rem width while the Fraunces content rendered wider,
+  so the orange accent bar and the right edge of the final A were clipped. The wordmark now
+  auto-sizes. The header layout measures real glyph and link widths through the window text
+  system, gives the nav a flexible slot with progressive compaction, and uses the explicit
+  viewport width. Tests cover 1280, 1440, and 1904 px widths, with and without the No VPN
+  badge, at 130% and 150% text scale, and link clickability. Pre-fix failures measured logo
+  width 94.5px against a 91px row, nav overflow of 102.5px at 1280px with 150% text scale
+  and the badge, and worse overflow at 820px.
+- Warning and status: the temporary error panel was an unbounded full-width empty state.
+  The status toast was an unconstrained nowrap pill that measured 2478px against a 390px
+  viewport. The warning is now a contained card of at most 34rem with wrapped copy, Try
+  Again, and a PLAY WITHOUT VPN action only for typed
+  `PlayerErrorAction::PlayWithoutVpn`. The typed action also removes copy-prefix coupling.
+  The toast is limited to 44rem and wraps up to 3 lines at narrow widths. The no-VPN action
+  opens an AlertDialog that explains IP exposure and policy. Cancel leaves the per-profile
+  `allow_torrents_without_vpn` setting off. Confirm enables the existing per-profile path,
+  shows the No VPN indicator, and retries manually. Automatic starts still require a VPN,
+  and VPN-loss stop behavior is unchanged.
+- Player overlays: GPUI Fast paints native video surfaces over the base GPUI tree. The
+  profile menu, GPUI player menus and backdrop, goto dialog, feedback banner, seek preview,
+  and error, buffering, and not-embeddable panels were plain base children and could render
+  under video. They now use deferred overlay layers with priorities. The profile avatar
+  tooltip is suppressed on the Player page and while the menu is open. The menu max-height
+  clamp no longer forces 120px when less space is available. Compact and desktop tests
+  cover video clip and control bounds. Pre-fix base-layer probes returned `Some(true)` where
+  a deferred layer requires `Some(false)`. The profile menu was invisible on the Player page
+  in a real Xvfb window before the fix and visible after.
+- Size-budget cleanup in `aec86d8` grouped parameters. `HeaderChromeInputs` carries the
+  window, `AllowNoVpnDialogCopy` carries dialog copy, `AvatarMenuState` carries menu state,
+  and the nav uses a derived id.
+- Real-window evidence is not committed: `/tmp/opencode/header-real/header-final.png`,
+  `/tmp/opencode/repro/header-1440.png` before the fix,
+  `/tmp/opencode/repro/96-player-profile.png`,
+  `/tmp/opencode/repro/96-opt.png`, and
+  `/tmp/opencode/repro/97-player-subtitle5.png`. Logs are
+  `/tmp/opencode/header-evidence.txt`, `/tmp/opencode/warning-evidence.txt`,
+  `/tmp/opencode/player-overlay-evidence.txt`,
+  `/tmp/opencode/ui-fixes-matrix/summary.md`, and
+  `/tmp/opencode/ui-fixes-final-matrix/summary.md`.
+- Verification: the full matrix first run on the pre-cleanup working tree passed 33 of 34
+  gates. The `size-budget.py` gate failed with 4 argument-count violations, fixed in the
+  cleanup inside `aec86d8`. The final VISTORA pass on the committed tree passed all 16
+  commands. Full matrix results: fmt clean; all 8 clippy variants pass with `-D warnings`
+  for `playr` all, no-default, frontend-api, and no-default+frontend-api, and for `vistora`
+  default, `vistora-tests`, `native-player`, and `native-player+vistora-tests`; `playr`
+  tests 708 lib, 117 CLI, and 7 doc; `playr` lib variants 650, 708, and 650; `vistora` docs
+  pass with `RUSTDOCFLAGS=-D warnings` in default and `native-player`; `cargo deny check`
+  passes advisories, bans, licenses, and sources; notices check passes; dependency
+  isolation leaks 0 crates across 2245 tree lines; architecture guard 761 files and 0
+  violations plus 40 self-tests; size budget 866 files and 6278 functions with 0 violations,
+  baseline 0 files and 3 functions, plus 27 self-tests; `git diff --check` clean; and
+  `cargo build -p vistora --locked` passes. Final VISTORA pass on `aec86d8`: fmt; size
+  budget 866 files and 6278 functions; 4 clippy variants; lib tests default 1650 passed and
+  1 ignored, `vistora-tests` 1950 passed and 1 ignored, `native-player` 1780 passed and 1
+  ignored, and `native-player+vistora-tests` 2081 passed and 1 ignored; `vistora_e2e` 97
+  passed in 382.72 seconds; `vistora_player_fallback` 1 passed; `vistora_embedded_open` 1
+  passed in default and 1 passed in `native-player`; build; `git diff --check`. Total 7561
+  tests passed, 0 failed, and 4 ignored.
+- Observed flake: the first `native-player,vistora-tests` lib run before cleanup aborted
+  with `SIGABRT` in the `gpui-fast` scheduler on the untouched
+  `app_downloads::tests::profile_switch_stops_unprotected_handles_and_isolates_opt_in`.
+  An isolated rerun passed 2081 tests with 0 failed and 1 ignored, and the final pass on
+  `aec86d8` passed clean. This is recorded alongside the existing observed flakes. No code
+  change addresses it.
 
 ### Matrix results
 
@@ -2055,7 +2126,12 @@ Live checks on the updated dependencies at `fb68491`:
   under Verification and open failures above. The one-off
   `quit_awaits_download_shutdown_and_saves_entries` test flake observed during the
   `1f31d78` matrix is recorded under Verification alongside the
-  `home_search_local_flow` flake. The dependency advisory update is fixed by `fb68491`
+  `home_search_local_flow` flake. VISTORA UI fixes are committed as `aec86d8` on
+  `chore/maintainability-pass`, 12 commits ahead of origin, not pushed, with a clean
+  working tree except untracked `temp/`. The header, warning and status, and player overlay
+  fixes, safety semantics, verification counts, observed `gpui-fast` scheduler flake, and
+  uncommitted real-window evidence paths are recorded under Verification above. The
+  dependency advisory update is fixed by `fb68491`
   (`zbus` 5.19.2 and 6.10.0, `zvariant` 5.15.2); `cargo deny check` passes advisories,
   bans, licenses, and sources with no warning, and `RUSTSEC-2026-0293` is the remaining
   dated advisory exception. The stage plan ends after Stage 5; remaining work is the open
