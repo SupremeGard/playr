@@ -15,7 +15,9 @@ use crate::components::poster_row::{
     EpisodeRailInputs, RailAction, RailInputs, RailVariant, episode_rail, rail, rail_id_from_title,
 };
 use crate::components::sidebar::SelectHandler;
-use crate::components::states::{empty_state, empty_state_with_icon, skeleton_dims, skeleton_row};
+use crate::components::states::{
+    SkeletonShape, empty_state, empty_state_with_icon, skeleton_dims, skeleton_row,
+};
 use crate::navigation::Page;
 use crate::services::MediaRef;
 use crate::state::home_state::HomeDerivations;
@@ -62,15 +64,24 @@ fn section_slug(title: &str) -> String {
         .to_string()
 }
 
-fn poster_skeleton_row(title: &str, narrow: bool, cx: &mut App) -> impl IntoElement {
-    let (count, width_rems) = skeleton_dims(narrow);
+fn skeleton_row_section(
+    title: &str,
+    shape: SkeletonShape,
+    narrow: bool,
+    cx: &mut App,
+) -> impl IntoElement {
+    let count = skeleton_dims(narrow).0;
     let id = format!("home-skeleton-{}", section_slug(title));
     v_flex()
         .id(id)
         .role(Role::Status)
         .aria_label(format!("Loading {title}"))
         .test_support()
-        .child(skeleton_row(title, count, width_rems, cx))
+        .child(skeleton_row(title, shape, count, narrow, cx))
+}
+
+fn poster_skeleton_row(title: &str, narrow: bool, cx: &mut App) -> impl IntoElement {
+    skeleton_row_section(title, SkeletonShape::Poster, narrow, cx)
 }
 
 pub(crate) struct ContinueWatchingInputs<'a> {
@@ -290,7 +301,13 @@ pub(crate) fn local_episodes_section(
             return None;
         }
         return Some(
-            poster_skeleton_row("Recently added episodes", inputs.narrow, cx).into_any_element(),
+            skeleton_row_section(
+                "Recently added episodes",
+                SkeletonShape::Episode,
+                inputs.narrow,
+                cx,
+            )
+            .into_any_element(),
         );
     }
     let see_all = rail_action(

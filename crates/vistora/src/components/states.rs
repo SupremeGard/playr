@@ -3,12 +3,14 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, rems,
 };
 
 use crate::components::controls::{panel, skeleton};
-use crate::components::episode_card::{EPISODE_WIDTH_NARROW_REMS, EPISODE_WIDTH_REMS};
+use crate::components::episode_card::{
+    EPISODE_HEIGHT_FACTOR, EPISODE_WIDTH_NARROW_REMS, EPISODE_WIDTH_REMS,
+};
 use crate::components::poster_card::{
     POSTER_HEIGHT_FACTOR, POSTER_WIDTH_COMPACT_REMS, POSTER_WIDTH_REMS,
 };
@@ -41,6 +43,35 @@ pub(crate) const SKELETON_POSTER_NARROW_REMS: f32 = POSTER_WIDTH_COMPACT_REMS;
 pub(crate) const SKELETON_WIDE_COUNT: usize = 4;
 pub(crate) const SKELETON_NARROW_COUNT: usize = 2;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SkeletonShape {
+    Poster,
+    Episode,
+}
+
+impl SkeletonShape {
+    #[must_use]
+    pub(crate) const fn width_rems(self, narrow: bool) -> f32 {
+        match self {
+            Self::Poster => skeleton_dims(narrow).1,
+            Self::Episode => episode_card_width_rems(narrow),
+        }
+    }
+
+    #[must_use]
+    const fn height_factor(self) -> f32 {
+        match self {
+            Self::Poster => POSTER_HEIGHT_FACTOR,
+            Self::Episode => EPISODE_HEIGHT_FACTOR,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn card_height_rems(self, card_width_rems: f32) -> f32 {
+        card_width_rems * self.height_factor()
+    }
+}
+
 #[must_use]
 pub(crate) const fn skeleton_dims(narrow: bool) -> (usize, f32) {
     if narrow {
@@ -59,10 +90,20 @@ pub(crate) const fn episode_card_width_rems(narrow: bool) -> f32 {
     }
 }
 
+pub(crate) fn skeleton_card(shape: SkeletonShape, narrow: bool, cx: &App) -> Div {
+    let card_width_rems = shape.width_rems(narrow);
+    skeleton(cx)
+        .w(rems(card_width_rems))
+        .h(rems(shape.card_height_rems(card_width_rems)))
+        .flex_shrink_0()
+        .rounded(rems(RADIUS_CARD_REMS))
+}
+
 pub(crate) fn skeleton_row(
     title: &str,
+    shape: SkeletonShape,
     count: usize,
-    card_width_rems: f32,
+    narrow: bool,
     cx: &mut App,
 ) -> impl IntoElement {
     v_flex()
@@ -81,14 +122,11 @@ pub(crate) fn skeleton_row(
                 .text_color(cx.theme().muted_foreground)
                 .child("Loading…"),
         )
-        .child(h_flex().gap_3().children((0..count).map(|_| {
-            skeleton(cx)
-                .w(gpui_kit::rems(card_width_rems))
-                .h(rems(card_width_rems * POSTER_HEIGHT_FACTOR))
-                .flex_shrink_0()
-                .rounded(rems(RADIUS_CARD_REMS))
-                .into_any_element()
-        })))
+        .child(
+            h_flex()
+                .gap_3()
+                .children((0..count).map(|_| skeleton_card(shape, narrow, cx).into_any_element())),
+        )
 }
 
 fn empty_panel(
@@ -189,9 +227,11 @@ mod tests {
 
     use super::{
         EPISODE_CARD_NARROW_REMS, EPISODE_CARD_WIDE_REMS, SKELETON_POSTER_NARROW_REMS,
-        SKELETON_POSTER_WIDE_REMS, episode_card_width_rems, skeleton_dims,
+        SKELETON_POSTER_WIDE_REMS, SkeletonShape, episode_card_width_rems, skeleton_dims,
     };
-    use crate::components::episode_card::{EPISODE_HEIGHT_FACTOR, EPISODE_WIDTH_REMS};
+    use crate::components::episode_card::{
+        EPISODE_HEIGHT_FACTOR, EPISODE_WIDTH_NARROW_REMS, EPISODE_WIDTH_REMS,
+    };
     use crate::components::poster_card::{
         POSTER_HEIGHT_FACTOR, POSTER_WIDTH_COMPACT_REMS, POSTER_WIDTH_REMS,
     };
@@ -220,6 +260,205 @@ mod tests {
         assert_eq!(episode_card_width_rems(false), EPISODE_WIDTH_REMS);
     }
 
+    #[test]
+    fn skeleton_shapes_pin_card_widths_and_aspects() {
+        for narrow in [false, true] {
+            let poster_width = SkeletonShape::Poster.width_rems(narrow);
+            let episode_width = SkeletonShape::Episode.width_rems(narrow);
+            assert_eq!(poster_width, skeleton_dims(narrow).1);
+            assert_eq!(
+                poster_width,
+                if narrow {
+                    POSTER_WIDTH_COMPACT_REMS
+                } else {
+                    POSTER_WIDTH_REMS
+                }
+            );
+            assert_eq!(episode_width, episode_card_width_rems(narrow));
+            assert_eq!(
+                episode_width,
+                if narrow {
+                    EPISODE_WIDTH_NARROW_REMS
+                } else {
+                    EPISODE_WIDTH_REMS
+                }
+            );
+            assert_eq!(
+                SkeletonShape::Poster.card_height_rems(poster_width),
+                poster_width * POSTER_HEIGHT_FACTOR,
+                "poster skeleton at {poster_width}rem keeps portrait height"
+            );
+            assert_eq!(
+                SkeletonShape::Poster.card_height_rems(poster_width) / poster_width,
+                1.5,
+                "poster skeleton at {poster_width}rem is 2:3"
+            );
+            assert_eq!(
+                SkeletonShape::Episode.card_height_rems(episode_width),
+                episode_width * EPISODE_HEIGHT_FACTOR,
+                "episode skeleton at {episode_width}rem uses landscape height"
+            );
+            assert_eq!(
+                SkeletonShape::Episode.card_height_rems(episode_width) / episode_width,
+                9.0 / 16.0,
+                "episode skeleton at {episode_width}rem is 16:9"
+            );
+            assert_ne!(
+                poster_width, episode_width,
+                "episode skeleton uses loaded EpisodeCard width"
+            );
+        }
+        assert_eq!(SkeletonShape::Poster.card_height_rems(11.875), 17.8125);
+        assert_eq!(SkeletonShape::Episode.card_height_rems(16.875), 9.492_187_5);
+        assert_eq!(SkeletonShape::Episode.card_height_rems(13.5), 7.593_75);
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    mod rendered_geometry {
+        use std::rc::Rc;
+
+        use gpui_kit::base::{Root, h_flex};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{
+            AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+            Render, Styled as _, TestAppContext, TestSupportExt as _, Window, px, size,
+        };
+
+        use super::super::{SkeletonShape, skeleton_card};
+        use crate::components::episode_card::{
+            EPISODE_HEIGHT_FACTOR, EPISODE_WIDTH_NARROW_REMS, EPISODE_WIDTH_REMS, EpisodeCard,
+        };
+        use crate::components::poster_card::{
+            OpenHandler, POSTER_HEIGHT_FACTOR, POSTER_WIDTH_COMPACT_REMS, POSTER_WIDTH_REMS,
+            WatchlistHandler,
+        };
+        use crate::services::MediaRef;
+
+        fn loaded_episode(id: &str, title: &str, width_rems: f32) -> EpisodeCard {
+            let media = MediaRef {
+                id: id.to_string(),
+                title: title.to_string(),
+                ..MediaRef::default()
+            };
+            let open: OpenHandler = Rc::new(|_, _, _| {});
+            let watchlist: WatchlistHandler = Rc::new(|_, _, _| {});
+            EpisodeCard::new(media, false, open, watchlist).with_width_rems(width_rems)
+        }
+
+        struct SkeletonShapeHarness;
+
+        impl Render for SkeletonShapeHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                h_flex()
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        skeleton_card(SkeletonShape::Poster, false, cx)
+                            .id("skeleton-poster-wide")
+                            .test_support(),
+                    )
+                    .child(
+                        skeleton_card(SkeletonShape::Episode, false, cx)
+                            .id("skeleton-episode-wide")
+                            .test_support(),
+                    )
+                    .child(loaded_episode(
+                        "loaded-wide",
+                        "Loaded Wide",
+                        EPISODE_WIDTH_REMS,
+                    ))
+                    .child(
+                        skeleton_card(SkeletonShape::Poster, true, cx)
+                            .id("skeleton-poster-narrow")
+                            .test_support(),
+                    )
+                    .child(
+                        skeleton_card(SkeletonShape::Episode, true, cx)
+                            .id("skeleton-episode-narrow")
+                            .test_support(),
+                    )
+                    .child(loaded_episode(
+                        "loaded-narrow",
+                        "Loaded Narrow",
+                        EPISODE_WIDTH_NARROW_REMS,
+                    ))
+            }
+        }
+
+        #[gpui_kit::test]
+        fn skeleton_cards_match_poster_and_loaded_episode_dimensions(cx: &mut TestAppContext) {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::theme::apply(cx);
+            });
+            let handle = cx.open_window(size(px(1500.), px(700.)), |window, cx| {
+                let view = cx.new(|_| SkeletonShapeHarness);
+                Root::new(view, window, cx)
+            });
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let rem = window.rem_size().as_f32();
+                for (id, width_rems, factor) in [
+                    (
+                        "skeleton-poster-wide",
+                        POSTER_WIDTH_REMS,
+                        POSTER_HEIGHT_FACTOR,
+                    ),
+                    (
+                        "skeleton-poster-narrow",
+                        POSTER_WIDTH_COMPACT_REMS,
+                        POSTER_HEIGHT_FACTOR,
+                    ),
+                ] {
+                    let bounds = window.find(id).bounds();
+                    let width = bounds.size.width.as_f32();
+                    let height = bounds.size.height.as_f32();
+                    assert!(
+                        (width - width_rems * rem).abs() < 0.5,
+                        "{id} width {width} matches {width_rems}rem"
+                    );
+                    assert!(
+                        (height - width * factor).abs() < 0.5,
+                        "{id} height {height} matches width * {factor}"
+                    );
+                }
+                for (skeleton_id, card_id, width_rems) in [
+                    (
+                        "skeleton-episode-wide",
+                        "episode-card-loaded-wide",
+                        EPISODE_WIDTH_REMS,
+                    ),
+                    (
+                        "skeleton-episode-narrow",
+                        "episode-card-loaded-narrow",
+                        EPISODE_WIDTH_NARROW_REMS,
+                    ),
+                ] {
+                    let skeleton = window.find(skeleton_id).bounds();
+                    let loaded = window.find(card_id).bounds();
+                    let skeleton_width = skeleton.size.width.as_f32();
+                    let skeleton_height = skeleton.size.height.as_f32();
+                    let loaded_width = loaded.size.width.as_f32();
+                    assert!(
+                        (loaded_width - width_rems * rem).abs() < 0.5,
+                        "{card_id} width {loaded_width} matches loaded EpisodeCard width {width_rems}rem"
+                    );
+                    assert!(
+                        (skeleton_width - loaded_width).abs() < 0.5,
+                        "{skeleton_id} width {skeleton_width} matches loaded EpisodeCard width {loaded_width}"
+                    );
+                    assert!(
+                        (skeleton_height - loaded_width * EPISODE_HEIGHT_FACTOR).abs() < 0.5,
+                        "{skeleton_id} height {skeleton_height} matches loaded EpisodeCard artwork height {}",
+                        loaded_width * EPISODE_HEIGHT_FACTOR
+                    );
+                }
+            })
+            .expect("render skeleton shapes");
+        }
+    }
+
     #[cfg(feature = "vistora-tests")]
     #[gpui_kit::test]
     fn state_helpers_construct_with_theme(cx: &mut gpui_kit::TestAppContext) {
@@ -227,7 +466,8 @@ mod tests {
             gpui_kit::init(app);
             crate::theme::apply(app);
             {
-                let _skeleton = super::skeleton_row("Trending now", 4, 11.875, app);
+                let _skeleton =
+                    super::skeleton_row("Trending now", SkeletonShape::Poster, 4, false, app);
             }
             {
                 let _loading = super::loading_state("titles", app);

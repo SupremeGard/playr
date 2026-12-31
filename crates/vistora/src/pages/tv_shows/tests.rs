@@ -37,16 +37,20 @@ fn series_slug_is_stable_and_domain_derived() {
 mod recent_episodes_rail_tests {
     use std::rc::Rc;
 
-    use gpui_kit::base::Root;
+    use gpui_kit::base::{Root, h_flex, v_flex};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
-        TestAppContext, Window, div, px, size,
+        AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        Styled as _, TestAppContext, TestSupportExt as _, Window, div, px, size,
     };
 
     use super::super::inputs::TvCardHandlers;
     use super::super::rails::recent_episodes_rail;
+    use crate::components::episode_card::{
+        EPISODE_HEIGHT_FACTOR, EPISODE_WIDTH_NARROW_REMS, EPISODE_WIDTH_REMS, EpisodeCard,
+    };
     use crate::components::poster_card::{OpenHandler, PlayHandler, WatchlistHandler};
+    use crate::components::states::{SkeletonShape, skeleton_dims, skeleton_row};
     use crate::services::{MediaKind, MediaRef};
 
     struct RecentEpisodesHarness {
@@ -103,6 +107,108 @@ mod recent_episodes_rail_tests {
             );
         })
         .expect("update_window failed");
+    }
+
+    struct RecentEpisodesShapeHarness {
+        narrow: bool,
+    }
+
+    fn loaded_episode_card(id: &str, title: &str, width_rems: f32) -> EpisodeCard {
+        let media = MediaRef {
+            id: id.to_string(),
+            title: title.to_string(),
+            ..MediaRef::default()
+        };
+        let open: OpenHandler = Rc::new(|_, _, _| {});
+        let watchlist: WatchlistHandler = Rc::new(|_, _, _| {});
+        EpisodeCard::new(media, false, open, watchlist).with_width_rems(width_rems)
+    }
+
+    impl Render for RecentEpisodesShapeHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let watchlisted = |_id: &str| false;
+            let on_open: OpenHandler = Rc::new(|_, _, _| {});
+            let on_toggle_watchlist: WatchlistHandler = Rc::new(|_, _, _| {});
+            let on_play: PlayHandler = Rc::new(|_, _, _| {});
+            let handlers = TvCardHandlers {
+                columns: 4,
+                watchlisted: &watchlisted,
+                on_open: &on_open,
+                on_toggle_watchlist: &on_toggle_watchlist,
+                on_play: &on_play,
+            };
+            let width_rems = if self.narrow {
+                EPISODE_WIDTH_NARROW_REMS
+            } else {
+                EPISODE_WIDTH_REMS
+            };
+            h_flex()
+                .items_start()
+                .gap_4()
+                .child(
+                    v_flex()
+                        .id("tv-episode-skeleton-actual")
+                        .test_support()
+                        .children(recent_episodes_rail(&[], true, self.narrow, &handlers, cx)),
+                )
+                .child(
+                    v_flex()
+                        .id("tv-episode-chrome-reference")
+                        .test_support()
+                        .child(skeleton_row(
+                            "Recently added episodes",
+                            SkeletonShape::Episode,
+                            0,
+                            self.narrow,
+                            cx,
+                        )),
+                )
+                .child(loaded_episode_card(
+                    "tv-loaded-episode",
+                    "Loaded Episode",
+                    width_rems,
+                ))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn recent_episodes_loading_skeleton_matches_loaded_episode_dimensions(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        for narrow in [false, true] {
+            let handle = cx.open_window(size(px(1800.), px(700.)), |window, cx| {
+                let view = cx.new(|_| RecentEpisodesShapeHarness { narrow });
+                Root::new(view, window, cx)
+            });
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let rem = window.rem_size().as_f32();
+                let actual = window.find("tv-episode-skeleton-actual").bounds();
+                let chrome = window.find("tv-episode-chrome-reference").bounds();
+                let loaded = window.find("episode-card-tv-loaded-episode").bounds();
+                let count = f32::from(
+                    u8::try_from(skeleton_dims(narrow).0).expect("skeleton card count fits u8"),
+                );
+                let gap = 0.75 * rem;
+                let loaded_width = loaded.size.width.as_f32();
+                let expected_row_width = count * loaded_width + (count - 1.0) * gap;
+                assert!(
+                    (actual.size.width.as_f32() - expected_row_width).abs() < 1.0,
+                    "TV episode skeleton row width {} matches {count} loaded EpisodeCards ({loaded_width}px) and gaps ({expected_row_width}px)",
+                    actual.size.width.as_f32()
+                );
+                let card_height = actual.size.height.as_f32() - chrome.size.height.as_f32();
+                let expected_height = loaded_width * EPISODE_HEIGHT_FACTOR;
+                assert!(
+                    (card_height - expected_height).abs() < 1.0,
+                    "TV episode skeleton card height {card_height} matches loaded EpisodeCard artwork height {expected_height}"
+                );
+            })
+            .expect("render TV episode skeleton shape");
+        }
     }
 
     #[gpui_kit::test]

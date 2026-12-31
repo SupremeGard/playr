@@ -8,13 +8,12 @@ use gpui_kit::{
 
 use super::inputs::TvCardHandlers;
 use super::local::tv_rows;
-use crate::components::controls::skeleton;
 use crate::components::poster_card::{OpenHandler, WatchlistHandler};
 use crate::components::poster_row::{
     EpisodeRailInputs, RAIL_SECTION_GAP_REMS, RailInputs, RailVariant, episode_rail, rail,
     rail_heading, rail_note,
 };
-use crate::components::states::{skeleton_dims, skeleton_row};
+use crate::components::states::{SkeletonShape, skeleton_card, skeleton_dims, skeleton_row};
 use crate::services::MediaRef;
 use crate::services::episode_label::episode_coords;
 use crate::services::library_service::recently_added_top;
@@ -38,7 +37,7 @@ pub(super) fn section_heading(id: &str, title: &str, cx: &App) -> AnyElement {
 }
 
 fn skeleton_section(id: &str, title: &str, narrow: bool, cx: &mut App) -> AnyElement {
-    let (count, width_rems) = skeleton_dims(narrow);
+    let count = skeleton_dims(narrow).0;
     v_flex()
         .id(id.to_string())
         .role(Role::Status)
@@ -54,13 +53,9 @@ fn skeleton_section(id: &str, title: &str, narrow: bool, cx: &mut App) -> AnyEle
                 .text_color(cx.theme().muted_foreground)
                 .child("Loading…"),
         )
-        .child(h_flex().gap_3().children((0..count).map(|_| {
-            skeleton(cx)
-                .w(rems(width_rems))
-                .h(rems(width_rems * 1.5))
-                .flex_shrink_0()
-                .into_any_element()
-        })))
+        .child(h_flex().gap_3().children(
+            (0..count).map(|_| skeleton_card(SkeletonShape::Poster, narrow, cx).into_any_element()),
+        ))
         .into_any_element()
 }
 
@@ -153,7 +148,7 @@ pub(super) fn recent_episodes_rail(
         .collect();
     if recent.is_empty() {
         if loading {
-            let (count, width_rems) = skeleton_dims(narrow);
+            let count = skeleton_dims(narrow).0;
             return Some(
                 div()
                     .id("tv-shows-skeleton-recent-episodes")
@@ -162,8 +157,9 @@ pub(super) fn recent_episodes_rail(
                     .test_support()
                     .child(skeleton_row(
                         "Recently added episodes",
+                        SkeletonShape::Episode,
                         count,
-                        width_rems,
+                        narrow,
                         cx,
                     ))
                     .into_any_element(),
