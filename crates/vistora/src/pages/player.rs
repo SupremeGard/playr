@@ -8,7 +8,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Bounds, Entity, InteractiveElement as _,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Entity, Global, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, Role, Size,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas, deferred,
     div, px, rems,
@@ -73,7 +73,7 @@ pub(crate) struct AudioEffectsInputs {
 pub(crate) struct PlayerPresentation {
     pub(crate) backdrop: VideoBackdrop,
     pub(crate) control_density: PlayerControlDensity,
-    pub(crate) no_vpn: bool,
+    pub(crate) no_vpn: PlayerNoVpnIndicator,
     pub(crate) chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) page_height: Rc<Cell<Option<Pixels>>>,
     pub(crate) seek_bar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -84,6 +84,7 @@ pub(crate) struct PlayerPresentation {
     pub(crate) video_filter_input: Option<Entity<InputState>>,
     pub(crate) audio_effects_inputs: Option<AudioEffectsInputs>,
     pub(crate) goto_time_input: Option<Entity<InputState>>,
+    pub(crate) menu_trigger_bounds: PlayerMenuTriggerBounds,
 }
 
 pub(crate) fn render(
@@ -138,12 +139,51 @@ pub(crate) fn render(
             }
         }
     }
+    if presentation.no_vpn == PlayerNoVpnIndicator::Overlay
+        && presentation.menu == MenuPresentation::GpuiPanel
+    {
+        page = page.child(player_no_vpn_overlay(cx));
+    }
     if state.goto_time_open
         && let Some(dialog) = goto_time_dialog(state, &on_command, &presentation, cx)
     {
         page = page.child(dialog);
     }
     page
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PlayerNoVpnIndicator {
+    Hidden,
+    Header,
+    Overlay,
+}
+
+pub(crate) const fn player_no_vpn_indicator(
+    no_vpn_visible: bool,
+    header_visible: bool,
+) -> PlayerNoVpnIndicator {
+    if !no_vpn_visible {
+        PlayerNoVpnIndicator::Hidden
+    } else if header_visible {
+        PlayerNoVpnIndicator::Header
+    } else {
+        PlayerNoVpnIndicator::Overlay
+    }
+}
+
+fn player_no_vpn_overlay(cx: &mut App) -> AnyElement {
+    div()
+        .absolute()
+        .top(rems(0.75))
+        .left(rems(0.75))
+        .flex_none()
+        .child(crate::components::no_vpn::no_vpn_badge(
+            "player-no-vpn",
+            Role::Status,
+            cx,
+        ))
+        .into_any_element()
 }
 
 fn goto_time_hint(state: &PlayerUiState) -> String {
@@ -324,6 +364,54 @@ fn feedback_banner(state: &PlayerUiState, cx: &mut App) -> Option<AnyElement> {
         .with_priority(1)
         .into_any_element(),
     )
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PlayerMenuTriggerBounds {
+    tracks: Rc<Cell<Option<Bounds<Pixels>>>>,
+    options: Rc<Cell<Option<Bounds<Pixels>>>>,
+    chapters: Rc<Cell<Option<Bounds<Pixels>>>>,
+    video: Rc<Cell<Option<Bounds<Pixels>>>>,
+    audio_effects: Rc<Cell<Option<Bounds<Pixels>>>>,
+    info: Rc<Cell<Option<Bounds<Pixels>>>>,
+    bookmarks: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Global for PlayerMenuTriggerBounds {}
+
+impl PlayerMenuTriggerBounds {
+    pub(crate) fn for_menu(
+        &self,
+        menu: crate::state::player_ui_state::PlayerMenu,
+    ) -> Rc<Cell<Option<Bounds<Pixels>>>> {
+        self.for_kind(menu.into())
+    }
+
+    pub(crate) fn anchor_center_x(
+        &self,
+        menu: crate::state::player_ui_state::PlayerMenu,
+    ) -> Option<f32> {
+        self.for_menu(menu)
+            .get()
+            .map(|bounds| bounds.center().x.as_f32())
+    }
+
+    pub(crate) fn for_kind(
+        &self,
+        kind: crate::state::player_ui_state::PlayerMenuKind,
+    ) -> Rc<Cell<Option<Bounds<Pixels>>>> {
+        use crate::state::player_ui_state::PlayerMenuKind;
+        match kind {
+            PlayerMenuKind::Tracks => &self.tracks,
+            PlayerMenuKind::Options => &self.options,
+            PlayerMenuKind::Chapters => &self.chapters,
+            PlayerMenuKind::Video => &self.video,
+            PlayerMenuKind::AudioEffects => &self.audio_effects,
+            PlayerMenuKind::Info => &self.info,
+            PlayerMenuKind::Bookmarks => &self.bookmarks,
+        }
+        .clone()
+    }
 }
 
 fn page_height_probe(page_height: Rc<Cell<Option<Pixels>>>) -> impl IntoElement {

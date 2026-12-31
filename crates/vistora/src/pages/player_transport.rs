@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{StyledExt as _, h_flex};
 use gpui_kit::component::ActiveTheme as _;
@@ -6,8 +9,8 @@ use gpui_kit::component::Selectable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rems,
+    AnyElement, App, Bounds, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Pixels, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rems,
 };
 
 use crate::state::player_ui_state::{
@@ -16,7 +19,7 @@ use crate::state::player_ui_state::{
     format_speed_label, play_pause_label, seek_controls_enabled,
 };
 
-use crate::pages::player::{PlayerControlDensity, PlayerHandler};
+use crate::pages::player::{PlayerControlDensity, PlayerHandler, PlayerMenuTriggerBounds};
 use crate::pages::player_seek::{volume_icon, volume_slider};
 use crate::theme::HIT_TARGET_MIN_PX;
 
@@ -28,6 +31,21 @@ fn hit_target_size(button: Button) -> Button {
     button
         .min_w(px(HIT_TARGET_MIN_PX))
         .min_h(px(HIT_TARGET_MIN_PX))
+}
+
+fn measured_menu_trigger(bounds: Rc<Cell<Option<Bounds<Pixels>>>>, button: Button) -> AnyElement {
+    div()
+        .flex_none()
+        .on_children_prepainted(move |children, window, _cx| {
+            if let Some(trigger_bounds) = children.first().copied()
+                && bounds.get() != Some(trigger_bounds)
+            {
+                bounds.set(Some(trigger_bounds));
+                window.request_animation_frame();
+            }
+        })
+        .child(button)
+        .into_any_element()
 }
 
 fn middle_slot(
@@ -608,24 +626,46 @@ fn speed_control_button(
 fn menu_toggle_controls(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
+    trigger_bounds: &PlayerMenuTriggerBounds,
     cx: &mut App,
 ) -> Vec<AnyElement> {
-    let mut controls = vec![tracks_toggle_button(state, on_command).into_any_element()];
+    let mut controls = vec![measured_menu_trigger(
+        trigger_bounds.for_menu(PlayerMenu::Tracks),
+        tracks_toggle_button(state, on_command),
+    )];
     if state.audio_effects_available() {
-        controls.push(audio_effects_toggle_button(state, on_command).into_any_element());
+        controls.push(measured_menu_trigger(
+            trigger_bounds.for_menu(PlayerMenu::AudioEffects),
+            audio_effects_toggle_button(state, on_command),
+        ));
     }
     if state.video_adjust_available {
-        controls.push(video_toggle_button(state, on_command).into_any_element());
+        controls.push(measured_menu_trigger(
+            trigger_bounds.for_menu(PlayerMenu::Video),
+            video_toggle_button(state, on_command),
+        ));
     }
     if state.bookmarks_available && state.can_embed {
-        controls.push(bookmarks_toggle_button(state, on_command).into_any_element());
+        controls.push(measured_menu_trigger(
+            trigger_bounds.for_menu(PlayerMenu::Bookmarks),
+            bookmarks_toggle_button(state, on_command),
+        ));
     }
-    controls.push(options_toggle_button(state, on_command).into_any_element());
+    controls.push(measured_menu_trigger(
+        trigger_bounds.for_menu(PlayerMenu::Options),
+        options_toggle_button(state, on_command),
+    ));
     if state.media_info_available {
-        controls.push(info_toggle_button(state, on_command).into_any_element());
+        controls.push(measured_menu_trigger(
+            trigger_bounds.for_menu(PlayerMenu::Info),
+            info_toggle_button(state, on_command),
+        ));
     }
     if !state.chapters.is_empty() {
-        controls.push(chapters_toggle_button(state, on_command).into_any_element());
+        controls.push(measured_menu_trigger(
+            trigger_bounds.for_menu(PlayerMenu::Chapters),
+            chapters_toggle_button(state, on_command),
+        ));
     }
     if let Some(button) = screenshot_button(state, on_command) {
         controls.push(button);
@@ -646,6 +686,7 @@ pub(crate) fn right_controls(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
     control_density: PlayerControlDensity,
+    trigger_bounds: &PlayerMenuTriggerBounds,
     cx: &mut App,
 ) -> impl IntoElement {
     let transport_enabled = state.can_embed;
@@ -654,7 +695,7 @@ pub(crate) fn right_controls(
     let external_handler = on_command.clone();
     let fullscreen_handler = on_command.clone();
     let mut controls = vec![speed_control_button(state, on_command, cx)];
-    controls.extend(menu_toggle_controls(state, on_command, cx));
+    controls.extend(menu_toggle_controls(state, on_command, trigger_bounds, cx));
     let mute_label = if state.muted { "Unmute" } else { "Mute" };
     controls.push(
         hit_target(

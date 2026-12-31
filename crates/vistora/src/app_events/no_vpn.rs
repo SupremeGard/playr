@@ -111,6 +111,52 @@ fn render_frames(harness: &ShellHarness, cx: &mut TestAppContext) {
     .expect("render frames");
 }
 
+fn assert_fullscreen_no_vpn_overlay(harness: &ShellHarness, cx: &mut TestAppContext) {
+    let previous_capabilities =
+        cx.update(|cx| harness.view.read(cx).player_ctl.backend.capabilities());
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.player_ctl
+                .backend
+                .test_set_capabilities(crate::player_backend::BackendCapabilities::native());
+            view.player_ctl.player_fullscreen = true;
+            view.player_ctl.fullscreen_set_at = None;
+            cx.notify();
+        });
+    });
+    render_frames(harness, cx);
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            !badge_visible(window, HEADER_BADGE_ID),
+            "fullscreen hides the shell header indicator"
+        );
+        let visible_player_badges = window
+            .find_all("player-no-vpn")
+            .into_iter()
+            .filter(ElementSnapshot::visible)
+            .count();
+        assert_eq!(
+            visible_player_badges, 1,
+            "fullscreen shows one player No VPN overlay indicator"
+        );
+        let badge = window.find("player-no-vpn");
+        assert_eq!(badge.role(), Some(Role::Status));
+        assert_eq!(badge.label(), Some(NO_VPN_ACCESSIBLE_LABEL));
+    })
+    .expect("assert fullscreen player badge");
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.player_ctl
+                .backend
+                .test_set_capabilities(previous_capabilities);
+            view.player_ctl.player_fullscreen = false;
+            cx.notify();
+        });
+    });
+    render_frames(harness, cx);
+}
+
 fn settle_dialog_close(harness: &ShellHarness, cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(harness.handle.into(), |_, window, cx| {
@@ -974,11 +1020,14 @@ fn player_chrome_shows_no_vpn_badge_for_unprotected_served_playback_and_clears(
     cx.update_window(harness.handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(badge_visible(window, HEADER_BADGE_ID));
-        let badge = window.find("player-no-vpn");
-        assert!(badge.visible(), "player control bar shows No VPN");
-        assert_eq!(badge.label(), Some(NO_VPN_ACCESSIBLE_LABEL));
+        let header_badge = window.find(HEADER_BADGE_ID);
+        assert_eq!(header_badge.label(), Some(NO_VPN_ACCESSIBLE_LABEL));
+        assert!(
+            !badge_visible(window, "player-no-vpn"),
+            "normal player chrome must not duplicate the header No VPN badge"
+        );
     })
-    .expect("assert player badge");
+    .expect("assert header badge");
     cx.update(|cx| {
         let view = harness.view.read(cx);
         assert!(view.test_served_session_live());
@@ -988,6 +1037,8 @@ fn player_chrome_shows_no_vpn_badge_for_unprotected_served_playback_and_clears(
         );
         assert_eq!(view.page, Page::Player);
     });
+
+    assert_fullscreen_no_vpn_overlay(&harness, cx);
 
     cx.update(|cx| {
         harness.view.update(cx, VistoraView::close_player);

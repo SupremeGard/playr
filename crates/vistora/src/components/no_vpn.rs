@@ -6,8 +6,7 @@ use gpui_kit::{
 };
 
 pub(crate) const NO_VPN_TEXT: &str = "No VPN";
-pub(crate) const NO_VPN_ACCESSIBLE_LABEL: &str =
-    "No VPN — torrent traffic is not using a VPN; other people can see your IP address";
+pub(crate) const NO_VPN_ACCESSIBLE_LABEL: &str = NO_VPN_TEXT;
 pub(crate) const NO_VPN_BADGE_WIDTH_REMS: f32 = 3.875;
 
 pub(crate) fn no_vpn_badge(

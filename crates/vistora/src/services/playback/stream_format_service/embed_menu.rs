@@ -97,6 +97,7 @@ pub(super) const MENU_SCRIPT: &str = r"function createPlayerMenu() {
     var menuKey = '';
     var menuChapterKey = '';
     var menuSeq = 0;
+    var menuAnchorCenter = null;
     var menuEvents = [];
     var MENU_ICON_PATHS = { check: ['M5 13l4 4L19 7'] };
     function queueMenuAction(action) {
@@ -286,6 +287,21 @@ pub(super) const MENU_SCRIPT: &str = r"function createPlayerMenu() {
       }
       applyChapterCurrent(model, chapters.length);
     }
+    function positionMenu() {
+      var panel = document.getElementById('wx-menu');
+      if (!panel) { return; }
+      if (menuAnchorCenter === null || !isFinite(menuAnchorCenter)) {
+        panel.style.left = '';
+        panel.style.right = '';
+        return;
+      }
+      var margin = 12;
+      var viewport = Math.max(0, Number(window.innerWidth) || 0);
+      var width = Math.min(320, Math.max(0, viewport - margin * 2));
+      var left = Math.max(margin, Math.min(menuAnchorCenter - width / 2, viewport - width - margin));
+      panel.style.left = left + 'px';
+      panel.style.right = 'auto';
+    }
     function renderMenu() {
       var panel = document.getElementById('wx-menu');
       var backdrop = document.getElementById('wx-menu-backdrop');
@@ -315,6 +331,7 @@ pub(super) const MENU_SCRIPT: &str = r"function createPlayerMenu() {
       }
       if (activePanel) { activePanel.hidden = false; }
       panel.classList.add('open');
+      positionMenu();
       panel.setAttribute('aria-hidden', 'false');
       backdrop.classList.add('open');
       if (!wasOpen && activePanel && activePanel.focus) {
@@ -327,6 +344,11 @@ pub(super) const MENU_SCRIPT: &str = r"function createPlayerMenu() {
       menuKey = key;
       menuModel = model || null;
       renderMenu();
+    }
+    function setMenuAnchor(center) {
+      var n = Number(center);
+      menuAnchorCenter = (center === null || center === undefined || !isFinite(n) || n < 0) ? null : n;
+      positionMenu();
     }
     function handleEscape() {
       if (!menuModel) { return false; }
@@ -349,6 +371,7 @@ pub(super) const MENU_SCRIPT: &str = r"function createPlayerMenu() {
     if (menuBackdrop) {
       menuBackdrop.addEventListener('click', function () { queueMenuAction('close'); });
     }
-    return { setMenu, handleEscape, pendingEvents };
+    window.addEventListener('resize', positionMenu);
+    return { setMenu, setMenuAnchor, handleEscape, pendingEvents };
   }
 ";

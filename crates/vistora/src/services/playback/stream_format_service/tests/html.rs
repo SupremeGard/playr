@@ -550,9 +550,15 @@ fn embed_html_includes_floating_menu_script_contract() {
         "function createPlayerMenu()",
         "var playerMenu = createPlayerMenu();",
         "window.__vistora.setMenu = playerMenu.setMenu;",
-        "return { setMenu, handleEscape, pendingEvents };",
+        "window.__vistora.setMenuAnchor = playerMenu.setMenuAnchor;",
+        "return { setMenu, setMenuAnchor, handleEscape, pendingEvents };",
         "function pendingEvents()",
         "function setMenu(model)",
+        "function setMenuAnchor(center)",
+        "function positionMenu()",
+        "panel.style.left = left + 'px';",
+        "panel.style.right = 'auto';",
+        "window.addEventListener('resize', positionMenu);",
         "var key = model ? JSON.stringify(model) : 'null';",
         "if (key === menuKey) { return; }",
         "window.__vistora = {",
@@ -647,4 +653,23 @@ fn escapers_cover_quotes_controls_and_script_breakout() {
         "a\\\"b\\\\c\\u003c/script\\u003e\\n\\t\\u0026"
     );
     assert_eq!(escape_js_string("\u{2028}\u{0001}"), "\\u2028\\u0001");
+}
+
+#[test]
+fn embed_html_includes_no_vpn_overlay_contract() {
+    let html = build_embed_html(
+        "Sintel",
+        "https://cdn.example.com/sintel.mp4",
+        Some("video/mp4"),
+    );
+    for expected in [
+        "#wx-no-vpn{",
+        "#wx-no-vpn.open{display:inline-flex}",
+        "<div id=\"wx-no-vpn\" role=\"status\" aria-label=\"No VPN\">No VPN</div>",
+        "setNoVpnOverlay(visible)",
+        "badge.classList.add('open')",
+        "badge.classList.remove('open')",
+    ] {
+        assert!(html.contains(expected), "no-vpn overlay {expected}: {html}");
+    }
 }

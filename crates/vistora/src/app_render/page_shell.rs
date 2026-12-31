@@ -122,6 +122,14 @@ impl VistoraView {
             seek_preview_fallback: capabilities.is_native_surface(),
             seek_preview_card: self.preview_card(),
         };
+        let menu_trigger_bounds = window
+            .use_keyed_state("player-menu-trigger-bounds", cx, |_, _| {
+                pages::player::PlayerMenuTriggerBounds::default()
+            })
+            .read(cx)
+            .clone();
+        *cx.default_global::<pages::player::PlayerMenuTriggerBounds>() =
+            menu_trigger_bounds.clone();
         pages::player::render(
             &self.player_ctl.ui,
             video_slot,
@@ -129,9 +137,9 @@ impl VistoraView {
             pages::player::PlayerPresentation {
                 backdrop,
                 control_density,
-                no_vpn: matches!(
-                    self.player_ctl.served_vpn_protection,
-                    Some(VpnProtection::Unprotected)
+                no_vpn: pages::player::player_no_vpn_indicator(
+                    self.no_vpn_indicator_visible(),
+                    !self.player_ctl.player_fullscreen,
                 ),
                 chrome_bounds: std::rc::Rc::clone(&self.player_chrome_bounds),
                 page_height: std::rc::Rc::clone(&self.player_page_height),
@@ -159,6 +167,7 @@ impl VistoraView {
                         preset_name,
                     }),
                 goto_time_input: self.player_ctl.goto_time_input.clone(),
+                menu_trigger_bounds,
             },
             cx,
         )

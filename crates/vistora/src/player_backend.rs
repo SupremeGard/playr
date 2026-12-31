@@ -39,7 +39,6 @@ pub(crate) enum SurfaceKind {
     DirectMedia,
 }
 
-/// How the active player backend presents its floating menu.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum MenuPresentation {
     #[default]
@@ -146,15 +145,12 @@ impl PlayerCapability {
     }
 }
 
-/// Shell-level playback features derived from backend capabilities.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ShellCapabilities {
     pub(crate) sleep_timer: bool,
     pub(crate) bookmarks: bool,
 }
 
-/// Capabilities the player views and controllers can ask a backend for
-/// without probing its concrete implementation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BackendCapabilities {
     pub(crate) surface: SurfaceKind,
@@ -739,6 +735,7 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn set_audio_delay(&mut self, _secs: f64, _cx: &mut App) {}
     fn load_external_audio(&mut self, _path: &str, _cx: &mut App) {}
     fn set_audio_effects(&mut self, _effects: &AudioEffects, _cx: &mut App) {}
+    fn set_no_vpn_overlay(&mut self, _visible: bool, _cx: &mut App) {}
     fn set_subtitles(&mut self, enabled: bool, cx: &mut App);
     fn set_subtitle_offset(&mut self, secs: f64, cx: &mut App);
     fn set_subtitle_size(&mut self, percent: u32, cx: &mut App);
@@ -754,6 +751,7 @@ pub(crate) trait PlayerBackend: std::fmt::Debug {
     fn set_seek_preview(&mut self, _preview: Option<SeekPreview>, _cx: &mut App) {}
     fn set_controls_inset(&mut self, _inset_px: f32, _cx: &mut App) {}
     fn set_menu(&mut self, _json: Option<&str>, _cx: &mut App) {}
+    fn set_menu_anchor(&mut self, _center_px: Option<f32>, _cx: &mut App) {}
     fn capture(&mut self, _action: CaptureAction) -> Option<CapturePending> {
         None
     }

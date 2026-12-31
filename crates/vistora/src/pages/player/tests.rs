@@ -19,7 +19,7 @@ use crate::state::player_ui_state::{
     ZoomMode, bookmark_source_key,
 };
 use gpui_kit::base::Root;
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AppContext as _, Context, Element, ElementId, Entity, FocusHandle, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, Render, Role, ScrollDelta, Size, Style,
@@ -88,6 +88,7 @@ impl Element for ClipProbe {
 struct PlayerClipView {
     state: PlayerUiState,
     density: PlayerControlDensity,
+    no_vpn: PlayerNoVpnIndicator,
     chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     seen: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
@@ -105,17 +106,18 @@ impl Render for PlayerClipView {
             PlayerPresentation {
                 backdrop: VideoBackdrop::Paint,
                 control_density: self.density,
-                no_vpn: false,
+                no_vpn: self.no_vpn,
                 chrome_bounds: Rc::clone(&self.chrome_bounds),
                 page_height: Rc::new(Cell::new(None)),
                 seek_bar_bounds: Rc::new(Cell::new(None)),
+                menu_trigger_bounds: PlayerMenuTriggerBounds::default(),
                 viewport_size: Size::new(px(1280.), px(720.)),
                 overlay: PlayerOverlayPresentation {
                     seek_hover: None,
                     seek_preview_fallback: false,
                     seek_preview_card: None,
                 },
-                menu: MenuPresentation::WebViewHtml,
+                menu: MenuPresentation::GpuiPanel,
                 subtitle_search_inputs: None,
                 video_filter_input: None,
                 audio_effects_inputs: None,
@@ -152,6 +154,7 @@ fn run_video_clip_scenario(
                 ..PlayerUiState::default()
             },
             density,
+            no_vpn: PlayerNoVpnIndicator::Hidden,
             chrome_bounds: chrome_for_view,
             seen: seen_for_view,
         });
@@ -262,8 +265,10 @@ fn layer_probe_target(state: &PlayerUiState) -> Option<&'static str> {
 struct MenuHarness {
     state: PlayerUiState,
     menu: MenuPresentation,
+    control_density: PlayerControlDensity,
     chrome_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     page_height: Rc<Cell<Option<Pixels>>>,
+    menu_trigger_bounds: PlayerMenuTriggerBounds,
     commands: Rc<RefCell<Vec<PlayerCommand>>>,
     title_input: Entity<InputState>,
     language_input: Entity<InputState>,
@@ -276,7 +281,7 @@ struct MenuHarness {
 }
 
 impl Render for MenuHarness {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commands = Rc::clone(&self.commands);
         let handler: PlayerHandler = Rc::new(move |command, _window, _cx| {
             commands.borrow_mut().push(command);
@@ -287,12 +292,13 @@ impl Render for MenuHarness {
             handler,
             PlayerPresentation {
                 backdrop: VideoBackdrop::Paint,
-                control_density: PlayerControlDensity::Regular,
-                no_vpn: false,
+                control_density: self.control_density,
+                no_vpn: PlayerNoVpnIndicator::Hidden,
                 chrome_bounds: Rc::clone(&self.chrome_bounds),
                 page_height: Rc::clone(&self.page_height),
                 seek_bar_bounds: Rc::new(Cell::new(None)),
-                viewport_size: Size::new(px(1280.), px(720.)),
+                menu_trigger_bounds: self.menu_trigger_bounds.clone(),
+                viewport_size: window.viewport_size(),
                 overlay: PlayerOverlayPresentation {
                     seek_hover: None,
                     seek_preview_fallback: false,
@@ -337,6 +343,16 @@ fn open_menu_window(
     menu: MenuPresentation,
     size: Size<Pixels>,
 ) -> MenuHarnessWindow {
+    open_menu_window_with_density(cx, state, menu, size, PlayerControlDensity::Regular)
+}
+
+fn open_menu_window_with_density(
+    cx: &mut TestAppContext,
+    state: PlayerUiState,
+    menu: MenuPresentation,
+    size: Size<Pixels>,
+    control_density: PlayerControlDensity,
+) -> MenuHarnessWindow {
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::apply(cx);
@@ -373,8 +389,10 @@ fn open_menu_window(
         let view = cx.new(|_| MenuHarness {
             state,
             menu,
+            control_density,
             chrome_bounds: chrome_for_view,
             page_height: page_height_for_view,
+            menu_trigger_bounds: PlayerMenuTriggerBounds::default(),
             commands: commands_for_view,
             title_input,
             language_input,
@@ -1844,14 +1862,14 @@ fn gpui_menu_panel_anchors_above_chrome_and_keeps_control_bar_clickable() {
             Some(false),
             "GPUI menu panel must paint in the deferred overlay layer above native video"
         );
+        let trigger = window.find("player-toggle-tracks").bounds();
         assert!(
-            panel.right() <= viewport.width - px(15.0)
-                && panel.right() >= viewport.width - px(17.0),
-            "panel keeps the 16px right inset; panel={panel:?} viewport={viewport:?}"
+            (panel.center().x - trigger.center().x).abs() <= px(1.0),
+            "panel anchors to its trigger; panel={panel:?} trigger={trigger:?}"
         );
         assert!(
-            panel.left() >= px(0.0),
-            "panel stays inside the viewport; panel={panel:?}"
+            panel.left() >= px(15.0) && panel.right() <= viewport.width - px(15.0),
+            "panel stays inside the viewport edges; panel={panel:?} viewport={viewport:?}"
         );
         assert!(
             panel.bottom() <= chrome.top() - px(7.0) && panel.bottom() >= chrome.top() - px(9.0),
@@ -1894,6 +1912,76 @@ fn gpui_menu_panel_anchors_above_chrome_and_keeps_control_bar_clickable() {
         );
     })
     .expect("panel anchoring test");
+}
+
+#[test]
+fn gpui_tracks_panel_anchors_to_its_trigger_on_desktop() {
+    let mut cx = TestAppContext::single();
+    let harness = open_menu_window(
+        &mut cx,
+        tracks_menu_state(),
+        MenuPresentation::GpuiPanel,
+        Size::new(px(1280.), px(720.)),
+    );
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        render_menu_frames(window, cx);
+        let trigger = window.find("player-toggle-tracks").bounds();
+        let panel = window.find("player-tracks-panel").bounds();
+        assert!(
+            (panel.center().x - trigger.center().x).abs() <= px(1.0),
+            "tracks panel centers on its trigger; panel={panel:?} trigger={trigger:?}"
+        );
+        let viewport = window.viewport_size();
+        let edge = px(16.0);
+        assert!(
+            panel.left() >= edge - px(0.5) && panel.right() <= viewport.width - edge + px(0.5),
+            "tracks panel stays inside viewport edges; panel={panel:?} viewport={viewport:?}"
+        );
+        let control_bar = window.find("player-control-bar").bounds();
+        assert!(
+            panel.bottom() <= control_bar.top() + px(0.5),
+            "tracks panel sits above the control bar; panel={panel:?} control_bar={control_bar:?}"
+        );
+    })
+    .expect("tracks panel desktop anchor test");
+}
+
+#[test]
+fn gpui_tracks_panel_anchors_to_its_trigger_on_compact() {
+    let mut cx = TestAppContext::single();
+    let harness = open_menu_window_with_density(
+        &mut cx,
+        tracks_menu_state(),
+        MenuPresentation::GpuiPanel,
+        Size::new(px(390.), px(844.)),
+        PlayerControlDensity::Compact,
+    );
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        render_menu_frames(window, cx);
+        let viewport = window.viewport_size();
+        let trigger = window.find("player-toggle-tracks").bounds();
+        let panel = window.find("player-tracks-panel").bounds();
+        let edge = px(16.0);
+        let max_left = (viewport.width - panel.size.width - edge).max(edge);
+        let expected_left = (trigger.center().x - panel.size.width * 0.5)
+            .max(edge)
+            .min(max_left);
+        assert!(
+            (panel.left() - expected_left).abs() <= px(1.0),
+            "compact tracks panel anchors to its trigger and clamps; panel={panel:?} trigger={trigger:?} expected_left={expected_left:?}"
+        );
+        assert!(
+            panel.left() >= edge - px(0.5)
+                && panel.right() <= viewport.width - edge + px(0.5),
+            "compact tracks panel stays inside viewport edges; panel={panel:?} viewport={viewport:?}"
+        );
+        let control_bar = window.find("player-control-bar").bounds();
+        assert!(
+            panel.bottom() <= control_bar.top() + px(0.5),
+            "compact tracks panel sits above the control bar; panel={panel:?} control_bar={control_bar:?}"
+        );
+    })
+    .expect("tracks panel compact anchor test");
 }
 
 #[test]
@@ -3397,10 +3485,11 @@ impl Render for PreviewHarness {
             PlayerPresentation {
                 backdrop: VideoBackdrop::Paint,
                 control_density: PlayerControlDensity::Regular,
-                no_vpn: false,
+                no_vpn: PlayerNoVpnIndicator::Hidden,
                 chrome_bounds: Rc::clone(&self.chrome_bounds),
                 page_height: Rc::clone(&self.page_height),
                 seek_bar_bounds: Rc::clone(&self.seek_bar_bounds),
+                menu_trigger_bounds: PlayerMenuTriggerBounds::default(),
                 viewport_size: self.viewport_size,
                 overlay,
                 menu: MenuPresentation::WebViewHtml,
@@ -4875,4 +4964,151 @@ fn gpui_bookmarks_panel_scrolls_within_narrow_viewport() {
         );
     })
     .expect("narrow bookmarks panel scroll test");
+}
+
+#[test]
+fn player_no_vpn_indicator_uses_one_status_badge_only_without_header() {
+    assert_eq!(
+        player_no_vpn_indicator(false, true),
+        PlayerNoVpnIndicator::Hidden
+    );
+    assert_eq!(
+        player_no_vpn_indicator(false, false),
+        PlayerNoVpnIndicator::Hidden
+    );
+    assert_eq!(
+        player_no_vpn_indicator(true, true),
+        PlayerNoVpnIndicator::Header
+    );
+    assert_eq!(
+        player_no_vpn_indicator(true, false),
+        PlayerNoVpnIndicator::Overlay
+    );
+}
+
+#[test]
+fn fullscreen_no_vpn_overlay_stays_visible_when_player_chrome_hides() {
+    let mut cx = TestAppContext::single();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::apply(cx);
+    });
+    let chrome_bounds = Rc::new(Cell::new(None));
+    let seen = Rc::new(Cell::new(None));
+    let view_holder: Rc<std::cell::RefCell<Option<Entity<PlayerClipView>>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let holder = Rc::clone(&view_holder);
+    let chrome_for_view = Rc::clone(&chrome_bounds);
+    let seen_for_view = Rc::clone(&seen);
+    let handle = cx.open_window(Size::new(px(390.), px(844.)), |window, cx| {
+        let view = cx.new(|_| PlayerClipView {
+            state: PlayerUiState {
+                title: "No VPN Fullscreen".to_string(),
+                can_embed: true,
+                chrome_progress: 0.0,
+                ..PlayerUiState::default()
+            },
+            density: PlayerControlDensity::Compact,
+            no_vpn: PlayerNoVpnIndicator::Overlay,
+            chrome_bounds: chrome_for_view,
+            seen: seen_for_view,
+        });
+        *holder.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    cx.run_until_parked();
+    let view = view_holder.borrow().clone().expect("view entity");
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let visible_badges = window
+            .find_all("player-no-vpn")
+            .into_iter()
+            .filter(ElementSnapshot::visible)
+            .count();
+        assert_eq!(
+            visible_badges, 1,
+            "fullscreen player shows exactly one No VPN badge while controls are hidden"
+        );
+        let badge = window.find("player-no-vpn");
+        assert_eq!(badge.role(), Some(Role::Status));
+        assert_eq!(badge.label(), Some("No VPN"));
+        assert!(
+            !badge.label().is_some_and(|label| label.contains("IP")),
+            "IP-exposure warning stays in the confirmation dialog"
+        );
+        let bounds = badge.bounds();
+        let viewport = window.viewport_size();
+        assert!(
+            bounds.left() >= px(0.0)
+                && bounds.right() <= viewport.width
+                && bounds.top() >= px(0.0)
+                && bounds.bottom() <= viewport.height,
+            "fullscreen No VPN badge stays inside viewport; badge={bounds:?} viewport={viewport:?}"
+        );
+        view.update(cx, |view, cx| {
+            view.state.chrome_progress = 1.0;
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window
+                .find_all("player-no-vpn")
+                .into_iter()
+                .filter(ElementSnapshot::visible)
+                .count(),
+            1,
+            "showing chrome keeps one No VPN badge"
+        );
+        let control_bar = window.find("player-control-bar").bounds();
+        let badge_bounds = window.find("player-no-vpn").bounds();
+        assert!(
+            badge_bounds.bottom() <= control_bar.top(),
+            "No VPN overlay stays outside the control bar; badge={badge_bounds:?} control_bar={control_bar:?}"
+        );
+    })
+    .expect("fullscreen no vpn overlay test");
+}
+
+#[test]
+fn player_control_bar_omits_no_vpn_badge_when_header_is_visible() {
+    let mut cx = TestAppContext::single();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::apply(cx);
+    });
+    let chrome_bounds = Rc::new(Cell::new(None));
+    let seen = Rc::new(Cell::new(None));
+    let view_holder: Rc<std::cell::RefCell<Option<Entity<PlayerClipView>>>> =
+        Rc::new(std::cell::RefCell::new(None));
+    let holder = Rc::clone(&view_holder);
+    let chrome_for_view = Rc::clone(&chrome_bounds);
+    let seen_for_view = Rc::clone(&seen);
+    let handle = cx.open_window(Size::new(px(1280.), px(720.)), |window, cx| {
+        let view = cx.new(|_| PlayerClipView {
+            state: PlayerUiState {
+                title: "No VPN Clip".to_string(),
+                can_embed: true,
+                chrome_progress: 1.0,
+                ..PlayerUiState::default()
+            },
+            density: PlayerControlDensity::Regular,
+            no_vpn: PlayerNoVpnIndicator::Header,
+            chrome_bounds: chrome_for_view,
+            seen: seen_for_view,
+        });
+        *holder.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert!(
+            window.find_all("player-no-vpn").is_empty(),
+            "normal player chrome must not duplicate the header No VPN badge"
+        );
+    })
+    .expect("no vpn badge duplication test");
 }

@@ -6,9 +6,9 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Role, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, deferred, div, px, rems,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, ElementId, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, deferred, div, px, rems,
 };
 
 use crate::motion;
@@ -40,6 +40,7 @@ use self::video::video_panel;
 #[derive(Clone, Copy)]
 struct MenuPlacement {
     chrome_height: Pixels,
+    left: Pixels,
     width: Pixels,
     max_height: Pixels,
 }
@@ -92,9 +93,16 @@ pub(crate) fn menu_elements(
                     .max(px(0.0))
                     .min(px(style::MENU_MAX_HEIGHT_PX))
             });
+    let width = panel_width(presentation);
+    let left = menu_panel_left(
+        presentation.viewport_size.width,
+        width,
+        presentation.menu_trigger_bounds.for_kind(model.kind).get(),
+    );
     let placement = MenuPlacement {
         chrome_height,
-        width: panel_width(presentation),
+        left,
+        width,
         max_height,
     };
     let panel = match model.kind {
@@ -145,13 +153,21 @@ pub(crate) fn menu_elements(
 
 fn panel_width(presentation: &PlayerPresentation) -> Pixels {
     let preferred = px(style::MENU_WIDTH_PX);
-    presentation
-        .chrome_bounds
-        .get()
-        .map_or(preferred, |bounds| {
-            let available = (bounds.size.width - px(style::MENU_HORIZONTAL_MARGIN_PX)).max(px(0.0));
-            preferred.min(available)
-        })
+    let available = (presentation.viewport_size.width - px(style::MENU_EDGE_PX * 2.0)).max(px(0.0));
+    preferred.min(available)
+}
+
+fn menu_panel_left(
+    viewport_width: Pixels,
+    panel_width: Pixels,
+    trigger_bounds: Option<Bounds<Pixels>>,
+) -> Pixels {
+    let edge = px(style::MENU_EDGE_PX);
+    let max_left = (viewport_width - panel_width - edge).max(edge);
+    let preferred = trigger_bounds.map_or(viewport_width - panel_width - edge, |bounds| {
+        bounds.center().x - panel_width * 0.5
+    });
+    preferred.max(edge).min(max_left)
 }
 
 fn backdrop(on_command: &PlayerHandler, chrome_height: Pixels) -> AnyElement {
@@ -186,7 +202,7 @@ fn panel_root(
         .focusable()
         .occlude()
         .absolute()
-        .right(px(style::MENU_EDGE_PX))
+        .left(placement.left)
         .bottom(placement.chrome_height + px(style::MENU_GAP_PX))
         .w(placement.width)
         .max_h(placement.max_height)
@@ -557,4 +573,58 @@ fn video_note_box(id: &'static str, text: &str, cx: &App) -> AnyElement {
         .child(text.to_string())
         .test_support()
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{point, size};
+
+    fn trigger(left: f32, width: f32) -> Bounds<Pixels> {
+        Bounds {
+            origin: point(px(left), px(0.0)),
+            size: size(px(width), px(44.0)),
+        }
+    }
+
+    #[test]
+    fn menu_panel_left_centers_on_trigger_and_clamps_to_viewport() {
+        let width = px(style::MENU_WIDTH_PX);
+        assert_eq!(
+            menu_panel_left(px(1280.0), width, Some(trigger(735.0, 44.0))),
+            px(607.0)
+        );
+        assert_eq!(
+            menu_panel_left(px(1280.0), width, Some(trigger(0.0, 44.0))),
+            px(style::MENU_EDGE_PX),
+            "far-left trigger clamps to the leading edge"
+        );
+        assert_eq!(
+            menu_panel_left(px(1280.0), width, Some(trigger(1236.0, 44.0))),
+            px(1280.0 - style::MENU_WIDTH_PX - style::MENU_EDGE_PX),
+            "far-right trigger clamps to the trailing edge"
+        );
+        assert_eq!(
+            menu_panel_left(px(1280.0), width, None),
+            px(1280.0 - style::MENU_WIDTH_PX - style::MENU_EDGE_PX),
+            "missing trigger bounds fall back to the trailing edge"
+        );
+    }
+
+    #[test]
+    fn menu_panel_left_handles_compact_viewport_margins() {
+        let width = px(style::MENU_WIDTH_PX);
+        assert_eq!(
+            menu_panel_left(px(390.0), width, Some(trigger(80.0, 44.0))),
+            px(style::MENU_EDGE_PX)
+        );
+        assert_eq!(
+            menu_panel_left(px(390.0), width, Some(trigger(300.0, 44.0))),
+            px(390.0 - style::MENU_WIDTH_PX - style::MENU_EDGE_PX)
+        );
+        assert_eq!(
+            menu_panel_left(px(320.0), px(288.0), Some(trigger(160.0, 44.0))),
+            px(style::MENU_EDGE_PX)
+        );
+    }
 }

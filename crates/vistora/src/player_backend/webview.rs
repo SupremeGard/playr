@@ -56,6 +56,7 @@ pub(crate) struct WebViewBackend {
     seek_preview: Option<SeekPreview>,
     controls_inset: Option<f32>,
     menu_sync: MenuSync,
+    menu_anchor_center: Option<f32>,
     presentation_visible: Option<bool>,
     #[cfg(test)]
     capabilities_override: Option<BackendCapabilities>,
@@ -78,6 +79,7 @@ impl WebViewBackend {
             seek_preview: None,
             controls_inset: None,
             menu_sync: MenuSync::Unsynced,
+            menu_anchor_center: None,
             presentation_visible: None,
             #[cfg(test)]
             capabilities_override: None,
@@ -120,6 +122,7 @@ impl WebViewBackend {
         self.seek_preview = None;
         self.controls_inset = None;
         self.menu_sync = MenuSync::Unsynced;
+        self.menu_anchor_center = None;
         self.presentation_visible = None;
     }
 
@@ -136,6 +139,11 @@ impl WebViewBackend {
         };
         self.menu_sync = next;
         Some(script)
+    }
+
+    #[cfg(all(test, feature = "vistora-tests"))]
+    const fn test_menu_anchor_center(&self) -> Option<f32> {
+        self.menu_anchor_center
     }
 
     #[cfg(any(test, feature = "vistora-tests"))]
@@ -378,6 +386,17 @@ impl PlayerBackend for WebViewBackend {
         }
     }
 
+    fn set_menu_anchor(&mut self, center_px: Option<f32>, cx: &mut App) {
+        let anchor = scripts::normalize_menu_anchor(center_px);
+        if self.menu_anchor_center == anchor {
+            return;
+        }
+        self.menu_anchor_center = anchor;
+        if self.webview.is_some() {
+            self.evaluate(scripts::BridgeScript::SetMenuAnchor(anchor), cx);
+        }
+    }
+
     fn request_state(&mut self, cx: &mut App) -> Option<PlayerStatePoll> {
         let webview = self.webview.clone()?;
         let (tx, rx) = mpsc::channel::<PlayerStatePayload>();
@@ -415,6 +434,12 @@ impl PlayerBackend for WebViewBackend {
             }
         });
         self.presentation_visible = synced;
+    }
+
+    fn set_no_vpn_overlay(&mut self, visible: bool, cx: &mut App) {
+        if self.webview.is_some() {
+            self.evaluate(scripts::BridgeScript::SetNoVpnOverlay(visible), cx);
+        }
     }
 
     fn progressive(&self) -> &ProgressiveState {
@@ -560,6 +585,25 @@ mod tests {
                 None,
                 "a fresh surface resends the current inset"
             );
+        });
+    }
+
+    #[test]
+    fn menu_anchor_normalizes_caches_and_resets_on_detach() {
+        let cx = TestAppContext::single();
+        let mut backend = WebViewBackend::new();
+        cx.update(|cx| {
+            assert_eq!(backend.test_menu_anchor_center(), None);
+            backend.set_menu_anchor(Some(885.4), cx);
+            assert_eq!(backend.test_menu_anchor_center(), Some(885.0));
+            backend.set_menu_anchor(Some(-1.0), cx);
+            assert_eq!(backend.test_menu_anchor_center(), None);
+            backend.set_menu_anchor(Some(f32::NAN), cx);
+            assert_eq!(backend.test_menu_anchor_center(), None);
+            backend.set_menu_anchor(Some(320.2), cx);
+            assert_eq!(backend.test_menu_anchor_center(), Some(320.0));
+            backend.detach_surface();
+            assert_eq!(backend.test_menu_anchor_center(), None);
         });
     }
 

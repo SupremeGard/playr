@@ -48,7 +48,14 @@ pub(crate) fn build_embed_html_with_subtitles(
          :root{--wx-controls-inset:0px}\
          video::-webkit-media-text-track-container{\
          -webkit-transform:translateY(calc(-1 * var(--wx-controls-inset,0px)));\
-         transform:translateY(calc(-1 * var(--wx-controls-inset,0px)))}",
+         transform:translateY(calc(-1 * var(--wx-controls-inset,0px)))}\
+         #wx-no-vpn{position:fixed;top:12px;left:12px;z-index:2147483599;display:none;\
+         align-items:center;justify-content:center;box-sizing:border-box;padding:2px 8px;\
+         border:1px solid rgba(248,113,113,.5);border-radius:999px;\
+         background:rgba(248,113,113,.18);color:#f87171;\
+         font:600 12px/1.4 system-ui,-apple-system,\"Manrope\",sans-serif;\
+         pointer-events:none;white-space:nowrap}\
+         #wx-no-vpn.open{display:inline-flex}",
     );
     html.push_str(SEEK_PREVIEW_STYLE);
     html.push_str(MENU_STYLE);
@@ -69,6 +76,7 @@ pub(crate) fn build_embed_html_with_subtitles(
     }
     html.push_str(
         "</head>\n<body>\n\
+         <div id=\"wx-no-vpn\" role=\"status\" aria-label=\"No VPN\">No VPN</div>\n\
          <video id=\"v\" playsinline preload=\"metadata\"",
     );
     if is_progressive_stream_url(source) {
@@ -116,6 +124,7 @@ pub(crate) fn build_embed_html_with_subtitles(
     html.push_str("  var playerMenu = createPlayerMenu();\n");
     html.push_str(BRIDGE_SCRIPT_RUNTIME);
     html.push_str("  window.__vistora.setMenu = playerMenu.setMenu;\n");
+    html.push_str("  window.__vistora.setMenuAnchor = playerMenu.setMenuAnchor;\n");
     if hls {
         html.push_str(HLS_BOOTSTRAP_PREFIX);
         html.push_str(&escape_js_string(source));
@@ -624,6 +633,11 @@ const BRIDGE_SCRIPT_RUNTIME: &str = r"  window.__vistora = {
         document.documentElement.style.setProperty('--wx-controls-inset', controlsInset + 'px');
       }
       sync();
+    },
+    setNoVpnOverlay(visible) {
+      var badge = document.getElementById('wx-no-vpn');
+      if (!badge) { return; }
+      if (visible) { badge.classList.add('open'); } else { badge.classList.remove('open'); }
     },
     ready() { return el.readyState >= 1; },
     state() {

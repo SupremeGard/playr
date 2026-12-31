@@ -8,6 +8,7 @@ pub(super) enum BridgeScript {
     Seek(f64),
     SetVolume(f32),
     ToggleMute,
+    SetNoVpnOverlay(bool),
     SetSubtitles(bool),
     SetSubtitleOffset(f64),
     SetSubtitleSize(u32),
@@ -19,6 +20,7 @@ pub(super) enum BridgeScript {
     SetMenu {
         json: Option<String>,
     },
+    SetMenuAnchor(Option<f32>),
     SetSpeed(f32),
     SelectAudioTrack(usize),
     Loop {
@@ -47,6 +49,9 @@ impl BridgeScript {
             Self::Seek(secs) => format!("window.__vistora?.seek({secs:.3})"),
             Self::SetVolume(volume) => format!("window.__vistora?.setVolume({volume:.3})"),
             Self::ToggleMute => "window.__vistora?.toggleMute()".to_string(),
+            Self::SetNoVpnOverlay(visible) => {
+                format!("window.__vistora?.setNoVpnOverlay({visible})")
+            }
             Self::SetSubtitles(enabled) => {
                 format!("window.__vistora?.setSubtitles({enabled})")
             }
@@ -65,6 +70,7 @@ impl BridgeScript {
             }
             Self::SetControlsInset(inset_px) => render_controls_inset(*inset_px),
             Self::SetMenu { json } => render_menu(json.as_deref()),
+            Self::SetMenuAnchor(center_px) => render_menu_anchor(*center_px),
             Self::SetSpeed(speed) => {
                 format!("window.__vistora?.setSpeed({:.3})", webview_speed(*speed))
             }
@@ -100,6 +106,12 @@ pub(super) fn normalize_controls_inset(inset_px: f32) -> f32 {
     }
 }
 
+pub(super) fn normalize_menu_anchor(center_px: Option<f32>) -> Option<f32> {
+    center_px
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .map(f32::round)
+}
+
 pub(super) const fn webview_speed(speed: f32) -> f32 {
     crate::state::player_ui_state::SpeedRange::WEBVIEW.clamp(speed)
 }
@@ -128,6 +140,13 @@ fn render_menu(json: Option<&str>) -> String {
     json.map_or_else(
         || "window.__vistora?.setMenu(null)".to_string(),
         |json| format!("window.__vistora?.setMenu({json})"),
+    )
+}
+
+fn render_menu_anchor(center_px: Option<f32>) -> String {
+    normalize_menu_anchor(center_px).map_or_else(
+        || "window.__vistora?.setMenuAnchor(null)".to_string(),
+        |center| format!("window.__vistora?.setMenuAnchor({center:.2})"),
     )
 }
 
@@ -307,6 +326,19 @@ mod tests {
             "JSON.stringify(window.__vistora ? window.__vistora.state() : {})",
             "closed menu keeps the poll script free of setMenu"
         );
+        assert_eq!(
+            BridgeScript::SetMenuAnchor(Some(885.4)).render(),
+            "window.__vistora?.setMenuAnchor(885.00)"
+        );
+        assert_eq!(
+            BridgeScript::SetMenuAnchor(None).render(),
+            "window.__vistora?.setMenuAnchor(null)"
+        );
+        assert_eq!(
+            BridgeScript::SetMenuAnchor(Some(f32::NAN)).render(),
+            "window.__vistora?.setMenuAnchor(null)"
+        );
+        assert_eq!(normalize_menu_anchor(Some(-3.0)), None);
     }
 
     #[test]
@@ -348,6 +380,18 @@ mod tests {
         assert_eq!(
             BridgeScript::SelectAudioTrack(2).render(),
             "window.__vistora?.selectAudioTrack(2)"
+        );
+    }
+
+    #[test]
+    fn no_vpn_overlay_script_renders_boolean_contract() {
+        assert_eq!(
+            BridgeScript::SetNoVpnOverlay(true).render(),
+            "window.__vistora?.setNoVpnOverlay(true)"
+        );
+        assert_eq!(
+            BridgeScript::SetNoVpnOverlay(false).render(),
+            "window.__vistora?.setNoVpnOverlay(false)"
         );
     }
 

@@ -5,6 +5,7 @@ use gpui_kit::{Context, Window};
 use super::super::app::VistoraView;
 use super::super::app_helpers::mini_player_should_show;
 use super::super::navigation::Page;
+use super::super::pages::player::PlayerMenuTriggerBounds;
 use super::super::player_backend::{
     MenuPresentation, PlayerPrefsApply, PlayerStateDecode, PlayerStateDecodeRequest,
     PlayerStatePollResult, PlayerStateResponse, TrackSelection,
@@ -74,6 +75,15 @@ impl VistoraView {
         if menu_presentation == MenuPresentation::GpuiPanel {
             return;
         }
+        let anchor_center = if self.page == Page::Player {
+            let menu = self.player_ctl.ui.active_menu;
+            let bounds = cx.try_global::<PlayerMenuTriggerBounds>();
+            menu.zip(bounds)
+                .and_then(|(menu, bounds)| bounds.anchor_center_x(menu))
+        } else {
+            None
+        };
+        self.player_ctl.backend.set_menu_anchor(anchor_center, cx);
         let payload = if self.page == Page::Player {
             self.player_ctl.ui.active_menu_payload()
         } else {
@@ -81,6 +91,12 @@ impl VistoraView {
         };
         let payload = player_menu_bridge_payload(self.page, menu_presentation, payload);
         self.player_ctl.backend.set_menu(payload.as_deref(), cx);
+        let no_vpn_overlay = self.page == Page::Player
+            && self.player_ctl.player_fullscreen
+            && self.no_vpn_indicator_visible();
+        self.player_ctl
+            .backend
+            .set_no_vpn_overlay(no_vpn_overlay, cx);
     }
 
     pub(crate) fn start_player_polling(&mut self, cx: &mut Context<Self>) {
