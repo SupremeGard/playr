@@ -1,21 +1,19 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{StyledExt as _, v_flex};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::input::Input;
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Role, Styled as _, div, rems};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Role, Styled as _, div};
 
 use crate::pages::player::PlayerHandler;
 use crate::state::player_ui_state::{
-    CUSTOM_VIDEO_FILTERS_INVALID_NOTE, PlayerCommand, PlayerMenuModel, PlayerMenuVideo,
-    VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP, VIDEO_HUE_STEP, VIDEO_PAN_STEP,
-    VIDEO_SATURATION_STEP, VideoAdjustControl,
+    CUSTOM_VIDEO_FILTERS_INVALID_NOTE, PlayerCommand, PlayerMenuKind, PlayerMenuModel,
+    PlayerMenuVideo, VIDEO_BRIGHTNESS_STEP, VIDEO_CONTRAST_STEP, VIDEO_GAMMA_STEP, VIDEO_HUE_STEP,
+    VIDEO_PAN_STEP, VIDEO_SATURATION_STEP, VideoAdjustControl,
 };
 
-use super::style;
 use super::{
-    ActionRowSpec, HeaderSpec, IconButtonSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement,
-    action_row, icon_button, menu_icon, menu_note_box, panel_header, panel_root, row_label_text,
-    section_label, separator, static_row, value_text,
+    ActionRowSpec, LabeledInputSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement, RowIconTone,
+    StepRowSpec, ValueRowSpec, action_row, labeled_input_block, menu_header, menu_icon,
+    menu_note_box, menu_panel_root, menu_step_row, menu_value_row, row_label_text, section_label,
+    separator, static_row,
 };
 
 struct VideoChoiceSpec<'a> {
@@ -45,22 +43,21 @@ fn video_choice_row(
         icon,
         command,
     } = spec;
-    let children = vec![
-        menu_icon(icon, cx.theme().muted_foreground),
-        row_label_text(label, selected, cx),
-        value_text(value_id, value.to_string(), selected, cx),
-    ];
-    action_row(
-        ActionRowSpec {
-            id: id.into(),
-            aria_label: aria_label.to_string(),
-            command,
+    menu_value_row(
+        ValueRowSpec {
+            id,
+            label,
+            aria_label,
+            value_id,
+            value,
+            icon,
+            icon_tone: RowIconTone::Muted,
             selected,
             toggle: true,
             enabled: model.can_embed,
+            command,
             on_command,
         },
-        children,
         cx,
     )
 }
@@ -100,34 +97,26 @@ fn video_step_row(
         control,
         step,
     } = spec;
-    let children = vec![
-        menu_icon(icon, cx.theme().muted_foreground),
-        row_label_text(label, false, cx),
-        value_text(value_id, value.to_string(), false, cx),
-        icon_button(
-            IconButtonSpec {
-                id: decrement_id.into(),
-                icon: IconName::Minus,
-                aria_label: decrement_label,
-                command: PlayerCommand::AdjustVideo(control, -step),
-                enabled: model.can_embed,
-                on_command,
-            },
-            cx,
-        ),
-        icon_button(
-            IconButtonSpec {
-                id: increment_id.into(),
-                icon: IconName::Plus,
-                aria_label: increment_label,
-                command: PlayerCommand::AdjustVideo(control, step),
-                enabled: model.can_embed,
-                on_command,
-            },
-            cx,
-        ),
-    ];
-    static_row(row_id, aria_label.to_string(), children, cx)
+    menu_step_row(
+        StepRowSpec {
+            row_id: row_id.into(),
+            label,
+            aria_label,
+            value_id: value_id.into(),
+            value,
+            decrement_id: decrement_id.into(),
+            decrement_label: &decrement_label,
+            decrement_command: PlayerCommand::AdjustVideo(control, -step),
+            decrement_enabled: model.can_embed,
+            increment_id: increment_id.into(),
+            increment_label: &increment_label,
+            increment_command: PlayerCommand::AdjustVideo(control, step),
+            increment_enabled: model.can_embed,
+            icon,
+            on_command,
+        },
+        cx,
+    )
 }
 
 pub(super) fn video_panel(
@@ -137,17 +126,7 @@ pub(super) fn video_panel(
     filter_input: Option<&gpui_kit::Entity<gpui_kit::component::input::InputState>>,
     cx: &App,
 ) -> AnyElement {
-    let mut children = vec![panel_header(
-        HeaderSpec {
-            title: "Video adjustments",
-            icon: IconName::Clapperboard,
-            meta: None,
-            close_id: "player-video-close",
-            close_label: "Close video adjustments",
-            on_command,
-        },
-        cx,
-    )];
+    let mut children = vec![menu_header(PlayerMenuKind::Video, None, on_command, cx)];
     let Some(video) = model.video.as_ref() else {
         children.push(static_row(
             "player-video-unavailable",
@@ -163,13 +142,7 @@ pub(super) fn video_panel(
             ],
             cx,
         ));
-        return panel_root(
-            "player-video-panel",
-            "Video adjustments",
-            placement,
-            children,
-            cx,
-        );
+        return menu_panel_root(PlayerMenuKind::Video, placement, children, cx);
     };
     children.extend(video_framing_rows(video, model, on_command, cx));
     children.extend(video_pan_rows(video, model, on_command, cx));
@@ -184,13 +157,7 @@ pub(super) fn video_panel(
     ));
     children.push(separator(cx));
     children.push(video_reset_row(video, model, on_command, cx));
-    panel_root(
-        "player-video-panel",
-        "Video adjustments",
-        placement,
-        children,
-        cx,
-    )
+    menu_panel_root(PlayerMenuKind::Video, placement, children, cx)
 }
 
 fn video_framing_rows(
@@ -333,16 +300,6 @@ fn video_scaling_rows(
     on_command: &PlayerHandler,
     cx: &App,
 ) -> Vec<AnyElement> {
-    let high_quality_children = vec![
-        menu_icon(IconName::Maximize, cx.theme().muted_foreground),
-        row_label_text("High-quality scaling", video.high_quality_scaling, cx),
-        value_text(
-            "player-video-high-quality-value",
-            video.high_quality_label.clone(),
-            video.high_quality_scaling,
-            cx,
-        ),
-    ];
     vec![
         section_label("Deinterlace & scaling", cx),
         video_choice_row(
@@ -360,17 +317,21 @@ fn video_scaling_rows(
             on_command,
             cx,
         ),
-        action_row(
-            ActionRowSpec {
-                id: "player-video-high-quality".into(),
-                aria_label: "High-quality scaling".to_string(),
-                command: PlayerCommand::ToggleVideoHighQualityScaling,
+        menu_value_row(
+            ValueRowSpec {
+                id: "player-video-high-quality",
+                label: "High-quality scaling",
+                aria_label: "High-quality scaling",
+                value_id: "player-video-high-quality-value",
+                value: &video.high_quality_label,
+                icon: IconName::Maximize,
+                icon_tone: RowIconTone::Muted,
                 selected: video.high_quality_scaling,
                 toggle: true,
                 enabled: model.can_embed,
+                command: PlayerCommand::ToggleVideoHighQualityScaling,
                 on_command,
             },
-            high_quality_children,
             cx,
         ),
     ]
@@ -398,28 +359,15 @@ fn video_filter_rows(
 ) -> Vec<AnyElement> {
     let mut children = vec![section_label("Custom filters", cx)];
     if let Some(input) = filter_input {
-        children.push(
-            v_flex()
-                .flex_shrink_0()
-                .w_full()
-                .min_w_0()
-                .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
-                .px(rems(style::MENU_SECTION_SIDE_REMS))
-                .pt(rems(style::MENU_SECTION_TOP_REMS))
-                .child(
-                    div()
-                        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-                        .font_semibold()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("FFmpeg filters"),
-                )
-                .child(
-                    Input::new(input)
-                        .id("player-video-filters-input")
-                        .aria_label("Custom video filters"),
-                )
-                .into_any_element(),
-        );
+        children.push(labeled_input_block(
+            LabeledInputSpec {
+                id: "player-video-filters-input",
+                label: "FFmpeg filters",
+                aria_label: "Custom video filters",
+                input,
+            },
+            cx,
+        ));
     }
     let apply_children = vec![
         menu_icon(IconName::Check, cx.theme().muted_foreground),

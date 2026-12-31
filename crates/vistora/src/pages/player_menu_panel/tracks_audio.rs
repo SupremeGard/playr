@@ -9,9 +9,9 @@ use crate::state::player_ui_state::{
 };
 
 use super::{
-    ActionRowSpec, DelayRowSpec, MenuNoteSpec, MenuNoteTone, TrackRowHighlight, action_row,
-    delay_row, menu_icon, menu_note_box, row_label_text, static_row, track_row_content,
-    two_line_row_content, value_text,
+    ActionRowSpec, DelayRowSpec, MenuNoteSpec, MenuNoteTone, RowIconTone, TrackRowHighlight,
+    ValueRowSpec, action_row, delay_row, menu_icon, menu_note_box, menu_value_row, row_label_text,
+    static_row, track_row_content, two_line_row_content, value_text,
 };
 
 pub(super) fn tracks_audio_row(
@@ -308,22 +308,21 @@ fn audio_cycle_row(
         icon,
         command,
     } = spec;
-    let children = vec![
-        menu_icon(icon, cx.theme().muted_foreground),
-        row_label_text(label, false, cx),
-        value_text(value_id, value.to_string(), false, cx),
-    ];
-    action_row(
-        ActionRowSpec {
-            id: id.into(),
-            aria_label: aria_label.to_string(),
-            command,
+    menu_value_row(
+        ValueRowSpec {
+            id,
+            label,
+            aria_label,
+            value_id,
+            value,
+            icon,
+            icon_tone: RowIconTone::Muted,
             selected: false,
             toggle: false,
             enabled: model.can_embed,
+            command,
             on_command,
         },
-        children,
         cx,
     )
 }

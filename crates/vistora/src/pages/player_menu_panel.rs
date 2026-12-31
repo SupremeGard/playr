@@ -15,13 +15,20 @@ use crate::motion;
 use crate::pages::player::{PlayerHandler, PlayerPresentation};
 use crate::state::player_ui_state::{PlayerCommand, PlayerMenuKind, PlayerMenuModel};
 
+#[cfg(test)]
+use crate::state::player_ui_state::INFO_PANEL_TITLE;
+#[cfg(test)]
+use gpui_kit::component::input::InputState;
+
 mod style;
 
 mod audio_effects;
 mod bookmarks;
 mod chapters;
+mod chrome;
 mod info;
 mod options;
+mod rows;
 mod subtitle_search;
 mod tracks;
 mod tracks_audio;
@@ -31,8 +38,14 @@ mod video;
 use self::audio_effects::audio_effects_panel;
 use self::bookmarks::bookmarks_panel;
 use self::chapters::chapters_panel;
+pub(crate) use self::chrome::{PLAYER_MENU_CHROME, PlayerMenuChrome};
+use self::chrome::{menu_header, menu_panel_root};
 use self::info::info_panel;
 use self::options::options_panel;
+use self::rows::{
+    LabeledInputSpec, RowIconTone, StepRowSpec, ValueRowSpec, labeled_input_block, menu_step_row,
+    menu_value_row,
+};
 use self::subtitle_search::subtitle_search_panel;
 use self::tracks::tracks_panel;
 use self::video::video_panel;
@@ -43,6 +56,13 @@ struct MenuPlacement {
     left: Pixels,
     width: Pixels,
     max_height: Pixels,
+}
+
+pub(crate) fn menu_chrome(kind: PlayerMenuKind) -> &'static PlayerMenuChrome {
+    PLAYER_MENU_CHROME
+        .iter()
+        .find(|chrome| chrome.kind == kind)
+        .expect("player menu chrome table covers every menu kind")
 }
 
 struct ActionRowSpec<'a> {
@@ -781,6 +801,79 @@ mod tests {
     use super::*;
     use gpui_kit::{point, size};
 
+    #[test]
+    fn player_menu_chrome_covers_every_menu_kind() {
+        let expected = [
+            PlayerMenuChrome {
+                kind: PlayerMenuKind::Tracks,
+                title: "Audio & subtitles",
+                icon: IconName::Captions,
+                toggle_id: "player-toggle-tracks",
+                close_id: "player-tracks-close",
+                close_label: "Close audio & subtitles",
+                panel_id: "player-tracks-panel",
+            },
+            PlayerMenuChrome {
+                kind: PlayerMenuKind::Options,
+                title: "Playback options",
+                icon: IconName::SlidersHorizontal,
+                toggle_id: "player-toggle-options",
+                close_id: "player-options-close",
+                close_label: "Close playback options",
+                panel_id: "player-options-panel",
+            },
+            PlayerMenuChrome {
+                kind: PlayerMenuKind::Chapters,
+                title: "Chapters",
+                icon: IconName::List,
+                toggle_id: "player-toggle-chapters",
+                close_id: "player-chapters-close",
+                close_label: "Close chapters",
+                panel_id: "player-chapter-list",
+            },
+            PlayerMenuChrome {
+                kind: PlayerMenuKind::Video,
+                title: "Video adjustments",
+                icon: IconName::Clapperboard,
+                toggle_id: "player-toggle-video",
+                close_id: "player-video-close",
+                close_label: "Close video adjustments",
+                panel_id: "player-video-panel",
+            },
+            PlayerMenuChrome {
+                kind: PlayerMenuKind::AudioEffects,
+                title: "Audio effects",
+                icon: IconName::AudioLines,
+                toggle_id: "player-toggle-audio-effects",
+                close_id: "player-audio-effects-close",
+                close_label: "Close audio effects",
+                panel_id: "player-audio-effects-panel",
+            },
+            PlayerMenuChrome {
+                kind: PlayerMenuKind::Info,
+                title: INFO_PANEL_TITLE,
+                icon: IconName::Info,
+                toggle_id: "player-toggle-info",
+                close_id: "player-info-close",
+                close_label: "Close media information",
+                panel_id: "player-info-panel",
+            },
+            PlayerMenuChrome {
+                kind: PlayerMenuKind::Bookmarks,
+                title: "Bookmarks",
+                icon: IconName::Bookmark,
+                toggle_id: "player-toggle-bookmarks",
+                close_id: "player-bookmarks-close",
+                close_label: "Close bookmarks",
+                panel_id: "player-bookmarks-panel",
+            },
+        ];
+        assert_eq!(PLAYER_MENU_CHROME, expected);
+        for chrome in &expected {
+            assert_eq!(menu_chrome(chrome.kind), chrome);
+        }
+    }
+
     #[cfg(feature = "vistora-tests")]
     #[gpui_kit::test]
     fn menu_note_tones_and_row_helpers_construct_with_theme(cx: &mut gpui_kit::TestAppContext) {
@@ -809,6 +902,43 @@ mod tests {
                 app,
             );
             let handler: PlayerHandler = std::rc::Rc::new(|_, _, _| {});
+            let _ = menu_value_row(
+                ValueRowSpec {
+                    id: "test-value-selected",
+                    label: "Value selected",
+                    aria_label: "Value selected",
+                    value_id: "test-value-selected-value",
+                    value: "On",
+                    icon: IconName::Volume2,
+                    icon_tone: RowIconTone::FollowSelection,
+                    selected: true,
+                    toggle: true,
+                    enabled: true,
+                    command: PlayerCommand::ToggleSubtitles,
+                    on_command: &handler,
+                },
+                app,
+            );
+            let _ = menu_step_row(
+                StepRowSpec {
+                    row_id: "test-step".into(),
+                    label: "Step",
+                    aria_label: "Step row",
+                    value_id: "test-step-value".into(),
+                    value: "+1",
+                    decrement_id: "test-step-decrement".into(),
+                    decrement_label: "Decrease step",
+                    decrement_command: PlayerCommand::AdjustAudioDelay(-0.05),
+                    decrement_enabled: false,
+                    increment_id: "test-step-increment".into(),
+                    increment_label: "Increase step",
+                    increment_command: PlayerCommand::AdjustAudioDelay(0.05),
+                    increment_enabled: true,
+                    icon: IconName::Type,
+                    on_command: &handler,
+                },
+                app,
+            );
             let _ = delay_row(
                 DelayRowSpec {
                     row_id: "test-delay",
@@ -829,6 +959,165 @@ mod tests {
                 app,
             );
         });
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    struct RowHarness {
+        input: gpui_kit::Entity<InputState>,
+        commands: std::rc::Rc<std::cell::RefCell<Vec<PlayerCommand>>>,
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    impl gpui_kit::Render for RowHarness {
+        fn render(
+            &mut self,
+            _window: &mut gpui_kit::Window,
+            cx: &mut gpui_kit::Context<Self>,
+        ) -> impl IntoElement {
+            let queries = std::rc::Rc::clone(&self.commands);
+            let handler: PlayerHandler = std::rc::Rc::new(move |command, _, _| {
+                queries.borrow_mut().push(command);
+            });
+            v_flex()
+                .child(menu_value_row(
+                    ValueRowSpec {
+                        id: "test-value-selected",
+                        label: "Value selected",
+                        aria_label: "Value selected",
+                        value_id: "test-value-selected-value",
+                        value: "On",
+                        icon: IconName::Volume2,
+                        icon_tone: RowIconTone::FollowSelection,
+                        selected: true,
+                        toggle: true,
+                        enabled: true,
+                        command: PlayerCommand::ToggleSubtitles,
+                        on_command: &handler,
+                    },
+                    cx,
+                ))
+                .child(menu_value_row(
+                    ValueRowSpec {
+                        id: "test-value-disabled",
+                        label: "Value disabled",
+                        aria_label: "Value disabled",
+                        value_id: "test-value-disabled-value",
+                        value: "Off",
+                        icon: IconName::Type,
+                        icon_tone: RowIconTone::Muted,
+                        selected: false,
+                        toggle: false,
+                        enabled: false,
+                        command: PlayerCommand::CycleSubtitleSize,
+                        on_command: &handler,
+                    },
+                    cx,
+                ))
+                .child(menu_step_row(
+                    StepRowSpec {
+                        row_id: "test-step".into(),
+                        label: "Step",
+                        aria_label: "Step row",
+                        value_id: "test-step-value".into(),
+                        value: "+1",
+                        decrement_id: "test-step-decrement".into(),
+                        decrement_label: "Decrease step",
+                        decrement_command: PlayerCommand::AdjustAudioDelay(-0.05),
+                        decrement_enabled: false,
+                        increment_id: "test-step-increment".into(),
+                        increment_label: "Increase step",
+                        increment_command: PlayerCommand::AdjustAudioDelay(0.05),
+                        increment_enabled: true,
+                        icon: IconName::Type,
+                        on_command: &handler,
+                    },
+                    cx,
+                ))
+                .child(labeled_input_block(
+                    LabeledInputSpec {
+                        id: "test-labeled-input",
+                        label: "Label",
+                        aria_label: "Accessible label",
+                        input: &self.input,
+                    },
+                    cx,
+                ))
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn menu_value_step_and_input_helpers_preserve_behavior(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::Size;
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(|app| {
+            gpui_kit::init(app);
+            crate::theme::apply(app);
+        });
+        let commands = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let commands_for_view = std::rc::Rc::clone(&commands);
+        let handle = cx.open_window(Size::new(px(600.), px(600.)), |window, cx| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            let view = cx.new(|_| RowHarness {
+                input,
+                commands: commands_for_view,
+            });
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window.find("test-value-selected").label(),
+                Some("Value selected")
+            );
+            assert_eq!(window.find("test-value-selected").checked(), Some(true));
+            assert_eq!(window.find("test-value-selected-value").label(), Some("On"));
+            assert_eq!(window.find("test-value-disabled").disabled(), Some(true));
+            assert_eq!(window.find("test-value-disabled").checked(), None);
+            assert_eq!(
+                window.find("test-value-disabled").label(),
+                Some("Value disabled")
+            );
+            assert_eq!(
+                window.find("test-value-disabled-value").label(),
+                Some("Off")
+            );
+            assert_eq!(window.find("test-step").label(), Some("Step row"));
+            assert_eq!(window.find("test-step-value").label(), Some("+1"));
+            assert_eq!(window.find("test-step-decrement").disabled(), Some(true));
+            assert_ne!(window.find("test-step-increment").disabled(), Some(true));
+            assert_eq!(
+                window.find("test-step-decrement").label(),
+                Some("Decrease step")
+            );
+            assert_eq!(
+                window.find("test-step-increment").label(),
+                Some("Increase step")
+            );
+            assert_eq!(
+                window.find("test-labeled-input").label(),
+                Some("Accessible label")
+            );
+
+            window.click("test-value-selected", cx);
+            window.click("test-value-disabled", cx);
+            window.click("test-step-decrement", cx);
+            window.click("test-step-increment", cx);
+            window.render_frame(cx);
+        })
+        .expect("render value, step, and input helper test");
+        assert_eq!(
+            *commands.borrow(),
+            vec![
+                PlayerCommand::ToggleSubtitles,
+                PlayerCommand::AdjustAudioDelay(0.05),
+            ]
+        );
     }
 
     fn trigger(left: f32, width: f32) -> Bounds<Pixels> {

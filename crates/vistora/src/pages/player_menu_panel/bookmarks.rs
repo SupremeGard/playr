@@ -5,12 +5,14 @@ use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Role, Styled as
 
 use crate::pages::player::PlayerHandler;
 use crate::services::text::plural;
-use crate::state::player_ui_state::{PlayerCommand, PlayerMenuBookmark, PlayerMenuModel};
+use crate::state::player_ui_state::{
+    PlayerCommand, PlayerMenuBookmark, PlayerMenuKind, PlayerMenuModel,
+};
 
 use super::style;
 use super::{
-    ActionRowSpec, HeaderSpec, IconButtonSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement,
-    action_row, icon_button, menu_icon, menu_note_box, panel_header, panel_root, row_label_text,
+    ActionRowSpec, IconButtonSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement, action_row,
+    icon_button, menu_header, menu_icon, menu_note_box, menu_panel_root, row_label_text,
     static_row,
 };
 
@@ -24,15 +26,10 @@ pub(super) fn bookmarks_panel(
     let suffix = plural(count == 1, "bookmark", "bookmarks");
     let meta = format!("{count} {suffix}");
     let mut children = vec![
-        panel_header(
-            HeaderSpec {
-                title: "Bookmarks",
-                icon: IconName::Bookmark,
-                meta: Some(("player-bookmarks-count", meta)),
-                close_id: "player-bookmarks-close",
-                close_label: "Close bookmarks",
-                on_command,
-            },
+        menu_header(
+            PlayerMenuKind::Bookmarks,
+            Some(("player-bookmarks-count", meta)),
+            on_command,
             cx,
         ),
         bookmark_add_row(model, on_command, cx),
@@ -68,13 +65,7 @@ pub(super) fn bookmarks_panel(
         }
     }
     children.push(bookmarks_hint_row(model, cx));
-    panel_root(
-        "player-bookmarks-panel",
-        "Bookmarks",
-        placement,
-        children,
-        cx,
-    )
+    menu_panel_root(PlayerMenuKind::Bookmarks, placement, children, cx)
 }
 
 fn bookmark_add_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {

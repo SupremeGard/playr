@@ -5112,3 +5112,131 @@ fn player_control_bar_omits_no_vpn_badge_when_header_is_visible() {
     })
     .expect("no vpn badge duplication test");
 }
+
+#[test]
+fn gpui_menu_toggles_use_chrome_metadata_and_emit_commands() {
+    let mut cx = TestAppContext::single();
+    let mut state = PlayerUiState::new("Menu Chrome");
+    state.chapters = vec![
+        ChapterUi {
+            start_secs: 0.0,
+            title: "Opening".to_string(),
+        },
+        ChapterUi {
+            start_secs: 60.0,
+            title: "Second".to_string(),
+        },
+    ];
+    state.video_adjust_available = true;
+    state.media_info_available = true;
+    state.bookmarks_available = true;
+    state.audio_capabilities.effects = true;
+    let harness = open_menu_window(
+        &mut cx,
+        state,
+        MenuPresentation::GpuiPanel,
+        Size::new(px(1280.), px(720.)),
+    );
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        render_menu_frames(window, cx);
+        let cases = [
+            (
+                "player-toggle-tracks",
+                "Audio & subtitles",
+                PlayerCommand::ToggleTracks,
+            ),
+            (
+                "player-toggle-audio-effects",
+                "Audio effects",
+                PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleMenu),
+            ),
+            (
+                "player-toggle-video",
+                "Video adjustments",
+                PlayerCommand::ToggleVideoAdjustments,
+            ),
+            (
+                "player-toggle-bookmarks",
+                "Bookmarks",
+                PlayerCommand::ToggleBookmarks,
+            ),
+            (
+                "player-toggle-options",
+                "Playback options",
+                PlayerCommand::ToggleOptions,
+            ),
+            (
+                "player-toggle-info",
+                "Media information",
+                PlayerCommand::ToggleInfo,
+            ),
+            (
+                "player-toggle-chapters",
+                "Chapters (2)",
+                PlayerCommand::ToggleChapterList,
+            ),
+        ];
+        for (id, label, _) in &cases {
+            assert_menu_id_visible(window, id);
+            assert_menu_label(window, id, label);
+            let snapshot = window.find(*id);
+            assert_ne!(snapshot.disabled(), Some(true), "{id} is enabled");
+            assert_eq!(snapshot.checked(), Some(false), "{id} starts unchecked");
+            assert_eq!(snapshot.expanded(), Some(false), "{id} starts collapsed");
+        }
+        for (id, _, _) in &cases {
+            click_menu_item(window, cx, id);
+        }
+        let expected: Vec<PlayerCommand> = cases
+            .iter()
+            .map(|(_, _, command)| command.clone())
+            .collect();
+        assert_eq!(recorded_menu_commands(&harness), expected);
+    })
+    .expect("menu chrome toggle metadata test");
+}
+
+#[test]
+fn gpui_menu_toggles_follow_embed_and_availability_gates() {
+    let mut cx = TestAppContext::single();
+    let mut state = PlayerUiState::new("Menu Toggles Disabled");
+    state.can_embed = false;
+    state.audio_capabilities.effects = true;
+    state.video_adjust_available = true;
+    state.media_info_available = true;
+    state.bookmarks_available = true;
+    state.chapters = vec![ChapterUi {
+        start_secs: 0.0,
+        title: "Opening".to_string(),
+    }];
+    let harness = open_menu_window(
+        &mut cx,
+        state,
+        MenuPresentation::GpuiPanel,
+        Size::new(px(1280.), px(720.)),
+    );
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        render_menu_frames(window, cx);
+        for id in ["player-toggle-tracks", "player-toggle-options"] {
+            assert_ne!(
+                window.find(id).disabled(),
+                Some(true),
+                "{id} stays enabled without embed"
+            );
+        }
+        for id in [
+            "player-toggle-audio-effects",
+            "player-toggle-video",
+            "player-toggle-info",
+            "player-toggle-chapters",
+        ] {
+            assert_eq!(
+                window.find(id).disabled(),
+                Some(true),
+                "{id} is disabled without embed"
+            );
+        }
+        assert_menu_id_absent(window, "player-toggle-bookmarks");
+    })
+    .expect("disabled menu toggle metadata test");
+}

@@ -4,13 +4,13 @@ use gpui_kit::{AnyElement, App};
 
 use crate::pages::player::PlayerHandler;
 use crate::state::player_ui_state::{
-    FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL, PlayerCommand, PlayerMenuModel,
+    FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL, PlayerCommand, PlayerMenuKind, PlayerMenuModel,
 };
 
 use super::tracks_audio::{audio_track_row, tracks_audio_detail_rows, tracks_audio_row};
 use super::tracks_subtitles::{subtitle_search_note_row, tracks_subtitle_rows};
 use super::{
-    ActionRowSpec, HeaderSpec, MenuPlacement, action_row, menu_icon, panel_header, panel_root,
+    ActionRowSpec, MenuPlacement, action_row, menu_header, menu_icon, menu_panel_root,
     section_label, separator, two_line_row_content,
 };
 
@@ -21,17 +21,7 @@ pub(super) fn tracks_panel(
     cx: &App,
 ) -> AnyElement {
     let mut children = vec![
-        panel_header(
-            HeaderSpec {
-                title: "Audio & subtitles",
-                icon: IconName::Captions,
-                meta: None,
-                close_id: "player-tracks-close",
-                close_label: "Close audio & subtitles",
-                on_command,
-            },
-            cx,
-        ),
+        menu_header(PlayerMenuKind::Tracks, None, on_command, cx),
         section_label("Audio", cx),
         tracks_audio_row(model, on_command, cx),
     ];
@@ -49,13 +39,7 @@ pub(super) fn tracks_panel(
     if let Some(note) = model.subtitle_search_note.as_deref() {
         children.push(subtitle_search_note_row(note, cx));
     }
-    panel_root(
-        "player-tracks-panel",
-        "Audio & subtitles",
-        placement,
-        children,
-        cx,
-    )
+    menu_panel_root(PlayerMenuKind::Tracks, placement, children, cx)
 }
 
 fn tracks_find_subtitles_row(

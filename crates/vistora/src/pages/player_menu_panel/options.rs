@@ -4,14 +4,14 @@ use gpui_kit::{AnyElement, App, Role};
 
 use crate::pages::player::PlayerHandler;
 use crate::state::player_ui_state::{
-    FrameStepDirection, PlayerCommand, PlayerMenuModel, PlayerMenuSleepTimerChoice,
+    FrameStepDirection, PlayerCommand, PlayerMenuKind, PlayerMenuModel, PlayerMenuSleepTimerChoice,
     PlayerMenuSpeedPreset,
 };
 
 use super::{
-    ActionRowSpec, HeaderSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement, action_row, letter_badge,
-    menu_icon, menu_note_box, panel_header, panel_root, row_label_text, section_label, separator,
-    value_text,
+    ActionRowSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement, action_row, letter_badge,
+    menu_header, menu_icon, menu_note_box, menu_panel_root, row_label_text, section_label,
+    separator, value_text,
 };
 
 enum LoopMarker {
@@ -27,17 +27,7 @@ pub(super) fn options_panel(
 ) -> AnyElement {
     let capture = capture_options_rows(model, on_command, cx);
     let has_capture = !capture.is_empty();
-    let mut children = vec![panel_header(
-        HeaderSpec {
-            title: "Playback options",
-            icon: IconName::SlidersHorizontal,
-            meta: None,
-            close_id: "player-options-close",
-            close_label: "Close playback options",
-            on_command,
-        },
-        cx,
-    )];
+    let mut children = vec![menu_header(PlayerMenuKind::Options, None, on_command, cx)];
     children.extend(capture);
     if has_capture {
         children.push(separator(cx));
@@ -46,13 +36,7 @@ pub(super) fn options_panel(
     children.extend(sleep_timer_options_rows(model, on_command, cx));
     children.extend(speed_options_rows(model, on_command, cx));
     children.extend(transport_options_rows(model, on_command, cx));
-    panel_root(
-        "player-options-panel",
-        "Playback options",
-        placement,
-        children,
-        cx,
-    )
+    menu_panel_root(PlayerMenuKind::Options, placement, children, cx)
 }
 
 fn loop_options_rows(

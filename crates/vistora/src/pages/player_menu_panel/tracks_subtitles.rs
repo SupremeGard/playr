@@ -9,9 +9,9 @@ use crate::state::player_ui_state::{
 };
 
 use super::{
-    ActionRowSpec, DelayRowSpec, MenuNoteSpec, MenuNoteTone, TrackRowHighlight, action_row,
-    delay_row, menu_icon, menu_note_box, pill, row_label_text, section_label, static_row,
-    track_row_content, value_text,
+    ActionRowSpec, DelayRowSpec, MenuNoteSpec, MenuNoteTone, RowIconTone, TrackRowHighlight,
+    ValueRowSpec, action_row, delay_row, menu_icon, menu_note_box, menu_value_row, pill,
+    row_label_text, section_label, static_row, track_row_content,
 };
 
 pub(super) fn tracks_subtitle_rows(
@@ -253,27 +253,21 @@ fn subtitle_delay_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &
 }
 
 fn subtitle_size_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {
-    let children = vec![
-        menu_icon(IconName::Type, cx.theme().muted_foreground),
-        row_label_text("Text size", false, cx),
-        value_text(
-            "player-sub-size-value",
-            model.subtitle_size_label.clone(),
-            false,
-            cx,
-        ),
-    ];
-    action_row(
-        ActionRowSpec {
-            id: "player-sub-size".into(),
-            aria_label: "Subtitle size".to_string(),
-            command: PlayerCommand::CycleSubtitleSize,
+    menu_value_row(
+        ValueRowSpec {
+            id: "player-sub-size",
+            label: "Text size",
+            aria_label: "Subtitle size",
+            value_id: "player-sub-size-value",
+            value: &model.subtitle_size_label,
+            icon: IconName::Type,
+            icon_tone: RowIconTone::Muted,
             selected: false,
             toggle: false,
             enabled: model.can_embed && model.subtitles_enabled,
+            command: PlayerCommand::CycleSubtitleSize,
             on_command,
         },
-        children,
         cx,
     )
 }
@@ -300,22 +294,21 @@ fn subtitle_style_row(spec: StyleRowSpec<'_>, on_command: &PlayerHandler, cx: &A
         command,
         enabled,
     } = spec;
-    let children = vec![
-        menu_icon(icon, cx.theme().muted_foreground),
-        row_label_text(label, false, cx),
-        value_text(value_id, value.to_string(), false, cx),
-    ];
-    action_row(
-        ActionRowSpec {
-            id: id.into(),
-            aria_label: aria_label.to_string(),
-            command,
+    menu_value_row(
+        ValueRowSpec {
+            id,
+            label,
+            aria_label,
+            value_id,
+            value,
+            icon,
+            icon_tone: RowIconTone::Muted,
             selected: false,
             toggle: false,
             enabled,
+            command,
             on_command,
         },
-        children,
         cx,
     )
 }

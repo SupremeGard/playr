@@ -1,23 +1,19 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{StyledExt as _, v_flex};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::input::Input;
-use gpui_kit::{
-    AnyElement, App, ElementId, IntoElement, ParentElement as _, Role, Styled as _, div, rems,
-};
+use gpui_kit::{AnyElement, App, ElementId, Role};
 
 use crate::pages::player::{AudioEffectsInputs, PlayerHandler};
 use crate::state::player_ui_state::{
     AudioEffectControl, AudioEffectsCommand, CUSTOM_AUDIO_FILTERS_INVALID_NOTE, EQ_DB_STEP,
-    PITCH_STEP_SEMITONES, PREAMP_DB_STEP, PlayerCommand, PlayerMenuAudioEffects, PlayerMenuModel,
-    STEREO_AMOUNT_STEP,
+    PITCH_STEP_SEMITONES, PREAMP_DB_STEP, PlayerCommand, PlayerMenuAudioEffects, PlayerMenuKind,
+    PlayerMenuModel, STEREO_AMOUNT_STEP,
 };
 
-use super::style;
 use super::{
-    ActionRowSpec, HeaderSpec, IconButtonSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement,
-    action_row, icon_button, menu_icon, menu_note_box, panel_header, panel_root, row_label_text,
-    section_label, separator, static_row, value_text,
+    ActionRowSpec, LabeledInputSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement, RowIconTone,
+    StepRowSpec, ValueRowSpec, action_row, labeled_input_block, menu_header, menu_icon,
+    menu_note_box, menu_panel_root, menu_step_row, menu_value_row, row_label_text, section_label,
+    separator, static_row, value_text,
 };
 
 pub(super) struct AudioEffectsPanelContext<'a> {
@@ -28,7 +24,7 @@ pub(super) struct AudioEffectsPanelContext<'a> {
 }
 
 struct AudioToggleSpec<'a> {
-    id: ElementId,
+    id: &'static str,
     label: &'static str,
     aria_label: &'static str,
     value_id: &'static str,
@@ -54,29 +50,21 @@ fn audio_toggle_row(
         icon,
         command,
     } = spec;
-    let children = vec![
-        menu_icon(
-            icon,
-            if selected {
-                cx.theme().primary
-            } else {
-                cx.theme().muted_foreground
-            },
-        ),
-        row_label_text(label, selected, cx),
-        value_text(value_id, value.to_string(), selected, cx),
-    ];
-    action_row(
-        ActionRowSpec {
+    menu_value_row(
+        ValueRowSpec {
             id,
-            aria_label: aria_label.to_string(),
-            command: PlayerCommand::AudioEffects(command),
+            label,
+            aria_label,
+            value_id,
+            value,
+            icon,
+            icon_tone: RowIconTone::FollowSelection,
             selected,
             toggle: true,
             enabled: model.can_embed,
+            command: PlayerCommand::AudioEffects(command),
             on_command,
         },
-        children,
         cx,
     )
 }
@@ -120,34 +108,30 @@ fn audio_step_row(
         decrement_disabled,
         increment_disabled,
     } = spec;
-    let children = vec![
-        menu_icon(icon, cx.theme().muted_foreground),
-        row_label_text(label, false, cx),
-        value_text(value_id, value, false, cx),
-        icon_button(
-            IconButtonSpec {
-                id: decrement_id,
-                icon: IconName::Minus,
-                aria_label: decrement_label,
-                command: PlayerCommand::AudioEffects(AudioEffectsCommand::Adjust(control, -step)),
-                enabled: model.can_embed && !decrement_disabled,
-                on_command,
-            },
-            cx,
-        ),
-        icon_button(
-            IconButtonSpec {
-                id: increment_id,
-                icon: IconName::Plus,
-                aria_label: increment_label,
-                command: PlayerCommand::AudioEffects(AudioEffectsCommand::Adjust(control, step)),
-                enabled: model.can_embed && !increment_disabled,
-                on_command,
-            },
-            cx,
-        ),
-    ];
-    static_row(row_id, aria_label, children, cx)
+    menu_step_row(
+        StepRowSpec {
+            row_id,
+            label: &label,
+            aria_label: &aria_label,
+            value_id,
+            value: &value,
+            decrement_id,
+            decrement_label: &decrement_label,
+            decrement_command: PlayerCommand::AudioEffects(AudioEffectsCommand::Adjust(
+                control, -step,
+            )),
+            decrement_enabled: model.can_embed && !decrement_disabled,
+            increment_id,
+            increment_label: &increment_label,
+            increment_command: PlayerCommand::AudioEffects(AudioEffectsCommand::Adjust(
+                control, step,
+            )),
+            increment_enabled: model.can_embed && !increment_disabled,
+            icon,
+            on_command,
+        },
+        cx,
+    )
 }
 
 pub(super) fn audio_effects_panel(
@@ -156,15 +140,10 @@ pub(super) fn audio_effects_panel(
     inputs: Option<&AudioEffectsInputs>,
 ) -> AnyElement {
     let cx = context.cx;
-    let mut children = vec![panel_header(
-        HeaderSpec {
-            title: "Audio effects",
-            icon: IconName::AudioLines,
-            meta: None,
-            close_id: "player-audio-effects-close",
-            close_label: "Close audio effects",
-            on_command: context.on_command,
-        },
+    let mut children = vec![menu_header(
+        PlayerMenuKind::AudioEffects,
+        None,
+        context.on_command,
         cx,
     )];
     children.extend(audio_effects_equalizer_rows(&context, inputs));
@@ -173,13 +152,7 @@ pub(super) fn audio_effects_panel(
     audio_custom_filter_rows(&context, inputs, &mut children);
     children.push(separator(cx));
     children.push(audio_reset_row(&context));
-    panel_root(
-        "player-audio-effects-panel",
-        "Audio effects",
-        placement,
-        children,
-        cx,
-    )
+    menu_panel_root(PlayerMenuKind::AudioEffects, placement, children, cx)
 }
 
 fn audio_dynamics_rows(context: &AudioEffectsPanelContext<'_>, children: &mut Vec<AnyElement>) {
@@ -192,7 +165,7 @@ fn audio_dynamics_rows(context: &AudioEffectsPanelContext<'_>, children: &mut Ve
     children.push(section_label("Dynamics & stereo", cx));
     children.push(audio_toggle_row(
         AudioToggleSpec {
-            id: "player-audio-compressor".into(),
+            id: "player-audio-compressor",
             label: "Compressor",
             aria_label: "Audio compressor",
             value_id: "player-audio-compressor-value",
@@ -207,7 +180,7 @@ fn audio_dynamics_rows(context: &AudioEffectsPanelContext<'_>, children: &mut Ve
     ));
     children.push(audio_toggle_row(
         AudioToggleSpec {
-            id: "player-audio-normalizer".into(),
+            id: "player-audio-normalizer",
             label: "Volume normalizer",
             aria_label: "Volume normalizer",
             value_id: "player-audio-normalizer-value",
@@ -273,7 +246,7 @@ fn audio_stereo_pitch_rows(context: &AudioEffectsPanelContext<'_>, children: &mu
     } = context;
     children.push(audio_toggle_row(
         AudioToggleSpec {
-            id: "player-audio-spatializer".into(),
+            id: "player-audio-spatializer",
             label: "Spatializer",
             aria_label: "Spatializer",
             value_id: "player-audio-spatializer-value",
@@ -287,27 +260,21 @@ fn audio_stereo_pitch_rows(context: &AudioEffectsPanelContext<'_>, children: &mu
         cx,
     ));
     children.push(section_label("Stereo mode", cx));
-    let mode_children = vec![
-        menu_icon(IconName::AudioLines, cx.theme().muted_foreground),
-        row_label_text("Stereo mode", false, cx),
-        value_text(
-            "player-audio-stereo-mode-value",
-            effects.stereo_mode_label.clone(),
-            false,
-            cx,
-        ),
-    ];
-    children.push(action_row(
-        ActionRowSpec {
-            id: "player-audio-stereo-mode".into(),
-            aria_label: "Stereo mode".to_string(),
-            command: PlayerCommand::AudioEffects(AudioEffectsCommand::CycleStereoMode),
+    children.push(menu_value_row(
+        ValueRowSpec {
+            id: "player-audio-stereo-mode",
+            label: "Stereo mode",
+            aria_label: "Stereo mode",
+            value_id: "player-audio-stereo-mode-value",
+            value: &effects.stereo_mode_label,
+            icon: IconName::AudioLines,
+            icon_tone: RowIconTone::Muted,
             selected: false,
             toggle: false,
             enabled: model.can_embed,
+            command: PlayerCommand::AudioEffects(AudioEffectsCommand::CycleStereoMode),
             on_command,
         },
-        mode_children,
         cx,
     ));
     children.push(section_label("Pitch", cx));
@@ -334,7 +301,7 @@ fn audio_stereo_pitch_rows(context: &AudioEffectsPanelContext<'_>, children: &mu
     ));
     children.push(audio_toggle_row(
         AudioToggleSpec {
-            id: "player-audio-pitch-correction".into(),
+            id: "player-audio-pitch-correction",
             label: "Pitch correction",
             aria_label: "Pitch correction",
             value_id: "player-audio-pitch-correction-value",
@@ -362,11 +329,13 @@ fn audio_custom_filter_rows(
     } = context;
     children.push(section_label("Custom filters", cx));
     if let Some(inputs) = inputs {
-        children.push(audio_input_block(
-            "player-audio-filters-input",
-            "FFmpeg audio filters",
-            "Custom audio filters",
-            &inputs.filter,
+        children.push(labeled_input_block(
+            LabeledInputSpec {
+                id: "player-audio-filters-input",
+                label: "FFmpeg audio filters",
+                aria_label: "Custom audio filters",
+                input: &inputs.filter,
+            },
             cx,
         ));
     }
@@ -461,7 +430,7 @@ fn audio_effects_equalizer_rows(
     let mut children = vec![section_label("Equalizer", cx)];
     children.push(audio_toggle_row(
         AudioToggleSpec {
-            id: "player-audio-eq-enabled".into(),
+            id: "player-audio-eq-enabled",
             label: "Equalizer",
             aria_label: "Equalizer",
             value_id: "player-audio-eq-enabled-value",
@@ -477,7 +446,7 @@ fn audio_effects_equalizer_rows(
     children.extend(audio_equalizer_preset_rows(context, inputs));
     children.push(audio_toggle_row(
         AudioToggleSpec {
-            id: "player-audio-eq-headroom".into(),
+            id: "player-audio-eq-headroom",
             label: "Headroom",
             aria_label: "Equalizer headroom",
             value_id: "player-audio-eq-headroom-value",
@@ -557,11 +526,13 @@ fn audio_equalizer_preset_rows(
         }
     }
     if let Some(inputs) = inputs {
-        children.push(audio_input_block(
-            "player-audio-eq-preset-name-input",
-            "Save preset as",
-            "Custom preset name",
-            &inputs.preset_name,
+        children.push(labeled_input_block(
+            LabeledInputSpec {
+                id: "player-audio-eq-preset-name-input",
+                label: "Save preset as",
+                aria_label: "Custom preset name",
+                input: &inputs.preset_name,
+            },
             cx,
         ));
     }
@@ -683,29 +654,4 @@ fn audio_delete_preset_row(
         children,
         cx,
     )
-}
-
-fn audio_input_block(
-    id: &'static str,
-    label: &'static str,
-    aria_label: &'static str,
-    input: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
-    cx: &App,
-) -> AnyElement {
-    v_flex()
-        .flex_shrink_0()
-        .w_full()
-        .min_w_0()
-        .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
-        .px(rems(style::MENU_SECTION_SIDE_REMS))
-        .pt(rems(style::MENU_SECTION_TOP_REMS))
-        .child(
-            div()
-                .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-                .font_semibold()
-                .text_color(cx.theme().muted_foreground)
-                .child(label),
-        )
-        .child(Input::new(input).id(id).aria_label(aria_label))
-        .into_any_element()
 }
