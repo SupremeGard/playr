@@ -214,27 +214,21 @@ impl VistoraView {
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let pool = self.enrichment_refs();
-        let stats = self.history_ctl.stats_now();
-        pages::history::render(
-            &pages::history::HistoryRenderInputs {
-                items: &self.history_ctl.history,
-                state: &self.history_ctl.history_state,
-                continue_only: true,
-                pool: &pool,
-                snapshot: &stats,
-                watchlisted,
-                on_open: handlers.open.clone(),
-                on_toggle_watchlist: handlers.watch.clone(),
-                on_play: handlers.play.clone(),
-            },
-            cx,
-        )
-        .into_any_element()
+        self.render_history_with(true, handlers, watchlisted, cx)
     }
 
     pub(super) fn render_history_page(
         &self,
+        handlers: &PageHandlers,
+        watchlisted: &dyn Fn(&str) -> bool,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
+        self.render_history_with(false, handlers, watchlisted, cx)
+    }
+
+    fn render_history_with(
+        &self,
+        continue_only: bool,
         handlers: &PageHandlers,
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
@@ -245,7 +239,7 @@ impl VistoraView {
             &pages::history::HistoryRenderInputs {
                 items: &self.history_ctl.history,
                 state: &self.history_ctl.history_state,
-                continue_only: false,
+                continue_only,
                 pool: &pool,
                 snapshot: &stats,
                 watchlisted,
