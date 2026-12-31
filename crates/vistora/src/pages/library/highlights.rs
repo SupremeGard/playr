@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 
 use crate::components::controls::{compact_panel, panel_surface};
-use crate::components::page_chrome::{media_cover_layer, stat_card, tracked_entries_sub};
+use crate::components::page_chrome::{eyebrow, media_cover_layer, stat_card, tracked_entries_sub};
 use crate::components::poster_card::OpenHandler;
 use crate::components::sidebar::SelectHandler;
 use crate::navigation::Page;
@@ -124,13 +124,7 @@ fn sources_panel(on_select: &SelectHandler, cx: &mut App) -> impl IntoElement {
         .flex_1()
         .min_w_0()
         .p_4()
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().primary)
-                .child("LIBRARY SOURCES"),
-        )
+        .child(eyebrow("LIBRARY SOURCES", cx))
         .child(
             div()
                 .text_base()

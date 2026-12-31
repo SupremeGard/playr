@@ -1,5 +1,5 @@
 use crate::components::controls::panel_surface;
-use crate::components::page_chrome::portrait_artwork;
+use crate::components::page_chrome::{eyebrow, portrait_artwork};
 use crate::components::poster_card::{
     OpenHandler, PlayHandler, cream_button, format_runtime_secs, media_from_title,
     play_button_label,
@@ -138,13 +138,7 @@ pub(super) fn featured_panel(
     cx: &mut App,
 ) -> impl IntoElement {
     let mut text = v_flex().gap_2().flex_1().min_w_0();
-    text = text.child(
-        div()
-            .text_xs()
-            .font_semibold()
-            .text_color(cx.theme().primary)
-            .child("NOW PLAYING"),
-    );
+    text = text.child(eyebrow("NOW PLAYING", cx));
     text = text.child(
         div()
             .text_size(rems(1.75))

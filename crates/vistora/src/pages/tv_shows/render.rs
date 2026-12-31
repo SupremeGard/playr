@@ -9,11 +9,12 @@ use gpui_kit::{
 use super::inputs::{TvCardHandlers, TvShowsRenderInputs};
 use super::local::{group_local_tv, local_library_section};
 use super::rails::{RemoteSectionInputs, recent_episodes_rail, remote_section};
+use crate::components::page_chrome::eyebrow;
 use crate::components::states::LoadState;
 use crate::services::text::plural;
 use crate::theme::{FONT_DISPLAY, is_narrow, page_padding_rems};
 
-fn page_header(series_count: usize, episode_count: usize, cx: &mut App) -> AnyElement {
+pub(super) fn page_header(series_count: usize, episode_count: usize, cx: &mut App) -> AnyElement {
     let subtitle = if series_count > 0 || episode_count > 0 {
         let episode_noun = plural(episode_count == 1, "episode", "episodes");
         format!("{series_count} series, {episode_count} {episode_noun} in your library.")
@@ -22,13 +23,7 @@ fn page_header(series_count: usize, episode_count: usize, cx: &mut App) -> AnyEl
     };
     v_flex()
         .gap(rems(0.375))
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().primary)
-                .child("BROWSE"),
-        )
+        .child(eyebrow("BROWSE", cx))
         .child(
             div()
                 .id("tv-shows-heading")
