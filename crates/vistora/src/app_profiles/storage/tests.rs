@@ -1,12 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::component::input::InputState;
-use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, Window};
+use gpui_kit::{AppContext as _, Context, TestAppContext, Window};
 use serde_json::{Value, json};
 
 use crate::app::VistoraView;
-use crate::app_profiles::test_support::{ShellHarness, open_shell, open_shell_with};
+use crate::app_profiles::test_support::{ShellHarness, open_shell, open_shell_with, set_field};
 use crate::pages::settings::{ProfileAction, StorageAction};
 use crate::persistence::{PersistErrorReport, PersistPayload};
 use crate::services::profile::settings_service::{self, UserSettings};
@@ -16,15 +15,6 @@ use crate::services::{
     MediaKind, MediaRef, ProfileContext, collections_service, command_palette, history_service,
     metadata_service, ratings_service, search_recents, watchlist_service,
 };
-
-fn set_field(
-    input: &Entity<InputState>,
-    value: &str,
-    window: &mut Window,
-    cx: &mut Context<VistoraView>,
-) {
-    input.update(cx, |state, cx| state.set_value(value, window, cx));
-}
 
 fn write_backup(path: &Path, settings: Value) {
     let envelope = json!({

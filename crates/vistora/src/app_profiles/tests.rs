@@ -1,27 +1,15 @@
 use std::path::Path;
 
-use gpui_kit::component::input::InputState;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{
-    AppContext as _, Context, ElementId, Entity, ScrollDelta, TestAppContext, Window, point, px,
-};
+use gpui_kit::{AppContext as _, ElementId, TestAppContext, Window};
 
-use super::super::app::VistoraView;
 use super::super::pages::settings::ProfileAction;
 use super::super::services::profile::settings_service;
 use super::super::services::profile_service::{self, Avatar, PinStatus, PinVerify};
 use super::test_support::{
-    ShellHarness, open_shell, open_shell_with, open_shell_with_held_state_lock,
+    ShellHarness, click_revealed, open_shell, open_shell_with, open_shell_with_held_state_lock,
+    reveal_element, set_field,
 };
-
-fn set_field(
-    input: &Entity<InputState>,
-    value: &str,
-    window: &mut Window,
-    cx: &mut Context<VistoraView>,
-) {
-    input.update(cx, |state, cx| state.set_value(value, window, cx));
-}
 
 fn write_corrupt_pin_metadata(root: &Path, slug: &str, display_name: &str) {
     let path = root
@@ -47,43 +35,6 @@ fn seed_corrupt_active_alice(root: &Path) {
 fn seed_corrupt_bob(root: &Path) {
     profile_service::create(Some(root), "bob", "Bob", Avatar::Orbit).expect("seed bob");
     write_corrupt_pin_metadata(root, "bob", "Bob");
-}
-
-fn reveal_element(window: &mut Window, cx: &mut gpui_kit::App, id: &ElementId) {
-    for _ in 0..8 {
-        window.render_frame(cx);
-        let snapshots = window.find_all(id.clone());
-        if snapshots.iter().any(ElementSnapshot::visible) {
-            return;
-        }
-        let target_y = snapshots
-            .first()
-            .map_or(px(0.), |snapshot| snapshot.bounds().origin.y);
-        window.scroll(
-            ElementId::from("page-scroll"),
-            ScrollDelta::Pixels(point(px(0.), px(200.) - target_y)),
-            cx,
-        );
-    }
-    window.render_frame(cx);
-    assert!(
-        window
-            .find_all(id.clone())
-            .iter()
-            .any(ElementSnapshot::visible),
-        "element {id:?} never became visible after scrolling the page; snapshots: {:?}",
-        window
-            .find_all(id.clone())
-            .iter()
-            .map(|snapshot| format!("{:?} visible={}", snapshot.bounds(), snapshot.visible()))
-            .collect::<Vec<_>>()
-    );
-}
-
-fn click_revealed(window: &mut Window, cx: &mut gpui_kit::App, id: &str) {
-    let element_id = ElementId::from(id.to_string());
-    reveal_element(window, cx, &element_id);
-    window.click(id.to_string(), cx);
 }
 
 fn click_settings_tab(window: &mut Window, cx: &mut gpui_kit::App, label: &str) {
