@@ -254,9 +254,12 @@ fn main_window_options() -> WindowOptions {
 }
 
 /// Launch the VISTORA window. Blocks until the app quits (the GPUI event loop).
-#[expect(
-    unsafe_code,
-    reason = "edition 2024 makes env::set_var unsafe; it is set once on the main thread before launch, before any other thread exists"
+#[cfg_attr(
+    any(target_os = "linux", target_os = "freebsd"),
+    expect(
+        unsafe_code,
+        reason = "edition 2024 makes env::set_var unsafe; it is set once on the main thread before launch, before any other thread exists"
+    )
 )]
 pub fn run() {
     init_logging();

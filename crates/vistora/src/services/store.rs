@@ -85,9 +85,13 @@ mod tests {
 
     use serde_json::json;
 
+    #[cfg(unix)]
+    use super::super::StateHomeGuard;
+    use super::super::corrupt_backups;
+    #[cfg(unix)]
     use super::super::error::ServiceError;
-    use super::super::{StateHomeGuard, corrupt_backups};
     use super::*;
+    #[cfg(unix)]
     use playr::backend::util::FileMode;
 
     fn decode_strings(value: &Value) -> Option<Vec<String>> {
