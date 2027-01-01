@@ -120,9 +120,10 @@ jobs:
           set -euo pipefail
           name="vistora-${VERSION}-linux-x86_64"
           archive="dist/$name.tar.gz"
-          tar -tzf "$archive"
-          tar -tzf "$archive" | grep -qx "$name/vistora"
-          tar -tzf "$archive" | grep -qx "$name/THIRD_PARTY_NOTICES.md"
+          listing="$RUNNER_TEMP/$name.files.txt"
+          tar -tzf "$archive" > "$listing"
+          grep -qx "$name/vistora" "$listing"
+          grep -qx "$name/THIRD_PARTY_NOTICES.md" "$listing"
           verify="$RUNNER_TEMP/verify-$name"
           rm -rf "$verify"
           mkdir -p "$verify"
@@ -149,9 +150,10 @@ jobs:
           set -euo pipefail
           name="vistora-${VERSION}-macos-aarch64"
           archive="dist/$name.tar.gz"
-          tar -tzf "$archive"
-          tar -tzf "$archive" | grep -qx "$name/vistora"
-          tar -tzf "$archive" | grep -qx "$name/THIRD_PARTY_NOTICES.md"
+          listing="$RUNNER_TEMP/$name.files.txt"
+          tar -tzf "$archive" > "$listing"
+          grep -qx "$name/vistora" "$listing"
+          grep -qx "$name/THIRD_PARTY_NOTICES.md" "$listing"
           verify="$RUNNER_TEMP/verify-$name"
           rm -rf "$verify"
           mkdir -p "$verify"
@@ -245,9 +247,10 @@ jobs:
           set -euo pipefail
           name="vistora-native-${VERSION}-linux-x86_64"
           archive="dist/$name.tar.gz"
-          tar -tzf "$archive"
-          tar -tzf "$archive" | grep -qx "$name/vistora"
-          tar -tzf "$archive" | grep -qx "$name/THIRD_PARTY_NOTICES.md"
+          listing="$RUNNER_TEMP/$name.files.txt"
+          tar -tzf "$archive" > "$listing"
+          grep -qx "$name/vistora" "$listing"
+          grep -qx "$name/THIRD_PARTY_NOTICES.md" "$listing"
           verify="$RUNNER_TEMP/verify-$name"
           rm -rf "$verify"
           mkdir -p "$verify"
@@ -308,7 +311,7 @@ jobs:
           runtime="$RUNNER_TEMP/vistora-runtime"
           rm -rf "$runtime"
           mkdir -p "$runtime"
-          libmpv="$(find /opt/homebrew/lib /usr/local/lib -maxdepth 1 \( -name 'libmpv.dylib' -o -name 'libmpv.*.dylib' \) 2>/dev/null | sort | head -n 1)"
+          libmpv="$(find "$(brew --prefix mpv)/lib" /opt/homebrew/lib /usr/local/lib -maxdepth 1 \( -name 'libmpv.dylib' -o -name 'libmpv.*.dylib' \) 2>/dev/null | sort | head -n 1)"
           if [ -z "$libmpv" ]; then
             echo "libmpv.dylib not found after brew install mpv" >&2
             exit 1
