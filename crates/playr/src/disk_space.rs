@@ -110,7 +110,16 @@ mod tests {
 
     #[test]
     fn ensure_space_for_fails_closed_when_free_space_query_fails() {
+        // Windows free-space lookup can resolve a missing child path through
+        // its existing parent and succeed, so it needs an invalid empty path.
+        #[cfg(windows)]
         let error = ensure_space_for(Path::new(""), 1).expect_err("invalid path must fail closed");
+        #[cfg(not(windows))]
+        let error = {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let missing = dir.path().join("does-not-exist");
+            ensure_space_for(&missing, 1).expect_err("missing path must fail closed")
+        };
         assert!(!error.is_usage());
         assert!(matches!(error, Error::TorrentFailed { .. }), "{error:?}");
         assert!(error.to_string().contains("free disk space"), "{error}");
