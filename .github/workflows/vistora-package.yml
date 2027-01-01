@@ -200,7 +200,7 @@ jobs:
           runtime="$RUNNER_TEMP/vistora-runtime"
           rm -rf "$runtime"
           mkdir -p "$runtime"
-          libmpv="$(find "$(brew --prefix mpv)/lib" /opt/homebrew/lib /usr/local/lib -maxdepth 1 \( -name 'libmpv.dylib' -o -name 'libmpv.*.dylib' \) 2>/dev/null | sort | head -n 1)"
+          libmpv="$(find "$(brew --prefix mpv)/lib" /opt/homebrew/lib /usr/local/lib -maxdepth 1 \( -name 'libmpv.dylib' -o -name 'libmpv.*.dylib' \) 2>/dev/null | sort | sed -n '1p' || true)"
           if [ -z "$libmpv" ]; then
             echo "libmpv.dylib not found after brew install mpv" >&2
             exit 1
