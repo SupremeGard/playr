@@ -1,0 +1,51 @@
+### fmt/check
+fmt=0
+### git diff --check
+diffcheck=0
+### check_architecture
+architecture: OK
+  checked: 744 file(s), 0 violation(s)
+rc=0
+### test_check_architecture
+........................................
+----------------------------------------------------------------------
+Ran 40 tests in 5.574s
+
+OK
+rc=0
+### size-budget
+size-budget: OK
+  baseline: 0 file(s), 3 function(s); measured: 844 file(s), 6009 function(s)
+  budgets: file <= 1000 production lines, function <= 100 lines, args <= 5
+rc=0
+### test_size_budget
+...........................
+----------------------------------------------------------------------
+Ran 27 tests in 0.791s
+
+OK
+rc=0
+### test_packaging
+........................................................
+----------------------------------------------------------------------
+Ran 56 tests in 3.547s
+
+OK
+rc=0
+### test_installers
+...................
+----------------------------------------------------------------------
+Ran 19 tests in 1.358s
+
+OK
+rc=0
+### notices
+generate_third_party_notices: OK THIRD_PARTY_NOTICES.md
+rc=0
+### test_runtime_scripts
+...............
+----------------------------------------------------------------------
+Ran 15 tests in 0.005s
+
+OK
+rc=0

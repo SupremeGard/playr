@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vistora redesign</title>
+<meta name="claude:search" content="Redesign prototype of Vistora, a personal media player. Cinematic rotating hero, floating top navigation, command-style search overlay, movie and library pages, title detail pages, merged activity page, settings and a working player. Dark with amber accent, responsive to phones. Similar to Apple TV or Netflix.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,800&family=Manrope:wght@400;500;600;700&display=swap">
+<style>
+:root{--bg:#080706;--s1:#13110f;--s2:#1d1a16;--line:#ffffff14;--tx:#f5efe6;--mu:#a0968a;--ac:#f2a93b;--disp:'Fraunces',Georgia,serif;--ui:'Manrope',system-ui,sans-serif;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:dark}
+*,*:before,*:after{box-sizing:inherit}
+html{height:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;min-height:100%;background:var(--bg);color:var(--tx);font:15px/1.55 var(--ui)}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:linear-gradient(#080706,#080706cc);z-index:40}
+button,a{font:inherit;color:inherit;cursor:pointer;border:0;background:none;text-decoration:none}
+:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.logo{font:800 19px var(--disp);letter-spacing:.04em;margin-right:14px}.logo i{color:var(--ac);font-style:normal}
+#top{position:fixed;top:env(safe-area-inset-top,0px);left:0;right:0;height:68px;z-index:30;display:flex;align-items:center;gap:30px;padding:0 clamp(16px,4vw,56px);background:linear-gradient(#080706f0,#08070600);transition:background .3s}
+#top.solid{background:#0b0907e8;backdrop-filter:blur(18px) saturate(1.3);box-shadow:0 1px 0 var(--line)}
+#top nav{display:flex;gap:26px;flex:1}
+#top nav a{position:relative;padding:6px 0;color:var(--mu);font-weight:600;font-size:14.5px;transition:color .2s}
+#top nav a:hover,#top nav a.on{color:var(--tx)}
+#top nav a.on::after{content:"";position:absolute;left:0;right:0;bottom:-8px;height:2px;border-radius:2px;background:var(--ac)}
+#sbox{position:relative}
+.sl{display:flex;align-items:center;gap:10px;height:40px;width:230px;padding:0 14px;border-radius:12px;background:#ffffff14;border:1px solid transparent;color:var(--mu);transition:width .3s,background .2s,border-color .2s;cursor:text}
+#sbox:focus-within .sl{width:min(440px,42vw);background:#191612;border-color:#ffffff24;color:var(--tx)}
+.sl input{flex:1;min-width:0;background:none;border:0;color:var(--tx);font:inherit;outline:0}
+.sl kbd{font:600 12px var(--ui);border:1px solid var(--line);border-radius:6px;padding:1px 7px;color:var(--mu)}
+#sbox:focus-within kbd{display:none}
+#sres{display:none;position:absolute;top:48px;left:0;right:0;background:#161310;border:1px solid #ffffff1f;border-radius:16px;padding:8px;box-shadow:0 24px 60px #000d;max-height:min(70vh,520px);overflow:auto}
+#sbox:focus-within #sres{display:block}
+#sres .sh{display:block;padding:8px 10px 4px;color:var(--mu);font-size:12px;font-weight:600}
+.sr{display:flex;gap:12px;align-items:center;padding:8px 10px;border-radius:10px;width:100%;text-align:left}
+.sr:hover,.sr.on{background:#ffffff12}
+.sr i{width:34px;height:50px;border-radius:6px;flex:none}.sr svg{width:18px;height:18px;color:var(--mu);margin:0 8px}
+.sr b{display:block;font-size:14.5px}.sr small{color:var(--mu)}
+.sr2{padding:8px 10px;color:var(--ac);font-weight:600;font-size:13px}
+.tag.nw{left:10px;right:auto;background:var(--ac);color:#1a1005}
+.ib{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:var(--mu)}.ib:hover{background:#ffffff14;color:var(--tx)}
+.av{width:36px;height:36px;border-radius:50%;background:conic-gradient(var(--ac),#b3541e,var(--ac));display:grid;place-items:center;font-weight:800;color:#1a1005;font-size:14px}
+#menu{position:absolute;right:clamp(16px,4vw,56px);top:60px;min-width:200px;background:#1a1713f2;backdrop-filter:blur(20px);border:1px solid var(--line);border-radius:16px;padding:6px;display:none}
+#menu.show{display:block}#menu a{display:block;padding:10px 14px;border-radius:10px;font-weight:600;font-size:14px}#menu a:hover{background:#ffffff14}
+main{padding:0 0 80px}
+.pad{padding:0 clamp(16px,4vw,56px)}
+.pg{padding-top:110px}
+h1{font:800 clamp(34px,5vw,56px)/1.05 var(--disp);margin:0 0 8px}
+h2{font:800 22px var(--disp);margin:0}
+.sub{color:var(--mu);margin:0 0 22px}
+.hero{position:relative;height:min(86vh,720px);min-height:520px;display:flex;align-items:flex-end;overflow:hidden}
+.hero .bg{position:absolute;inset:0;transition:opacity .9s}
+.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#080706ee 0%,#080706 0,transparent 62%),linear-gradient(transparent 50%,var(--bg))}
+.hero .bg:after{content:"";position:absolute;right:-8%;top:8%;width:62%;aspect-ratio:1;border-radius:50%;background:radial-gradient(circle,#ffffff30,transparent 62%);filter:blur(10px)}
+.hc{position:relative;z-index:2;padding-bottom:70px;max-width:640px}
+.hc h1{font-size:clamp(46px,9vw,104px);line-height:.92;letter-spacing:-.02em;margin:12px 0 16px}
+.meta{display:flex;gap:10px 16px;flex-wrap:wrap;color:var(--mu);font-size:14px;align-items:center}
+.pill{padding:3px 10px;border-radius:99px;background:#ffffff1c;color:var(--tx);font-size:12px;font-weight:700}
+.btns{display:flex;gap:10px;margin-top:22px;flex-wrap:wrap}
+.btn{padding:13px 26px;border-radius:99px;font-weight:700;background:#ffffff1c;backdrop-filter:blur(10px);transition:.2s;display:inline-flex;gap:8px;align-items:center}
+.btn:hover{background:#ffffff30;transform:translateY(-1px)}
+.btn.p{background:var(--tx);color:#14100a}.btn.p:hover{background:#fff}
+.dots{position:absolute;z-index:3;right:clamp(16px,4vw,56px);bottom:70px;display:flex;gap:8px}
+.dots button{width:28px;height:4px;border-radius:9px;background:#ffffff40}.dots button.on{background:var(--ac)}
+.bar{height:3px;border-radius:9px;background:#ffffff2e;overflow:hidden}.bar i{display:block;height:100%;background:var(--ac)}
+.row{display:flex;justify-content:space-between;align-items:baseline;margin:34px 0 14px}
+.rail{display:flex;gap:14px;overflow-x:auto;padding:6px 0 14px;scroll-snap-type:x proximity;scrollbar-width:none}
+.card{flex:none;width:190px;scroll-snap-align:start;text-align:left;transition:transform .3s cubic-bezier(.2,.8,.2,1)}
+.card:hover{transform:scale(1.06);z-index:2}
+.ps{aspect-ratio:2/3;border-radius:12px;position:relative;overflow:hidden;display:flex;align-items:flex-end;padding:14px;box-shadow:0 10px 30px #0008}
+.ps b{font:800 22px/1 var(--disp);text-shadow:0 2px 12px #000a}
+.ps .bar{position:absolute;left:0;right:0;bottom:0;border-radius:0}
+.ps .tag{position:absolute;top:10px;right:10px;background:#000a;backdrop-filter:blur(8px);border-radius:99px;padding:2px 9px;font-size:12px;font-weight:700;color:var(--ac)}
+.ps .ov{position:absolute;inset:0;background:linear-gradient(transparent 40%,#000b);opacity:0;transition:.25s;display:flex;align-items:center;justify-content:center}
+.card:hover .ov{opacity:1}.ov span{width:52px;height:52px;border-radius:50%;background:var(--tx);color:#14100a;display:grid;place-items:center;font-size:18px}
+.card h3{margin:9px 0 0;font-size:14.5px}.card p{margin:0;color:var(--mu);font-size:13px}
+.rank .card{width:240px;display:flex;align-items:flex-end;padding-left:20px}
+.rank .num{font:800 150px/.8 var(--disp);color:transparent;-webkit-text-stroke:2px #ffffff40;margin-right:-26px;z-index:0}
+.rank .card>div{width:150px;z-index:1}
+.grid{display:grid;gap:22px 14px;grid-template-columns:repeat(auto-fill,minmax(170px,1fr))}.grid .card{width:auto}
+.chip{display:inline-block;padding:8px 17px;border-radius:99px;background:var(--s1);color:var(--mu);font-weight:600;font-size:14px;margin:0 6px 8px 0;border:1px solid var(--line);transition:.2s}
+.chip.on,.chip:hover{background:var(--tx);color:#14100a}
+.dh{position:relative;padding-top:130px;padding-bottom:40px;min-height:560px;display:flex;align-items:flex-end}
+.dh .bg{position:absolute;inset:0}.dh::after{content:"";position:absolute;inset:0;background:linear-gradient(transparent 30%,var(--bg))}
+.dh .in{position:relative;z-index:2;display:grid;grid-template-columns:220px 1fr;gap:36px;align-items:end;width:100%}
+.panel{background:var(--s1);border-radius:18px;padding:24px;border:1px solid var(--line)}
+.cols{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.kpi{display:flex;gap:clamp(20px,5vw,60px);flex-wrap:wrap;margin-bottom:34px}
+.kpi strong{display:block;font:800 clamp(38px,6vw,64px)/1 var(--disp)}.kpi span{color:var(--mu);font-size:13px}
+.li{display:flex;justify-content:space-between;align-items:center;padding:14px 0;border-bottom:1px solid var(--line);gap:12px}.li:last-child{border:0}
+.li small{display:block;color:var(--mu)}
+.hb{display:flex;align-items:flex-end;gap:8px;height:120px}.hb div{flex:1;border-radius:6px 6px 2px 2px;background:linear-gradient(var(--ac),#7a3f10);position:relative}
+.hb span{position:absolute;bottom:-22px;left:50%;transform:translateX(-50%);font-size:12px;color:var(--mu)}
+.sw{position:relative;width:46px;height:26px;border-radius:99px;background:#3a352e;flex:none;transition:.2s}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:.2s}
+.sw[aria-checked=true]{background:var(--ac)}.sw[aria-checked=true]::after{transform:translateX(20px)}
+select{background:var(--s2);color:var(--tx);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font:inherit}
+.empty{color:var(--mu);padding:24px 0}
+#pl{position:fixed;inset:0;z-index:50;background:radial-gradient(800px 500px at 50% 40%,#5a3210,#080706);display:none;flex-direction:column;justify-content:space-between;padding:24px}
+#pl.show{display:flex}#pl.idle{cursor:none}#pl.idle .ctl{opacity:0}.ctl{transition:opacity .4s}
+.pt{display:flex;justify-content:space-between;align-items:center}
+.pc{background:#000a;backdrop-filter:blur(14px);border-radius:16px;padding:16px 20px}
+.pc input[type=range]{width:100%;accent-color:var(--ac)}
+.pr{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:6px}.pr button{padding:8px 12px;border-radius:10px}.pr button:hover{background:#ffffff22}
+#tabs{display:none}
+@media(max-width:760px){#top{gap:10px}#top nav{display:none}.logo{flex:1}.sl{width:40px;padding:0 10px;background:none}.sl input,.sl kbd{width:0;padding:0;opacity:0;display:block;flex:0}#sbox:focus-within{position:fixed;left:12px;right:12px;top:calc(10px + env(safe-area-inset-top,0px));z-index:35}#sbox:focus-within .sl{width:100%;height:46px;padding:0 14px;background:#191612}#sbox:focus-within .sl input{flex:1;width:auto;opacity:1}#sres{top:54px}
+#tabs{display:flex;position:fixed;inset:auto 0 0;z-index:30;justify-content:space-around;background:#0b0907ee;backdrop-filter:blur(18px);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom,0px))}
+#tabs a{display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;font-weight:600;color:var(--mu);padding:4px 10px}#tabs a.on{color:var(--ac)}
+.hero{min-height:560px}.hc{padding-bottom:50px}.dots{bottom:20px}.card{width:140px}.ps b{font-size:18px}.rank .card{width:190px}.rank .num{font-size:110px}.rank .card>div{width:115px}
+.dh .in{grid-template-columns:110px 1fr;gap:16px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.bare #top,.bare #tabs{display:none}.bare main{padding:0}
+.auth{min-height:100vh;display:grid;place-items:center;padding:24px;background:radial-gradient(700px 500px at 70% 20%,#6b3a1255,transparent),radial-gradient(600px 500px at 10% 90%,#2a160866,transparent),var(--bg)}
+.box{width:min(420px,100%)}.fld{display:block;margin-bottom:14px}.fld span{display:block;font-size:13px;color:var(--mu);margin-bottom:6px}
+.fld input,.fld select{width:100%;background:var(--s2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;color:var(--tx);font:inherit}
+.fld input:focus{border-color:var(--ac);outline:0}.errt{color:#ff7a6b;font-size:14px;min-height:22px}
+.profs{display:flex;gap:28px;flex-wrap:wrap;justify-content:center;margin-top:30px}.prof{text-align:center;color:var(--mu)}
+.av2{width:120px;height:120px;border-radius:26px;display:grid;place-items:center;font:800 44px var(--disp);color:#1a1005;transition:.25s;margin-bottom:10px}
+.prof:hover .av2{transform:scale(1.07);box-shadow:0 0 0 3px var(--tx)}.prof:hover{color:var(--tx)}
+.adm{display:grid;grid-template-columns:210px 1fr;gap:34px;padding-top:110px}
+.adm aside{position:sticky;top:96px;align-self:start}.adm aside a{display:block;padding:10px 14px;border-radius:12px;color:var(--mu);font-weight:600}.adm aside a:hover{color:var(--tx)}.adm aside a.on{background:var(--s2);color:var(--tx)}
+.adm>div{min-width:0}
+@media(max-width:760px){.adm{grid-template-columns:1fr;gap:16px}.adm aside{display:flex;overflow-x:auto;position:static;gap:4px}.adm aside a{white-space:nowrap}.ep .th{width:110px}}
+.tw{overflow-x:auto}.tbl{width:100%;border-collapse:collapse;min-width:520px}.tbl th{text-align:left;color:var(--mu);font-weight:600;font-size:13px;padding:10px 8px}.tbl td{padding:12px 8px;border-top:1px solid var(--line)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#5fc1a4;margin-right:8px;box-shadow:0 0 0 4px #5fc1a41f}
+.donut{position:relative;width:150px;height:150px;border-radius:50%;display:grid;place-items:center;flex:none}.donut::after{content:"";position:absolute;inset:20px;border-radius:50%;background:var(--s1)}.donut b{position:relative;z-index:1;font:800 28px var(--disp)}
+.log{font:13px/1.8 ui-monospace,Menlo,monospace;color:#cfc6ba;overflow-x:auto}.log div{white-space:nowrap}.log .E{color:#ff7a6b}.log .W{color:var(--ac)}.log .d{color:#7f776c}
+.sk{background:linear-gradient(90deg,var(--s1),var(--s2),var(--s1));background-size:200% 100%;animation:sh 1.2s infinite;border-radius:12px}@keyframes sh{to{background-position:-200% 0}}
+.ep{display:flex;gap:16px;align-items:center;padding:12px;border-radius:14px;width:100%;text-align:left;transition:.2s}.ep:hover{background:var(--s1)}
+.ep .th{width:160px;aspect-ratio:16/9;border-radius:10px;flex:none;display:grid;place-items:center;font-size:22px}
+.ep small,.kv small{display:block;color:var(--mu)}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--tx);color:#14100a;padding:10px 20px;border-radius:99px;font-weight:700;z-index:60;opacity:0;transition:.3s;pointer-events:none}#toast.show{opacity:1}
+.err{min-height:100vh;display:grid;place-items:center;text-align:center;padding:24px}.err h1{font-size:clamp(100px,22vw,220px);color:transparent;-webkit-text-stroke:2px #ffffff40;line-height:1}
+.emp{text-align:center;padding:56px 16px;color:var(--mu)}.emp svg{width:44px;height:44px;margin-bottom:10px;color:var(--ac)}.emp h2{color:var(--tx);margin-bottom:6px}
+.spark{width:100%;height:64px;display:block}.big{font:800 34px var(--disp)}
+#menu .sep{height:1px;background:var(--line);margin:6px 4px}#menu small{display:block;padding:6px 14px 2px;color:var(--mu);font-size:12px}
+.btn.s{padding:8px 18px;font-size:14px}
+</style>
+</head>
+<body>
+<div id="top">
+ <a class="logo" href="#home"><i>|</i>VISTORA</a>
+ <nav id="nav"></nav>
+ <div id="sbox"><label class="sl"><svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="q" placeholder="Search titles, or paste a link" autocomplete="off" aria-label="Search"><kbd>/</kbd></label><div id="sres" onmousedown="event.preventDefault()"></div></div>
+ <button class="av" onclick="$('#menu').classList.toggle('show')" aria-label="Profile menu">D</button>
+ <div id="menu"></div>
+<div id="toast"></div>
+</div>
+<main id="main"></main>
+<div id="tabs"></div>
+<div id="pl" role="dialog" aria-label="Player">
+ <div class="pt ctl"><button class="btn" onclick="closeP()">‹ Back</button><div style="text-align:right"><b id="pt" style="font:800 20px var(--disp)"></b><div id="ps2" style="color:var(--mu);font-size:14px"></div></div></div>
+ <div class="ctl pc">
+  <input type="range" id="sk" min="0" max="1000" value="0" aria-label="Seek">
+  <div class="pr">
+   <button id="pv" onclick="stepEp(-1)" aria-label="Previous episode">⏮</button><button id="pp" onclick="tog()" aria-label="Play or pause">❚❚ Pause</button><button id="nx" onclick="stepEp(1)" aria-label="Next episode">⏭ Next</button><span id="tm">0:00</span>
+   <span style="flex:1"></span>
+   <label>Vol <input type="range" id="vl" min="0" max="100" value="80" style="width:80px;accent-color:var(--ac)"></label>
+   <select aria-label="Audio track"><option>English 5.1</option><option>Hindi 2.0</option></select>
+   <select aria-label="Subtitles"><option>Subtitles off</option><option>English</option><option>Hindi</option></select>
+   <select aria-label="Quality"><option>Auto</option><option>1080p</option><option>720p</option></select>
+   <select id="sp" aria-label="Speed"><option value="0.75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option></select>
+   <button onclick="fs()" aria-label="Fullscreen">⛶</button>
+  </div>
+  <div style="color:var(--mu);font-size:12px;margin-top:4px">Space play · ← → 10s · N next · F fullscreen · M mute · Esc close</div>
+ </div>
+</div>
+<script>
+const T=[
+{id:0,t:'Total Siyapaa',y:2014,d:'1h 48m',g:'Comedy',r:4.5,p:9,h:38,at:'09:06',x:'A Pakistani musician visits his girlfriend’s family in Delhi; a case of mistaken identity turns the meeting into a day of chaos.'},
+{id:1,t:'The Batman',y:2022,d:'2h 56m',g:'Thriller',r:8.3,h:355,x:'Gotham’s vigilante hunts a killer who targets the city’s elite.'},
+{id:2,t:'Dune: Part Two',y:2024,d:'2h 46m',g:'Sci-Fi',r:8.5,h:28,tag:'4K HDR',x:'Paul Atreides unites with the Fremen on a path of revenge.'},
+{id:3,t:'Interstellar',y:2014,d:'2h 49m',g:'Sci-Fi',r:8.7,h:200,x:'A team of explorers travels through a wormhole to save humanity.'},
+{id:4,t:'Sintel',y:2010,d:'14m',g:'Fantasy',r:7.5,h:300,x:'A young woman searches for her lost dragon.'}];
+const S=[
+{id:0,s:1,t:'The Last Harbor',y:2023,g:'Drama',r:8.6,h:190,seasons:3,x:'A fishing town hides a secret beneath its harbor, and one returning daughter starts pulling at the thread.'},
+{id:1,s:1,t:'Neon Ronin',y:2024,g:'Sci-Fi',r:8.1,h:285,seasons:2,x:'A masterless fixer navigates rain-soaked megacity politics one favor at a time.'},
+{id:2,s:1,t:'Paper Moons',y:2022,g:'Comedy',r:7.9,h:45,seasons:2,x:'Four friends run a failing cinema and refuse to let it close.'}];
+const NEW=new Set(['t2','t1','s0','s1']),AD={2:1,1:2,3:3,0:4,4:5};
+const EPT=['Pilot','Low Tide','The Offer','Salt and Iron','What the Water Kept','Homecoming','Static','The Long Dark'];
+const IC={home:'M3 11l9-8 9 8v10h-6v-6H9v6H3z',movies:'M4 5h16v14H4zM8 5v14M16 5v14',tv:'M3 7h18v12H3zM8 3l4 4 4-4',new:'M12 3l2.5 6 6.5.5-5 4.3 1.6 6.4L12 16.8 6.4 20.2 8 13.8 3 9.5 9.5 9z',list:'M6 3h12v18l-6-4-6 4z'};
+const R=[['home','Home'],['movies','Movies'],['tv','TV shows'],['list','My list']];
+const WL=new Set([0,1,2,3]),SL=new Set([0]);
+let USERS=[{n:'Admin',e:'admin@home.lan',role:'Administrator',last:'Now'},{n:'Priya',e:'priya@home.lan',role:'Member',last:'2 hours ago'},{n:'Guest',e:'guest@home.lan',role:'Member',last:'3 days ago'}];
+let LIBS=[{n:'Movies',p:'/media/movies',k:'Movies',c:128},{n:'TV shows',p:'/media/tv',k:'TV shows',c:412}];
+let CFG={},stab='General',ssn=1,lf='All',dt,ht,hi=0,rt=0;
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const toast=m=>{const e=$('#toast');e.textContent=m;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),1800)};
+$('#nav').innerHTML=R.map(([r,n])=>`<a href="#${r}" data-r="${r}">${n}</a>`).join('');
+$('#tabs').innerHTML=R.map(([r,n])=>`<a href="#${r}" data-r="${r}"><svg class="i" viewBox="0 0 24 24"><path d="${IC[r]}"/></svg>${n}</a>`).join('');
+$('#menu').innerHTML=`<small>Default profile</small><a href="#activity">Activity and stats</a><a href="#settings">My settings</a><a href="#profiles">Switch profile</a><div class="sep"></div><small>Server</small><a href="#admin">Dashboard</a><a href="#admin/libraries">Libraries</a><a href="#admin/users">Users</a><a href="#admin/settings">Server settings</a><a href="#admin/logs">Logs and system</a><div class="sep"></div><a href="#login">Sign out</a>`;
+const bg=t=>`background:radial-gradient(70% 90% at 78% 30%,hsl(${t.h} 60% 34%),transparent),linear-gradient(135deg,hsl(${t.h} 50% 14%),#080706)`;
+const ps=t=>`background:linear-gradient(160deg,hsl(${t.h} 55% 38%),hsl(${t.h} 45% 12%))`;
+const href=t=>t.s?`#s${t.id}`:`#t${t.id}`;
+const sub=t=>t.s?`${t.seasons} seasons · ${t.g}`:t.p?`Resume at ${t.at}`:`${t.y} · ${t.g}`;
+const card=t=>`<a class="card" href="${href(t)}"><div class="ps" style="${ps(t)}"><b>${t.t}</b>${t.tag?`<span class="tag">${t.tag}</span>`:`<span class="tag">★ ${t.r}</span>`}${NEW.has((t.s?'s':'t')+t.id)?'<span class="tag nw">New</span>':''}<div class="ov"><span>▶</span></div>${t.p?`<div class="bar"><i style="width:${t.p}%"></i></div>`:''}</div><h3>${t.t}</h3><p>${sub(t)}</p></a>`;
+const epc=(s,se,e,pr)=>`<button class="card" style="width:270px" onclick="playEp(${s},${se},${e})"><div class="ps" style="${ps(S[s])};aspect-ratio:16/9;padding:12px"><b style="font-size:17px">${EPT[(e-1)%8]}</b><div class="ov"><span>▶</span></div>${pr?`<div class="bar"><i style="width:${pr}%"></i></div>`:''}</div><h3>${S[s].t}</h3><p>Season ${se} · Episode ${e}</p></button>`;
+const rail=(h,items,cls,l)=>`<div class="pad"><div class="row"><h2>${h}</h2>${l?`<a style="color:var(--ac);font-weight:600" href="#${l}">See all</a>`:''}</div><div class="rail ${cls||''}">${items.map((t,i)=>typeof t==='string'?t:cls==='rank'?`<div class="card" style="transform:none"><span class="num">${i+1}</span><div>${card(t)}</div></div>`:card(t)).join('')}</div></div>`;
+const bar=p=>`<div class="bar"><i style="width:${p}%"></i></div>`;
+const li=(a,b,c)=>`<div class="li"><div>${a}<small>${b}</small></div><span style="color:var(--ac);font-weight:600">${c}</span></div>`;
+const sw=(l,d,on,k)=>`<div class="li"><div>${l}<small>${d}</small></div><button class="sw" role="switch" aria-checked="${on}" aria-label="${l}" onclick="const v=this.getAttribute('aria-checked')!=='true';this.setAttribute('aria-checked',v);CFG['${k||l}']=v"></button></div>`;
+const sel=(l,d,o)=>`<div class="li"><div>${l}<small>${d}</small></div><select aria-label="${l}" onchange="CFG['${l}']=this.value">${o.map(x=>`<option>${x}</option>`).join('')}</select></div>`;
+const fld=(l,v,t)=>`<label class="fld"><span>${l}</span><input type="${t||'text'}" value="${esc(v)}" oninput="CFG['${l}']=this.value"></label>`;
+const meta=t=>`<div class="meta"><span class="pill">★ ${t.r}</span><span>${t.y}</span><span>${t.s?t.seasons+' seasons':t.d}</span><span>${t.g}</span>${t.tag?`<span class="pill">${t.tag}</span>`:''}</div>`;
+const empty=(ic,h,p,a)=>`<div class="emp"><svg class="i" viewBox="0 0 24 24"><path d="${ic}"/></svg><h2>${h}</h2><p>${p}</p>${a||''}</div>`;
+const spark=(a,m)=>`<svg class="spark" viewBox="0 0 300 64" preserveAspectRatio="none"><polyline fill="none" stroke="var(--ac)" stroke-width="2" points="${a.map((v,i)=>`${i*300/(a.length-1)},${64-v/m*60}`).join(' ')}"/></svg>`;
+const act=t=>t.s?{p:`playEp(${t.id},1,1)`,l:'Play S1 · E1'}:{p:`play(${t.id})`,l:t.p?'Resume':'Play'};
+const HS=[T[0],T[2],S[0],T[1],S[1]];
+function hero(i){hi=i;const t=HS[i],h=$('#hero');if(!h)return;h.querySelector('.bg').style.cssText=bg(t);const a=act(t);$('#hc').innerHTML=`<div class="meta"><span class="pill" style="background:var(--ac);color:#1a1005">${t.p?'Continue watching':t.s?'Series':'Featured'}</span></div><h1>${t.t}</h1>${meta(t)}<p style="max-width:52ch;margin:14px 0 0">${t.x}</p>${t.p?`<div style="max-width:380px;margin-top:16px"><div class="meta" style="justify-content:space-between"><span>Resume at ${t.at}</span><span>${t.p}% watched</span></div>${bar(t.p)}</div>`:''}<div class="btns"><button class="btn p" onclick="${a.p}">▶ ${a.l}</button><a class="btn" href="${href(t)}">More info</a></div>`;document.querySelectorAll('.dots button').forEach((b,j)=>b.classList.toggle('on',j===i))}
+const skel=`<div class="pad pg"><div class="sk" style="height:46px;width:240px;margin-bottom:26px"></div><div class="grid">${'<div class="sk" style="aspect-ratio:2/3"></div>'.repeat(8)}</div></div>`;
+const V={
+home:()=>`<section class="hero pad" id="hero" onmouseenter="clearInterval(ht)"><div class="bg"></div><div class="hc" id="hc"></div><div class="dots">${HS.map((_,i)=>`<button onclick="hero(${i})" aria-label="Slide ${i+1}"></button>`).join('')}</div></section>`+rail('Continue watching',[T[0],epc(0,1,3,40)],'','activity')+rail('Recently added movies',[T[2],T[1],T[3],T[0]],'','movies')+rail('Trending now',[T[2],T[3],S[0],T[1],S[1]],'rank')+rail('Popular TV shows',S,'','tv')+rail('Recently added episodes',[epc(0,3,2),epc(1,2,6),epc(2,2,4),epc(0,3,1)],'','tv')+rail('Recommended for you',[T[3],S[1],T[4],S[2]]),
+movies:()=>`<div class="pad pg"><h1>Movies</h1><p class="sub">${T.length} titles in your library.</p><div id="chips">${['All',...new Set(T.map(t=>t.g))].map(g=>`<button class="chip ${g===lf?'on':''}" onclick="lf='${g}';fm()">${g}</button>`).join('')}<select id="so" onchange="fm()" aria-label="Sort" style="float:right"><option>Recently added</option><option>Rating</option><option>Year</option></select></div><div class="grid" id="mg" style="margin-top:14px"></div></div>`,
+tv:()=>`<div class="pad pg"><h1>TV shows</h1><p class="sub">${S.length} series, ${S.reduce((a,s)=>a+s.seasons*6,0)} episodes.</p><div class="grid">${S.map(card).join('')}</div></div>`+rail('Recently added episodes',[epc(0,3,2),epc(1,2,6),epc(2,2,4)]),
+list:()=>{const a=[...T.filter(t=>WL.has(t.id)),...S.filter(t=>SL.has(t.id))];return `<div class="pad pg"><h1>My list</h1><p class="sub">${a.length} saved for later.</p>${a.length?`<div class="grid">${a.map(card).join('')}</div>`:empty('M6 3h12v18l-6-4-6 4z','Your list is empty','Open any title and choose Add to list.','<a class="btn p" href="#movies" style="margin-top:14px">Browse movies</a>')}</div>`},
+activity:()=>`<div class="pad pg"><h1>Activity</h1><p class="sub">Your playback, history and stats in one place.</p><div class="kpi"><div><strong>299</strong><span>tracked plays</span></div><div><strong>1m</strong><span>watch time</span></div><div><strong>6</strong><span>titles played</span></div><div><strong>0.5%</strong><span>average completion</span></div></div></div>`+rail('Pick up where you left off',[T[0],epc(0,1,3,40)])+`<div class="pad"><div class="cols" style="margin-top:34px"><div class="panel"><h2>Most watched</h2><div class="hb" style="margin:18px 0 34px"><div style="height:100%"><span>Sintel</span></div><div style="height:5%"><span>Siyapaa</span></div></div></div><div class="panel"><h2>History</h2>${li('Sintel','Most watched','297 plays')}${li('Total Siyapaa','Resume at 09:06','1 play')}${li('Older or external player','Not tracked','3 entries')}</div></div></div>`,
+settings:()=>`<div class="pad pg" style="max-width:820px"><h1>My settings</h1><p class="sub">Playback and appearance for this profile.</p><div class="panel"><h2>Playback</h2>${sw('Resume playback','Continue from saved position',true)}${sw('Track watch history','Powers Activity and Continue',true)}${sw('Autoplay next episode','Start the next episode automatically',true)}${sel('Video quality','Auto picks the best for your connection',['Auto','1080p','720p'])}${sel('Subtitles','Default language',['Off','English','Hindi'])}</div><div class="panel" style="margin-top:16px"><h2>Appearance</h2><div class="li"><div>Accent color<small>Applies everywhere</small></div><div>${[['#f2a93b','Amber'],['#e5604d','Coral'],['#5fc1a4','Mint'],['#8aa7ff','Sky']].map(([c,n])=>`<button class="chip" style="color:${c};margin:0 0 0 6px" onclick="document.documentElement.style.setProperty('--ac','${c}')">${n}</button>`).join('')}</div></div></div></div>`};
+function detail(id){const t=T[id],on=WL.has(id);return `<section class="dh pad"><div class="bg" style="${bg(t)}"></div><div class="in"><div class="ps" style="${ps(t)};box-shadow:0 20px 60px #000c"><b>${t.t}</b></div><div><h1>${t.t}</h1>${meta(t)}<p style="max-width:60ch;margin:14px 0 0">${t.x}</p>${t.p?`<div style="max-width:380px;margin-top:16px"><div class="meta" style="justify-content:space-between"><span>Resume at ${t.at}</span><span>${t.p}% watched</span></div>${bar(t.p)}</div>`:''}<div class="btns"><button class="btn p" onclick="play(${id})">▶ ${t.p?'Resume at '+t.at:'Play'}</button><button class="btn" onclick="WL.has(${id})?WL.delete(${id}):WL.add(${id});route()">${on?'✓ In your list':'+ Add to list'}</button></div></div></div></section><div class="pad"><div class="cols" style="margin-top:24px"><div class="panel"><h2>Details</h2>${li('Release year','',t.y)}${li('Runtime','',t.d)}${li('Genre','',t.g)}${li('Rating','','★ '+t.r)}</div><div class="panel"><h2>File</h2>${li('Quality','',t.tag||'1080p')}${li('Audio','','English 5.1, Hindi 2.0')}${li('Subtitles','','English, Hindi')}</div></div></div>`+rail('More like this',T.filter(x=>x.id!==id))}
+const eps=(id)=>`<div class="eps">${[1,2,3,4,5,6].map(e=>`<button class="ep" onclick="playEp(${id},${ssn},${e})"><div class="th" style="${ps(S[id])}">▶</div><div><b>${e}. ${EPT[(e+ssn*2)%8]}</b><small>45m · Season ${ssn}</small></div></button>`).join('')}</div>`;
+function pickS(id,n){ssn=n;document.querySelectorAll('#ssn .chip').forEach((c,i)=>c.classList.toggle('on',i+1===n));$('#epl').innerHTML=eps(id)}
+function showV(id){const t=S[id],on=SL.has(id);ssn=1;return `<section class="dh pad"><div class="bg" style="${bg(t)}"></div><div class="in"><div class="ps" style="${ps(t)};box-shadow:0 20px 60px #000c"><b>${t.t}</b></div><div><h1>${t.t}</h1>${meta(t)}<p style="max-width:60ch;margin:14px 0 0">${t.x}</p><div class="btns"><button class="btn p" onclick="playEp(${id},1,1)">▶ Play S1 · E1</button><button class="btn" onclick="SL.has(${id})?SL.delete(${id}):SL.add(${id});route()">${on?'✓ In your list':'+ Add to list'}</button></div></div></div></section><div class="pad"><div class="row"><h2>Episodes</h2></div><div id="ssn">${Array.from({length:t.seasons},(_,i)=>`<button class="chip ${i?'':'on'}" onclick="pickS(${id},${i+1})">Season ${i+1}</button>`).join('')}</div><div id="epl">${eps(id)}</div></div>`+rail('More shows',S.filter(x=>x.id!==id))}
+function fm(){const so=$('#so');if(!so)return;let a=T.filter(t=>lf==='All'||t.g===lf);if(so.value==='Recently added')a.sort((x,y)=>(AD[x.id]||9)-(AD[y.id]||9));if(so.value==='Rating')a.sort((x,y)=>y.r-x.r);if(so.value==='Year')a.sort((x,y)=>y.y-x.y);$('#mg').innerHTML=a.map(card).join('')||empty('M4 5h16v14H4z','No movies here','Try another genre.');document.querySelectorAll('#chips .chip').forEach(c=>c.classList.toggle('on',c.textContent===lf))}
+/* auth */
+const loginV=()=>`<div class="auth"><form class="box" onsubmit="return doLogin(this)"><div class="logo" style="font-size:30px;margin-bottom:26px"><i>|</i>VISTORA</div><h1 style="font-size:36px">Welcome back</h1><p class="sub">Sign in to your media server.</p><label class="fld"><span>Email</span><input name="e" type="email" autocomplete="username" value="admin@home.lan"></label><label class="fld"><span>Password</span><input name="p" type="password" autocomplete="current-password"></label><div class="errt" id="le"></div><button class="btn p" style="width:100%;justify-content:center">Sign in</button></form></div>`;
+function doLogin(f){const e=f.e.value.trim(),p=f.p.value;if(!e||!p){$('#le').textContent=!e?'Enter your email.':'Enter your password.';return false}location.hash='profiles';return false}
+const profV=()=>`<div class="auth"><div style="text-align:center"><h1>Who’s watching?</h1><div class="profs">${[['Default','#f2a93b'],['Priya','#e5604d'],['Guest','#5fc1a4']].map(([n,c])=>`<a class="prof" href="#home"><div class="av2" style="background:${c}">${n[0]}</div>${n}</a>`).join('')}</div></div></div>`;
+const errV=()=>`<div class="err"><div><h1>404</h1><h2 style="margin:6px 0">This page isn’t in your library</h2><p class="sub">The link may be old, or the title was removed.</p><a class="btn p" href="#home">Go home</a></div></div>`;
+/* admin */
+const AL=[['admin','Dashboard'],['admin/libraries','Libraries'],['admin/users','Users'],['admin/settings','Server settings'],['admin/logs','Logs and system']];
+const adm=(h,c)=>`<div class="pad adm"><aside>${AL.map(([k,n])=>`<a href="#${k}" class="${k===h?'on':''}">${n}</a>`).join('')}</aside><div>${c}</div></div>`;
+let cpu=Array(30).fill(0).map((_,i)=>20+10*Math.sin(i/3)),ram=Array(30).fill(46),up=3*86400+7*3600+1260;
+const dash=()=>`<h1>Dashboard</h1><p class="sub"><span class="dot"></span>Server online · Uptime <span id="up"></span> · <span style="color:var(--mu)">sample data</span></p><div class="cols"><div class="panel"><small style="color:var(--mu)">CPU</small><div class="big" id="cv"></div><div id="cs"></div></div><div class="panel"><small style="color:var(--mu)">Memory</small><div class="big" id="rv"></div><div id="rs"></div></div><div class="panel" style="display:flex;gap:20px;align-items:center"><div class="donut" style="background:conic-gradient(var(--ac) 0 62%,#2a2620 0)"><b>62%</b></div><div><small style="color:var(--mu)">Storage</small><div class="big">2.5 TB</div><small style="color:var(--mu)">of 4 TB used</small></div></div></div><div class="kpi" style="margin:30px 0"><div><strong>2</strong><span>active streams</span></div><div><strong>3</strong><span>connected users</span></div><div><strong>128</strong><span>movies</span></div><div><strong>412</strong><span>episodes</span></div></div><div class="cols"><div class="panel"><h2>Active streams</h2>${li('Priya · Neon Ronin S2E6','Transcoding 1080p to 720p · 4.1 Mbps','Transcode')}${li('Admin · Dune: Part Two','Direct play · 18 Mbps','Direct')}</div><div class="panel"><h2>Recent activity</h2>${li('Library scan finished','Movies · 2 new titles','12:04')}${li('Priya signed in','192.168.1.24','11:48')}${li('Total Siyapaa','Played by Default profile','11:20')}</div></div>`;
+function dtick(){cpu.push(Math.max(4,Math.min(90,cpu[29]+(Math.random()-.5)*14)));cpu.shift();ram.push(Math.max(30,Math.min(80,ram[29]+(Math.random()-.5)*3)));ram.shift();up+=2;if($('#cv')){$('#cv').textContent=Math.round(cpu[29])+'%';$('#cs').innerHTML=spark(cpu,100);$('#rv').textContent=(ram[29]*.16).toFixed(1)+' GB';$('#rs').innerHTML=spark(ram,100);const d=Math.floor(up/86400),h=Math.floor(up%86400/3600),m=Math.floor(up%3600/60);$('#up').textContent=`${d}d ${h}h ${m}m`}}
+const libsV=()=>`<h1>Libraries</h1><p class="sub">Folders Vistora scans for media.</p><div class="panel">${LIBS.map((l,i)=>`<div class="li"><div><b>${esc(l.n)}</b><small>${esc(l.p)} · ${l.c} items</small></div><span><button class="btn s" onclick="scan(this,${i})">Scan</button> <button class="btn s" onclick="LIBS.splice(${i},1);route()">Remove</button></span></div>`).join('')||empty('M3 6h7l2 2h9v11H3z','No libraries yet','Add a folder below to start.')}</div><div class="panel" style="margin-top:16px"><h2>Add library</h2><div class="cols" style="margin-top:14px"><label class="fld"><span>Name</span><input id="ln" placeholder="Documentaries"></label><label class="fld"><span>Folder path</span><input id="lp" placeholder="/media/docs"></label></div><button class="btn p" onclick="addLib()">Add library</button></div>`;
+function scan(b,i){b.textContent='Scanning…';setTimeout(()=>{b.textContent='Scan';toast(LIBS[i].n+' scanned')},1400)}
+function addLib(){const n=$('#ln').value.trim(),p=$('#lp').value.trim();if(!n||!p){toast('Enter a name and a folder path');return}LIBS.push({n,p,k:'Movies',c:0});route()}
+const usersV=()=>`<h1>Users</h1><p class="sub">Who can sign in to this server.</p><div class="panel tw"><table class="tbl"><tr><th>Name</th><th>Email</th><th>Role</th><th>Last active</th><th></th></tr>${USERS.map((u,i)=>`<tr><td><b>${esc(u.n)}</b></td><td>${esc(u.e)}</td><td>${u.role}</td><td>${u.last}</td><td><button class="btn s" onclick="delU(this,${i})">Delete</button></td></tr>`).join('')}</table></div><div class="panel" style="margin-top:16px"><h2>Add user</h2><div class="cols" style="margin-top:14px"><label class="fld"><span>Name</span><input id="un"></label><label class="fld"><span>Email</span><input id="ue" type="email"></label><label class="fld"><span>Role</span><select id="ur"><option>Member</option><option>Administrator</option></select></label></div><button class="btn p" onclick="addU()">Create user</button></div>`;
+function addU(){const n=$('#un').value.trim(),e=$('#ue').value.trim();if(!n||!/\S+@\S+/.test(e)){toast('Enter a name and a valid email');return}USERS.push({n,e,role:$('#ur').value,last:'Never'});route()}
+function delU(b,i){if(b.dataset.c){if(USERS[i].role==='Administrator'&&USERS.filter(u=>u.role==='Administrator').length<2){toast('Keep at least one administrator');return}USERS.splice(i,1);route()}else{b.dataset.c=1;b.textContent='Confirm';setTimeout(()=>{b.dataset.c='';b.textContent='Delete'},2500)}}
+const STAB={General:()=>fld('Server name','Vistora home')+sel('Language','Interface language',['English','Hindi'])+sw('Check for updates','Notify when a new version exists',true),
+Playback:()=>sw('Allow transcoding','Convert media for devices that need it',true)+sel('Hardware acceleration','Use GPU when available',['Auto','VAAPI','NVENC','None'])+sel('Max streaming bitrate','Per stream',['Unlimited','20 Mbps','8 Mbps'])+fld('Max simultaneous streams','4','number'),
+Network:()=>fld('HTTP port','8096','number')+sw('Enable HTTPS','Serve over TLS',false)+sw('Allow remote access','Reach the server outside your home network',false)+fld('Allowed hosts','192.168.1.0/24'),
+Storage:()=>fld('Cache folder','/var/cache/vistora')+fld('Transcode folder','/tmp/vistora')+li('Cache size','Images and metadata','1.2 GB')+`<button class="btn s" style="margin-top:12px" onclick="toast('Cache cleared')">Clear cache</button>`};
+const setV=()=>`<h1>Server settings</h1><p class="sub">Changes apply to everyone on this server.</p><div>${Object.keys(STAB).map(k=>`<button class="chip ${k===stab?'on':''}" onclick="stab='${k}';route()">${k}</button>`).join('')}</div><div class="panel" style="margin-top:8px">${STAB[stab]()}</div><button class="btn p" style="margin-top:16px" onclick="toast('Settings saved')">Save changes</button>`;
+const LG=[['12:04:11','INFO','scanner','Library “Movies” scan finished: 128 items'],['12:03:58','INFO','scanner','Found 2 new files in /media/movies'],['11:48:20','INFO','auth','User priya signed in from 192.168.1.24'],['11:47:02','WARN','transcode','Stream 3 fell back to software encoding'],['11:30:44','ERROR','metadata','Lookup failed for “Sintel.mkv”: timeout'],['11:20:09','INFO','playback','Default profile started Total Siyapaa'],['10:02:31','INFO','server','Cache cleanup removed 214 files'],['09:00:00','INFO','server','Vistora started on port 8096']];
+let lv='All';
+const logsV=()=>`<h1>Logs and system</h1><p class="sub">What the server has been doing.</p><div class="cols"><div class="panel"><h2>System</h2>${li('Version','','0.9.4')}${li('OS','','Linux x86_64')}${li('ffmpeg','','6.1')}${li('Database','','SQLite · 48 MB')}</div></div><div style="margin:22px 0 8px">${['All','INFO','WARN','ERROR'].map(l=>`<button class="chip ${l===lv?'on':''}" onclick="lv='${l}';rl()">${l}</button>`).join('')}<input id="lq" placeholder="Filter logs" oninput="rl()" style="background:var(--s1);border:1px solid var(--line);border-radius:99px;padding:8px 16px;color:var(--tx);font:inherit"></div><div class="panel log" id="lg"></div>`;
+function rl(){const q=($('#lq')||{value:''}).value.toLowerCase();document.querySelectorAll('.adm .chip').forEach(c=>c.classList.toggle('on',c.textContent===lv));$('#lg').innerHTML=LG.filter(r=>(lv==='All'||r[1]===lv)&&r.join(' ').toLowerCase().includes(q)).map(r=>`<div><span class="d">${r[0]}</span> <span class="${r[1][0]}">${r[1].padEnd(5)}</span> <span class="d">${r[2]}</span> ${esc(r[3])}</div>`).join('')||'<div class="d">No log lines match.</div>'}
+function adminV(h){const m={admin:dash,'admin/libraries':libsV,'admin/users':usersV,'admin/settings':setV,'admin/logs':logsV}[h];return m?adm(h,m()):errV()}
+function scanAll(){}
+function route(){const h=location.hash.slice(1)||'home',tk=++rt;clearInterval(ht);clearInterval(dt);document.body.classList.toggle('bare',h==='login'||h==='profiles');$('#menu').classList.remove('show');
+let html,k=h,post;
+if(h==='login')html=loginV();else if(h==='profiles')html=profV();
+else if(/^t\d$/.test(h)&&T[h[1]]){html=detail(+h[1]);k=''}
+else if(/^s\d$/.test(h)&&S[h[1]]){html=showV(+h[1]);k='tv'}
+else if(h.startsWith('admin')){html=adminV(h);k='';post=h==='admin'?()=>{dtick();dt=setInterval(dtick,2000)}:h==='admin/logs'?rl:0}
+else if(V[h]){html=V[h]();post=h==='home'?()=>{hero(0);ht=setInterval(()=>hero((hi+1)%HS.length),8000)}:h==='movies'?fm:0}
+else{html=errV();k=''}
+document.querySelectorAll('[data-r]').forEach(a=>a.classList.toggle('on',a.dataset.r===k));
+const same=$('#main').dataset.h===h;$('#main').dataset.h=h;
+const go=()=>{if(tk!==rt)return;$('#main').innerHTML=html;if(post)post()};
+if(same||h==='login'||h==='profiles'){go()}else{$('#main').innerHTML=skel;window.scrollTo(0,0);setTimeout(go,220)}}
+addEventListener('hashchange',route);
+document.addEventListener('click',e=>{if(!e.target.closest('#menu,.av'))$('#menu').classList.remove('show')});
+let recent=['Dune: Part Three'];
+const sr=t=>`<a class="sr" href="${href(t)}" onclick="doneS('${t.t.replace(/'/g,'')}')"><i style="${ps(t)}"></i><div><b>${t.t}</b><small>${t.s?'Series':'Movie'} · ${t.y} · ${t.g}</small></div></a>`;
+const clk='<svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
+function doneS(v){if(v){recent=[v,...recent.filter(x=>x!==v)].slice(0,4)}$('#q').blur()}
+function fillQ(v){$('#q').value=v;showS();$('#q').focus()}
+function showS(){const v=$('#q').value.trim(),l=v.toLowerCase(),b=$('#sres');
+if(!v){b.innerHTML=`<span class="sh">Recent searches</span>`+(recent.map(x=>`<button class="sr" data-s="${esc(x)}" onclick="fillQ(this.dataset.s)">${clk}<div><b>${esc(x)}</b></div></button>`).join('')||'<div class="sr2" style="color:var(--mu)">Nothing yet</div>')+(recent.length?`<button class="sr2" onclick="recent=[];showS()">Clear recent searches</button>`:'')+`<span class="sh">Tip: paste a link or file path to play it</span>`;return}
+const r=[...T,...S].filter(t=>t.t.toLowerCase().includes(l)||t.g.toLowerCase().includes(l)).slice(0,6);
+const link=/^(https?:|magnet:|\/|[a-z]:\\)/i.test(v);
+b.innerHTML=(link?`<button class="sr" onclick="play(4);doneS()">${clk}<div><b>Play this link</b><small style="word-break:break-all">${esc(v.slice(0,60))}</small></div></button>`:'')+(r.length?`<span class="sh">In your library</span>`+r.map(sr).join(''):link?'':`<div class="sr2" style="color:var(--mu)">No match in your library. Try another title, or paste a link.</div>`)}
+$('#q').addEventListener('input',showS);$('#q').addEventListener('focus',showS);
+$('#q').addEventListener('keydown',e=>{if(e.key==='Enter'){const a=$('#sres a.sr,#sres button.sr[onclick^=play]');if(a){const v=$('#q').value.trim();a.click();if(a.tagName==='A')location.hash=a.getAttribute('href')}}if(e.key==='Escape')$('#q').blur()});
+addEventListener('keydown',e=>{if(e.key==='/'&&!['INPUT','SELECT'].includes(e.target.tagName)&&!$('#pl').classList.contains('show')){e.preventDefault();$('#q').focus()}});
+const sc=()=>$('#top').classList.toggle('solid',scrollY>40);addEventListener('scroll',sc);sc();
+route();
+let pos=0,dur=1,on=true,iv,idle,ctx=null;
+const f=s=>{s=Math.floor(s);const h=Math.floor(s/3600);return (h?h+':'+String(Math.floor(s%3600/60)).padStart(2,'0'):Math.floor(s/60))+':'+String(s%60).padStart(2,'0')};
+const nb=(c,d)=>{let{s,se,e}=c;e+=d;if(e>6){se++;e=1}if(e<1){se--;e=6}return se<1||se>S[s].seasons?null:{s,se,e}};
+function upd(){$('#sk').value=pos/dur*1000;$('#tm').textContent=f(pos)+' / '+f(dur);$('#pp').textContent=on?'❚❚ Pause':'▶ Play';$('#pv').style.display=ctx&&nb(ctx,-1)?'':'none';$('#nx').style.display=ctx&&nb(ctx,1)?'':'none'}
+function openP(t,s,st,d,c){ctx=c;$('#pt').textContent=t;$('#ps2').textContent=s;pos=st;dur=d;on=true;$('#pl').classList.add('show');clearInterval(iv);iv=setInterval(()=>{if(on){pos=Math.min(dur,pos+parseFloat($('#sp').value));upd()}},1000);upd();wake()}
+function play(id){const t=T[id];openP(t.t,t.d,t.at?546:0,6480,null)}
+function playEp(s,se,e){openP(S[s].t,`Season ${se} · Episode ${e} · ${EPT[(e-1)%EPT.length]}`,0,2700,{s,se,e})}
+function stepEp(d){const n=ctx&&nb(ctx,d);if(n)playEp(n.s,n.se,n.e)}
+function closeP(){$('#pl').classList.remove('show');clearInterval(iv);if(document.fullscreenElement)document.exitFullscreen()}
+function tog(){on=!on;upd()}
+function fs(){document.fullscreenElement?document.exitFullscreen():$('#pl').requestFullscreen&&$('#pl').requestFullscreen()}
+function wake(){$('#pl').classList.remove('idle');clearTimeout(idle);idle=setTimeout(()=>on&&$('#pl').classList.add('idle'),3000)}
+$('#sk').oninput=e=>{pos=e.target.value/1000*dur;upd()};
+$('#pl').addEventListener('mousemove',wake);
+addEventListener('keydown',e=>{if(!$('#pl').classList.contains('show'))return;wake();if(['SELECT','INPUT'].includes(e.target.tagName))return;
+if(e.key===' '){e.preventDefault();tog()}else if(e.key==='ArrowRight'){pos=Math.min(dur,pos+10);upd()}else if(e.key==='ArrowLeft'){pos=Math.max(0,pos-10);upd()}else if(e.key==='n')stepEp(1);else if(e.key==='f')fs();else if(e.key==='m')$('#vl').value=$('#vl').value>0?0:80;else if(e.key==='Escape')closeP()});
+</script>
+</body>
+</html>

@@ -1,52 +1,47 @@
--- playr.lua -- playr search inside VLC (Lua extension, single file).
 --
--- Install: packaging/vlc/install.sh copies this file into VLC's
--- per-user Lua extensions directory (~/.local/share/vlc/lua/extensions/
--- on Linux). Restart VLC, then open it from the View menu
--- ("playr search" -- the descriptor shortdesc below).
--- Target: VLC 3.0.x (Lua 5.1 API).
 --
--- Transport (Phase B, spike GO Path 1): the sandbox exposes real
--- io.popen/os.execute, so every backend call shells out to the playr
--- binary and parses its stdout:
---   search   playr find '<q>' --list --json   (+ --quality/--season/
---                                              --episode when set)
---   history  playr history --json
---   next / continue / fallback playback: detached `playr ... &`
---   archive/direct play: `find --pick N --print-url` -> playlist.add
---   magnet/page play: `playr find '<q>' --serve-find --pick N` (or
---     `playr --serve <magnet>` when the JSON carries the magnet URI),
---     read URL line 1 + `PID <n>` line 2, playlist.add(URL), keep pid.
--- Searches block the VLC UI thread while io.popen reads (accepted v1).
--- The list widget has no selection callback, so Play polls
--- get_selection() on click (same for the history list).
 --
--- Binary resolution (M.resolve_playr): $PLAYR_BIN when set, else an
--- injected sibling directory's `playr` when present, else plain
--- `playr` on PATH. (A sibling of the VLC binary itself cannot be
--- located from inside the sandbox, hence env/PATH.)
 --
--- Structure: pure helpers live in the returned module table M and are
--- loadable without VLC (dofile with vlc == nil must be safe; VLC
--- registration at the bottom is guarded). The JSON decoder is the
--- copy of packaging/vlc/json.lua embedded between the markers below
--- (its final `return json` is dropped: this file returns M instead,
--- and M.json is the decoder table).
-
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
+--
 local M = {}
-
--- BEGIN embedded json decoder
+--
 local json = {}
-
--- Sentinel for JSON null: a dedicated empty table, compared by identity.
+--
 json.null = {}
-
--- Resolved lazily in decode(): VLC loads extension scripts in a
--- restricted state (descriptor scan) where the standard libs are
--- absent, so indexing them at load time would fail the whole file.
+--
+--
+--
 local byte, char, sub, concat, floor
-
--- Encode one Unicode code point as UTF-8 bytes (Lua 5.1 has no utf8 lib).
+--
 local function utf8_encode(cp)
   if cp < 0x80 then
     return char(cp)
@@ -59,7 +54,6 @@ local function utf8_encode(cp)
                 0x80 + (floor(cp / 64) % 64), 0x80 + (cp % 64))
   end
 end
-
 function json.decode(str)
   byte, char, sub, concat, floor =
     string.byte, string.char, string.sub, table.concat, math.floor
@@ -67,27 +61,21 @@ function json.decode(str)
     error("json decode error at byte 1: expected a string, got " ..
           type(str), 0)
   end
-
   local len = #str
-  local pos = 1 -- byte index of the next unconsumed byte
-
+  local pos = 1 --
   local function fail(msg)
     error("json decode error at byte " .. pos .. ": " .. msg, 0)
   end
-
   local function peek()
-    return byte(str, pos) -- nil past end of input
+    return byte(str, pos) --
   end
-
   local function skip_ws()
     while pos <= len do
       local b = byte(str, pos)
       if b == 32 or b == 9 or b == 10 or b == 13 then pos = pos + 1 else break end
     end
   end
-
-  local parse_value -- forward declaration (mutual recursion)
-
+  local parse_value --
   local function read_hex4()
     if pos + 3 > len then fail("truncated \\u escape") end
     local hex = sub(str, pos, pos + 3)
@@ -98,17 +86,17 @@ function json.decode(str)
     return tonumber(hex, 16)
   end
   local function parse_string()
-    pos = pos + 1 -- consume opening quote
+    pos = pos + 1 --
     local parts = {}
     local chunk_start = pos
     while true do
       if pos > len then fail("unterminated string") end
       local b = byte(str, pos)
-      if b == 34 then -- closing quote
+      if b == 34 then --
         parts[#parts + 1] = sub(str, chunk_start, pos - 1)
         pos = pos + 1
         return concat(parts)
-      elseif b == 92 then -- backslash escape
+      elseif b == 92 then --
         parts[#parts + 1] = sub(str, chunk_start, pos - 1)
         pos = pos + 1
         if pos > len then fail("unterminated string") end
@@ -125,7 +113,7 @@ function json.decode(str)
         elseif e == "u" then
           local cp = read_hex4()
           if cp >= 0xD800 and cp <= 0xDBFF then
-            -- High surrogate: low surrogate must follow immediately.
+            --
             if sub(str, pos, pos + 1) ~= "\\u" then
               fail("lone high surrogate in string escape")
             end
@@ -150,20 +138,19 @@ function json.decode(str)
       end
     end
   end
-
-  -- Number grammar: -? (0|[1-9][0-9]*) (.[0-9]+)? ([eE][+-]?[0-9]+)?
+  --
   local function parse_number()
     local start = pos
-    if peek() == 45 then pos = pos + 1 end -- '-'
+    if peek() == 45 then pos = pos + 1 end --
     local b = peek()
-    if b == 48 then -- '0'
+    if b == 48 then --
       pos = pos + 1
-    elseif b and b >= 49 and b <= 57 then -- '1'..'9'
+    elseif b and b >= 49 and b <= 57 then --
       while peek() and peek() >= 48 and peek() <= 57 do pos = pos + 1 end
     else
       fail("invalid number")
     end
-    if peek() == 46 then -- '.'
+    if peek() == 46 then --
       pos = pos + 1
       if not (peek() and peek() >= 48 and peek() <= 57) then
         fail("invalid number: digit expected after decimal point")
@@ -171,10 +158,10 @@ function json.decode(str)
       while peek() and peek() >= 48 and peek() <= 57 do pos = pos + 1 end
     end
     b = peek()
-    if b == 101 or b == 69 then -- 'e' / 'E'
+    if b == 101 or b == 69 then --
       pos = pos + 1
       b = peek()
-      if b == 43 or b == 45 then pos = pos + 1 end -- '+' / '-'
+      if b == 43 or b == 45 then pos = pos + 1 end --
       if not (peek() and peek() >= 48 and peek() <= 57) then
         fail("invalid number: digit expected in exponent")
       end
@@ -192,17 +179,17 @@ function json.decode(str)
     return value
   end
   local function parse_array()
-    pos = pos + 1 -- consume '['
+    pos = pos + 1 --
     local arr = {}
     skip_ws()
-    if peek() == 93 then pos = pos + 1; return arr end -- ']'
+    if peek() == 93 then pos = pos + 1; return arr end --
     while true do
       arr[#arr + 1] = parse_value()
       skip_ws()
       local b = peek()
-      if b == 44 then -- ','
+      if b == 44 then --
         pos = pos + 1
-      elseif b == 93 then -- ']'
+      elseif b == 93 then --
         pos = pos + 1
         return arr
       else
@@ -211,10 +198,10 @@ function json.decode(str)
     end
   end
   local function parse_object()
-    pos = pos + 1 -- consume '{'
+    pos = pos + 1 --
     local obj = {}
     skip_ws()
-    if peek() == 125 then pos = pos + 1; return obj end -- '}'
+    if peek() == 125 then pos = pos + 1; return obj end --
     while true do
       skip_ws()
       if peek() ~= 34 then
@@ -222,16 +209,16 @@ function json.decode(str)
       end
       local key = parse_string()
       skip_ws()
-      if peek() ~= 58 then -- ':'
+      if peek() ~= 58 then --
         fail("expected ':' after object key")
       end
       pos = pos + 1
       obj[key] = parse_value()
       skip_ws()
       local b = peek()
-      if b == 44 then -- ','
+      if b == 44 then --
         pos = pos + 1
-      elseif b == 125 then -- '}'
+      elseif b == 125 then --
         pos = pos + 1
         return obj
       else
@@ -244,22 +231,21 @@ function json.decode(str)
     local b = peek()
     if b == nil then
       fail("unexpected end of input")
-    elseif b == 123 then -- '{'
+    elseif b == 123 then --
       return parse_object()
-    elseif b == 91 then -- '['
+    elseif b == 91 then --
       return parse_array()
-    elseif b == 34 then -- '"'
+    elseif b == 34 then --
       return parse_string()
-    elseif b == 116 then return parse_literal("true", true) -- 't'
-    elseif b == 102 then return parse_literal("false", false) -- 'f'
-    elseif b == 110 then return parse_literal("null", json.null) -- 'n'
+    elseif b == 116 then return parse_literal("true", true) --
+    elseif b == 102 then return parse_literal("false", false) --
+    elseif b == 110 then return parse_literal("null", json.null) --
     elseif b == 45 or (b >= 48 and b <= 57) then
       return parse_number()
     else
       fail("unexpected character '" .. sub(str, pos, pos) .. "'")
     end
   end
-
   local value = parse_value()
   skip_ws()
   if pos <= len then
@@ -267,29 +253,24 @@ function json.decode(str)
   end
   return value
 end
--- END embedded json decoder
-
+--
 M.json = json
-
--- ---------------------------------------------------------------------------
--- Small pure helpers
--- ---------------------------------------------------------------------------
-
+--
+--
+--
 local function trim(s)
   if type(s) ~= "string" then return "" end
   return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 M.trim = trim
-
---- Quote one argument for POSIX sh: single-quote wrap, with embedded
---- single quotes escaped as '\'' (close, escaped quote, reopen).
+--
+--
 function M.shell_quote(s)
   if s == nil then s = "" end
   return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
-
---- Join a binary and an argument array into one shell command string,
---- every word single-quote escaped via M.shell_quote.
+--
+--
 function M.command_string(binary, args)
   local parts = { M.shell_quote(binary) }
   for i = 1, #(args or {}) do
@@ -297,13 +278,11 @@ function M.command_string(binary, args)
   end
   return table.concat(parts, " ")
 end
-
---- Detached-spawn form of a command (for os.execute backgrounding).
+--
 function M.detached_string(binary, args)
   return M.command_string(binary, args) .. " >/dev/null 2>&1 &"
 end
-
---- `kill <pid>` command string; nil,err unless pid is a positive int.
+--
 function M.kill_command(pid)
   local n = tonumber(pid)
   if n == nil or n <= 0 or n ~= math.floor(n) then
@@ -311,15 +290,14 @@ function M.kill_command(pid)
   end
   return "kill " .. tostring(n)
 end
-
---- Normalize the inconsistent return shapes of a popen/file close
---- into an exit code (or nil when undeterminable):
----   number            -> that code (POSIX wait status >= 256 with a
----                        zero low byte is shifted back down)
----   true              -> 0 (Lua 5.1 popen:close() returns true even
----                        on child failure; callers must also check
----                        the captured output parses)
----   nil/false,"exit",n -> n; nil/false,n -> n
+--
+--
+--
+--
+--
+--
+--
+--
 function M.normalize_exit(a, b, c)
   if type(a) == "number" then
     if a >= 256 and a % 256 == 0 then return math.floor(a / 256) end
@@ -330,19 +308,17 @@ function M.normalize_exit(a, b, c)
   if type(b) == "number" then return b end
   return nil
 end
-
 local function file_exists(path)
   local f = io.open(path, "r")
   if f then f:close(); return true end
   return false
 end
-
---- Resolve the playr binary. opts (all optional, injectable for tests):
----   env    table with PLAYR_BIN, a function(name)->value, or nil to
----          fall back to os.getenv
----   dir    directory whose sibling `playr` wins over PATH when present
----   exists function(path)->boolean (default: io.open probe)
---- Precedence: $PLAYR_BIN > <dir>/playr (when it exists) > "playr".
+--
+--
+--
+--
+--
+--
 function M.resolve_playr(opts)
   opts = opts or {}
   local env_val
@@ -368,13 +344,11 @@ function M.resolve_playr(opts)
   end
   return "playr"
 end
-
--- ---------------------------------------------------------------------------
--- Control fields (parity with the former egui front-end)
--- ---------------------------------------------------------------------------
-
---- Parse one numeric control field: empty/`0` means unset (nil).
---- Returns value|nil, or nil,err for non-numeric input.
+--
+--
+--
+--
+--
 function M.parse_optional_field(text, field)
   local t = trim(tostring(text or ""))
   if t == "" then return nil end
@@ -385,9 +359,8 @@ function M.parse_optional_field(text, field)
   if n == 0 then return nil end
   return n
 end
-
---- Quality field: like parse_optional_field but also accepts a
---- trailing "p" ("720p" as well as "720").
+--
+--
 function M.parse_quality_field(text)
   local t = trim(tostring(text or ""))
   t = t:gsub("[pP]$", "")
@@ -399,20 +372,18 @@ function M.parse_quality_field(text)
   if n == 0 then return nil end
   return n
 end
-
---- Validate params: an episode without a season is an error,
---- mirroring the CLI `requires = "season"` constraint.
---- Returns true, or nil,err.
+--
+--
+--
 function M.validate_params(params)
   if params and params.episode ~= nil and params.season == nil then
     return nil, "Episode needs a season: set Season first (0/empty = unset)."
   end
   return true
 end
-
---- Build params from the three control texts and validate them.
---- Returns params table ({quality=,season=,episode=}, only set
---- fields present) or nil,err.
+--
+--
+--
 function M.params_from_fields(quality_text, season_text, episode_text)
   local params = {}
   local v, err
@@ -433,7 +404,6 @@ function M.params_from_fields(quality_text, season_text, episode_text)
   if not ok then return nil, verr end
   return params
 end
-
 local function push_param_args(args, params)
   if params then
     if params.quality ~= nil then
@@ -449,26 +419,22 @@ local function push_param_args(args, params)
   return args
 end
 M.push_param_args = push_param_args
-
--- ---------------------------------------------------------------------------
--- Command builders: args arrays (nil,err on invalid params) and the
--- final shell strings built from them.
--- ---------------------------------------------------------------------------
-
+--
+--
+--
+--
 function M.search_args(query, params)
   local ok, err = M.validate_params(params)
   if not ok then return nil, err end
   return push_param_args(
     { "find", tostring(query or ""), "--list", "--json" }, params)
 end
-
 function M.play_args(query, index, params)
   local ok, err = M.validate_params(params)
   if not ok then return nil, err end
   return push_param_args(
     { "find", tostring(query or ""), "--pick", tostring(index) }, params)
 end
-
 function M.print_url_args(query, index, params)
   local ok, err = M.validate_params(params)
   if not ok then return nil, err end
@@ -476,7 +442,6 @@ function M.print_url_args(query, index, params)
     { "find", tostring(query or ""), "--pick", tostring(index),
       "--print-url" }, params)
 end
-
 function M.serve_find_args(query, index, params)
   local ok, err = M.validate_params(params)
   if not ok then return nil, err end
@@ -485,30 +450,25 @@ function M.serve_find_args(query, index, params)
       tostring(index) },
     params)
 end
-
 function M.serve_args(magnet)
   if type(magnet) ~= "string" or trim(magnet) == "" then
     return nil, "serve needs a magnet URI."
   end
   return { "--serve", magnet }
 end
-
 function M.history_args()
   return { "history", "--json" }
 end
-
 function M.next_args()
   return { "--next" }
 end
-
 function M.continue_args()
   return { "--continue" }
 end
-
---- Replay a history entry: a movie plays its title directly
---- (`playr "<title>"`); an episode searches `find` with its
---- season/episode, falling back to the direct title when either
---- is missing (parity with the former egui GUI).
+--
+--
+--
+--
 function M.history_play_args(entry)
   if entry and entry.kind == "episode"
       and entry.season ~= nil and entry.episode ~= nil then
@@ -518,7 +478,6 @@ function M.history_play_args(entry)
   end
   return { tostring(entry and entry.title or "") }
 end
-
 local function string_builder(args_fn)
   return function(binary, ...)
     local args, err = args_fn(...)
@@ -526,7 +485,6 @@ local function string_builder(args_fn)
     return M.command_string(binary, args), args
   end
 end
-
 M.search_command = string_builder(M.search_args)
 M.play_command = string_builder(M.play_args)
 M.print_url_command = string_builder(M.print_url_args)
@@ -536,41 +494,33 @@ M.history_command = string_builder(M.history_args)
 M.next_command = string_builder(M.next_args)
 M.continue_command = string_builder(M.continue_args)
 M.history_play_command = string_builder(M.history_play_args)
-
---- Detached string for a find --pick fallback playback.
+--
 function M.detach_find_command(binary, query, index, params)
   local args, err = M.play_args(query, index, params)
   if not args then return nil, err end
   return M.detached_string(binary, args)
 end
-
--- ---------------------------------------------------------------------------
--- Response parsing (parity with the former egui front-end's parse_* helpers)
--- ---------------------------------------------------------------------------
-
+--
+--
+--
 local function is_null(v) return v == nil or v == json.null end
-
 local function opt_string(v)
   if type(v) == "string" then return v end
   return nil
 end
-
 local function opt_nonempty_string(v)
   if type(v) == "string" and v ~= "" then return v end
   return nil
 end
-
 local function opt_number(v)
   if type(v) == "number" then return v end
   return nil
 end
-
 local function num_or(v, fallback)
   local n = opt_number(v)
   if n ~= nil then return n end
   return fallback
 end
-
 local function opt_quality(v)
   if type(v) == "number" then return v end
   if type(v) == "string" then
@@ -579,7 +529,6 @@ local function opt_quality(v)
   end
   return nil
 end
-
 local function decode_payload(text, what)
   if type(text) ~= "string" then
     return nil, "invalid JSON from playr (" .. what .. "): expected a string"
@@ -590,9 +539,8 @@ local function decode_payload(text, what)
   end
   return value
 end
-
---- Parse `find --list --json` output into {query,season,episode,
---- matches={rows}}. Returns nil,err on invalid JSON / no matches.
+--
+--
 function M.parse_search(text)
   local value, err = decode_payload(text, "search")
   if not value then return nil, err end
@@ -631,9 +579,8 @@ function M.parse_search(text)
     matches = matches,
   }
 end
-
---- Parse `history --json` output into an entries array.
---- Returns nil,err on invalid JSON / no entries.
+--
+--
 function M.parse_history(text)
   local value, err = decode_payload(text, "history")
   if not value then return nil, err end
@@ -655,22 +602,20 @@ function M.parse_history(text)
   end
   return entries
 end
-
 local function split_lines(text)
   local lines = {}
   if type(text) ~= "string" then return lines end
   for line in (text .. "\n"):gmatch("(.-)\r?\n") do
     lines[#lines + 1] = line
   end
-  -- gmatch above yields a trailing empty chunk for a final newline;
-  -- drop trailing empty lines.
+  --
+  --
   while #lines > 0 and lines[#lines] == "" do lines[#lines] = nil end
   return lines
 end
-
---- Parse a serve response: line 1 = URL, line 2 = `PID <n>`.
---- Accepts one text blob, or (line1, line2) read separately.
---- Returns {url=, pid=} or nil,err.
+--
+--
+--
 function M.parse_serve_response(text, pid_line)
   if pid_line ~= nil then
     text = tostring(text or "") .. "\n" .. tostring(pid_line)
@@ -686,9 +631,8 @@ function M.parse_serve_response(text, pid_line)
   end
   return { url = url, pid = tonumber(pid) }
 end
-
---- Parse `--print-url` output: the first non-empty line is the URL.
---- Returns url or nil,err.
+--
+--
 function M.parse_print_url(text)
   local lines = split_lines(text)
   for i = 1, #lines do
@@ -697,20 +641,17 @@ function M.parse_print_url(text)
   end
   return nil, "playr printed no URL."
 end
-
--- ---------------------------------------------------------------------------
--- Row text (parity with the former egui front-end)
--- ---------------------------------------------------------------------------
-
---- Primary row text: `describe`, plus `— "<episode_title>"` when set.
+--
+--
+--
+--
 function M.primary_text(m)
   local text = (m and opt_nonempty_string(m.describe)) or (m and m.title) or ""
   local et = m and opt_nonempty_string(m.episode_title)
   if et then text = text .. ' — "' .. et .. '"' end
   return text
 end
-
---- Secondary row text: engine, quality, archive identifier, seeds.
+--
 function M.secondary_text(m)
   local parts = {}
   if m then
@@ -726,16 +667,14 @@ function M.secondary_text(m)
   end
   return table.concat(parts, " · ")
 end
-
---- Format a resume position as `h:mm:ss`.
+--
 function M.format_position(position_secs)
   local s = math.floor(tonumber(position_secs) or 0)
   return string.format("%d:%02d:%02d",
     math.floor(s / 3600), math.floor((s % 3600) / 60), s % 60)
 end
-
---- History row text: title, plus `SxxExx` for complete episode
---- entries, plus the resume position (or `—`).
+--
+--
 function M.history_row_text(entry)
   local text = tostring(entry.title or "")
   if entry.kind == "episode" and entry.season ~= nil
@@ -748,17 +687,15 @@ function M.history_row_text(entry)
   end
   return text .. " · " .. pos
 end
-
--- ---------------------------------------------------------------------------
--- Play dispatch decision (pure): source kind -> action kind
--- ---------------------------------------------------------------------------
-
---- Decide how to play a match row:
----   source "archive"                    -> "print-url"
----   source "magnet" with a magnet URI   -> "serve-magnet"
----   source "magnet" (no URI) or "page"  -> "serve-find"
----   anything else                       -> "detach" (fallback spawn)
---- Returns {kind=, index=, source=, magnet=, page_url=} or nil,err.
+--
+--
+--
+--
+--
+--
+--
+--
+--
 function M.decide_play(m)
   if type(m) ~= "table" then return nil, "no match selected." end
   local source = opt_string(m.source) or ""
@@ -778,9 +715,8 @@ function M.decide_play(m)
   end
   return action
 end
-
---- Pick a selection id from a list widget's get_selection() table
---- ({[id]=text, ...}): the lowest numeric id, or nil for none.
+--
+--
 function M.pick_selection(sel)
   if type(sel) ~= "table" then return nil end
   local best = nil
@@ -792,7 +728,6 @@ function M.pick_selection(sel)
   end
   return best
 end
-
 M.DESCRIPTOR = {
   title = "playr",
   version = "1.0",
@@ -803,12 +738,10 @@ M.DESCRIPTOR = {
     .. "($PLAYR_BIN or PATH) via io.popen; see packaging/vlc/install.sh.",
   capabilities = {},
 }
-
--- ---------------------------------------------------------------------------
--- VLC UI (only exercised when the `vlc` global exists; defining these
--- locals is safe without it -- they are never called during tests)
--- ---------------------------------------------------------------------------
-
+--
+--
+--
+--
 local dlg = nil
 local search_w, quality_w, season_w, episode_w
 local results_w, history_w, status_w
@@ -818,16 +751,13 @@ local searched_query = ""
 local searched_params = {}
 local serve_pid = nil
 local serve_handle = nil
-
 local function set_status(text)
   if status_w then status_w:set_text(tostring(text)) end
   if vlc and vlc.msg then vlc.msg.info("[playr] " .. tostring(text)) end
 end
-
 local function playr_bin()
   return M.resolve_playr()
 end
-
 local function kill_serve()
   if serve_pid ~= nil then
     local cmd = M.kill_command(serve_pid)
@@ -840,13 +770,11 @@ local function kill_serve()
     pcall(function() h:close() end)
   end
 end
-
 local function spawn_detached(binary, args)
   local cmd = M.detached_string(binary, args)
   os.execute(cmd)
   return cmd
 end
-
 local function run_capture(cmd)
   if type(io.popen) ~= "function" then
     return nil, "io.popen is unavailable in this VLC build."
@@ -857,12 +785,10 @@ local function run_capture(cmd)
   local a, b, c = h:close()
   return out, M.normalize_exit(a, b, c)
 end
-
 local function add_and_play(url, name)
   vlc.playlist.add({ { path = url, name = name } })
   vlc.playlist.play()
 end
-
 local function do_search()
   local query = trim(search_w:get_text())
   if query == "" then
@@ -898,13 +824,12 @@ local function do_search()
   matches = response.matches
   results_w:clear()
   for i = 1, #matches do
-    -- Full describe goes in the list; secondary detail is shown in
-    -- the status label by the Play poll (list rows truncate).
+    --
+    --
     results_w:add_value(M.primary_text(matches[i]), i)
   end
   set_status(#matches .. ' match(es) for "' .. query .. '"')
 end
-
 local function fallback_detach(row, reason)
   local cmd = M.detach_find_command(
     playr_bin(), searched_query, row.index, searched_params)
@@ -912,7 +837,6 @@ local function fallback_detach(row, reason)
   set_status("Playing #" .. tostring(row.index)
     .. " in a separate window via playr (" .. reason .. ")…")
 end
-
 local function play_via_serve(cmd, row, fallback_reason)
   kill_serve()
   if type(io.popen) ~= "function" then
@@ -937,7 +861,6 @@ local function play_via_serve(cmd, row, fallback_reason)
   add_and_play(served.url, row.describe or row.title)
   set_status("Playing via playr serve (pid " .. served.pid .. ")…")
 end
-
 local function do_play()
   local sel = results_w:get_selection()
   local id = M.pick_selection(sel)
@@ -982,7 +905,6 @@ local function do_play()
       .. tostring(row.source) .. "'")
   end
 end
-
 local function do_refresh_history()
   local out, code = run_capture(M.history_command(playr_bin()))
   if not out then
@@ -1000,7 +922,6 @@ local function do_refresh_history()
     history_w:add_value(M.history_row_text(history_entries[i]), i)
   end
 end
-
 local function do_history_play()
   local id = M.pick_selection(history_w:get_selection())
   local entry = id and history_entries[id]
@@ -1011,17 +932,14 @@ local function do_history_play()
   spawn_detached(playr_bin(), M.history_play_args(entry))
   set_status('Playing "' .. entry.title .. '" via playr…')
 end
-
 local function do_next()
   spawn_detached(playr_bin(), M.next_args())
   set_status("Playing next episode via playr…")
 end
-
 local function do_continue()
   spawn_detached(playr_bin(), M.continue_args())
   set_status("Continuing via playr…")
 end
-
 local function guarded(fn)
   return function(...)
     local ok, err = pcall(fn, ...)
@@ -1030,7 +948,6 @@ local function guarded(fn)
     end
   end
 end
-
 local function teardown_dialog()
   kill_serve()
   if dlg then
@@ -1041,20 +958,17 @@ local function teardown_dialog()
   search_w, quality_w, season_w, episode_w = nil, nil, nil, nil
   results_w, history_w, status_w = nil, nil, nil
 end
-
--- VLC registration: guarded so dofile/require without a `vlc` global
--- (the test harness) is safe and simply returns M.
--- Defined unconditionally: VLC also loads this file in scan contexts
--- without a `vlc` global, where a missing descriptor() is a warning
--- (and, for the extension scan, a skipped script).
+--
+--
+--
+--
+--
 function descriptor()
   return M.DESCRIPTOR
 end
-
 if vlc ~= nil then
   function meta_changed()
   end
-
   function activate()
     if dlg then
       dlg:show()
@@ -1082,14 +996,11 @@ if vlc ~= nil then
     dlg:show()
     do_refresh_history()
   end
-
   function close()
     teardown_dialog()
   end
-
   function deactivate()
     teardown_dialog()
   end
 end
-
 return M

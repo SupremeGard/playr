@@ -1,58 +1,17 @@
-[package]
-name = "playr"
+[workspace]
+members = ["crates/playr", "crates/vistora"]
+exclude = ["vendor/zed-xim", "vendor/gpui-fast-linux"]
+resolver = "3"
+default-members = ["crates/playr"]
+
+[workspace.package]
 version = "1.9.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Play any media URL or file in VLC, mpv, or any other player, resolving web pages with yt-dlp"
 license = "MIT"
-keywords = ["cli", "media", "vlc", "mpv", "yt-dlp"]
-categories = ["command-line-utilities", "multimedia"]
-readme = "README.md"
 repository = "https://github.com/SupremeGard/playr"
-documentation = "https://docs.rs/playr"
-exclude = ["/.github", "/.agents", "/skills-lock.json"]
 
-[features]
-default = ["embedded-torrent"]
-# Embedded torrent engine for magnet links (pure Rust; no external
-# torrent subprocess). Optional so --no-default-features builds a
-# magnet-less binary whose magnet path returns a structured error.
-embedded-torrent = ["dep:librqbit", "dep:tokio"]
-# VISTORA GPUI front-end (src/bin/vistora.rs + src/vistora/): purely
-# additive and non-default — the GPUI stack is large and platform-specific
-# (needs Rust 1.100+, now our MSRV), so the default CLI/release builds
-# must never pull it in.
-vistora = ["dep:gpui-kit", "dep:gpui-webview", "dep:wry", "dep:argon2"]
-# UI integration tests for VISTORA (tests/vistora_ui.rs): enables gpui-kit's
-# test-support instrumentation only when explicitly opted in, so default
-# `cargo test` builds never compile the test harness.
-vistora-tests = ["vistora", "gpui-kit?/test-support"]
-
-[[bin]]
-name = "vistora"
-path = "src/bin/vistora.rs"
-required-features = ["vistora"]
-
-[[test]]
-name = "vistora_ui"
-path = "tests/vistora_ui.rs"
-required-features = ["vistora-tests"]
-
-[dependencies]
-# Embedded torrent client, pinned =8.1.1 (chosen under the former 1.85
-# MSRV floor and retained unchanged after the raise to 1.100 in 1.9.0 —
-# see CHANGELOG): the 9.x line (and its transitive atoi 3 / newest
-# url/icu/uuid pins) declares rustc > 1.85, while 8.1.1 builds on 1.85 —
-# Cargo.lock additionally pins a few transitive versions
-# (encoding_rs, idna_adapter, darling, serde_with, uuid, parking_lot,
-# atoi, leaky-bucket) to the newest releases compatible with that
-# original 1.85 floor; url is at 2.5.9 after the MSRV 1.100 raise
-# (RUSTSEC-2026-0592, issue #118). Minimal features: no http-api server/client
-# and no postgres; rust-tls gives HTTPS tracker announces without
-# linking OpenSSL. tokio is declared explicitly because the range
-# server bridges its async FileStream API via a runtime Handle.
-librqbit = { version = "=8.1.1", optional = true, default-features = false, features = ["rust-tls"] }
-tokio = { version = "1", optional = true, features = ["rt-multi-thread", "time", "io-util"] }
+[workspace.dependencies]
 # CLI parsing: derive keeps the flag surface declarative and self-documenting.
 clap = { version = "4.5", features = ["derive", "env"] }
 # Typed library errors; Display/source/From generated, no runtime cost.
@@ -66,72 +25,36 @@ serde_json = "1.0"
 # replaces the curl subprocess. ureq 3.6 declares rust-version 1.85,
 # which matched the MSRV floor in force when this pin was chosen; the
 # pin is retained unchanged after the raise to 1.100 in 1.9.0. The
-# rustls-no-provider build plus the
-# explicit ring provider below (installed in main) keeps ONE crypto
-# backend in the binary: ureq's default aws-lc-rs clashed at link time
-# with librqbit/reqwest's ring on aarch64-musl (duplicate symbols).
+# rustls-no-provider build plus the explicit ring provider below (installed
+# in main) keeps ONE TLS provider (ring): ureq's default aws-lc-rs provider
+# clashed at link time with librqbit/reqwest's ring on aarch64-musl
+# (duplicate symbols). librqbit's sha1 wrapper still links
+# aws-lc-rs/aws-lc-sys for SHA-1 when embedded-torrent is enabled, so the
+# binary contains ring (TLS) and aws-lc-sys (torrent hashing).
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-# SHA-256 verification of self-provisioned tools (src/tools.rs): a pinned
+# SHA-256 verification of self-provisioned tools (crates/playr/src/tools.rs): a pinned
 # checksum is only worth having if it is computed in-process, not by
 # shelling out to sha256sum (which may itself be absent). This is the sole
 # new runtime dependency; sha2 0.10.x builds on the 1.85 floor in force
 # when it was chosen (verified then with `cargo +1.85 test`) and is
 # retained unchanged after the raise to 1.100 in 1.9.0.
 sha2 = "0.10"
-# SIGPIPE disposition reset in the binary (src/main.rs): restores the
-# conventional Unix behaviour so `playr … | head` exits quietly instead
-# of panicking on EPIPE. The library itself never touches signals.
-libc = "0.2.191"
-# SIGTERM/SIGINT wait for --serve modes (src/run.rs): the iterator API
-# blocks a plain thread on a signal pipe, so the serve wait never needs
-# to block_on inside the embedded engine's tokio runtime. Pinned =0.4.6
-# (declares rust-version 1.66; verified on the then-MSRV 1.85 and
-# retained unchanged after the raise to 1.100 in 1.9.0) — only the
-# iterator feature (no low-level/channel extras).
-signal-hook = { version = "=0.4.6", default-features = false, features = ["iterator"] }
-# VISTORA desktop app: the single sanctioned GUI dependency for the new
-# front-end (GPUI + styled components via gpui_kit::*). Opt-in only; see
-# the `vistora` feature above. Pinned to the current 0.13 line documented
-# at gpui-kit.com/docs/getting-started.
-gpui-kit = { version = "=0.13.0", optional = true }
-# Embedded player surface (gpui-webview is a separate sibling crate in
-# 0.13, not a gpui-kit feature): hosts a WebView2 <video> for
-# browser-playable streams inside VISTORA. Default features (gpui-pre)
-# must stay aligned with gpui-kit above.
-gpui-webview = { version = "=0.13.0", optional = true }
-wry = { version = "0.57.3", optional = true }
 # Per-session capability tokens for the loopback embedded range server
 # (issue #110): OS CSPRNG, already present transitively in Cargo.lock.
 getrandom = "0.4.4"
-# Profile PIN hashing (issue #58, Vistora only): RustCrypto Argon2id.
-# Pinned =0.6.0 (declares rust-version 1.85 in its registry metadata,
-# below this crate's 1.100 MSRV; verified with
-# `cargo check --features vistora` on rustc 1.100.1 before adoption —
-# see the #58 implementation report). Default features provide random
-# salt generation (`getrandom`) and the PHC string format; the stored
-# credential is that PHC string (salt + hash + params, no plaintext).
-argon2 = { version = "=0.6.0", optional = true }
-
-[dev-dependencies]
-assert_cmd = "2.0"
-predicates = "3.1"
 tempfile = "3.14"
-# proptest 1.12 needs rustc 1.88+; fine now that our MSRV is 1.100, and
-# required by gpui-kit's test-support graph (gpui-fast).
-proptest = "1.12"
-insta = "1"
 
-[lints.rust]
+[workspace.lints.rust]
 # warn (not forbid) at package level so the binary's one documented
-# unsafe block (SIGPIPE reset in src/main.rs, expect-suppressed) can
+# unsafe block (SIGPIPE reset in crates/playr/src/main.rs, expect-suppressed) can
 # compile; the library denies unsafe via #![deny] in lib.rs, with
 # narrow reasoned #[expect] exceptions only where edition 2024
 # requires them (env mutation in tests / Vistora startup).
 unsafe_code = "warn"
 missing_docs = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
@@ -139,11 +62,15 @@ cargo = { level = "warn", priority = -1 }
 missing_const_for_fn = "warn"
 option_if_let_else = "warn"
 significant_drop_tightening = "warn"
+undocumented_unsafe_blocks = "warn"
 # Deliberate trade-offs, documented here rather than scattered as attributes.
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
-# Duplicate syn/windows-* versions come from clap_derive/tracing proc-macros
-# and platform crates, not from direct dependencies.
+# Duplicate versions come from transitive pins, proc-macros,
+# dev-dependencies, and platform stacks in `cargo tree --duplicates`
+# (for example librqbit's base64, rand/getrandom, syn/thiserror;
+# GPUI/WebView families such as bitflags, serde, hashbrown; and
+# windows-link/windows-sys on Windows), not from direct dependencies.
 multiple_crate_versions = "allow"
 
 [profile.release]
@@ -152,3 +79,12 @@ strip = true
 lto = true
 codegen-units = 1
 panic = "abort"
+
+[patch.crates-io]
+# zed-xim 0.4.0-zed is MIT; strip the XCB send_event bit in XIM ForwardEvent
+# deserialization so GPUI dispatches synthetic keys forwarded by gpui-webview.
+zed-xim = { path = "vendor/zed-xim" }
+# gpui-fast-linux 0.1.22 is Apache-2.0; backport upstream commit 4fa7df6f51
+# (#307) so closing a window with an open Wayland popup destroys popups before
+# drop_window borrows the Wayland client.
+gpui-fast-linux = { path = "vendor/gpui-fast-linux" }

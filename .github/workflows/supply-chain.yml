@@ -30,8 +30,8 @@ jobs:
           persist-credentials: false
 
       # Pinned to a full commit SHA (v2.1.5); the action image pins
-      # cargo-deny 0.22.x and runs `cargo deny check --all-features`
-      # against deny.toml.
+      # cargo-deny 0.22.x and runs `cargo deny --workspace --all-features check`
+      # against deny.toml, covering the root package and workspace member.
       # No rust-version override: the image's cargo (1.85) only gathers
       # graph metadata, which was verified to parse this workspace
       # (rust-version 1.100) with `cargo +1.85 metadata --locked
@@ -40,7 +40,7 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           log-level: warn
-          arguments: --all-features
+          arguments: --workspace --all-features
 
   machete:
     runs-on: ubuntu-latest

@@ -1,31 +1,4 @@
 #!/bin/sh
-# playr installer for POSIX shells (Linux / macOS).
-#
-# Downloads the prebuilt binary for this platform from a GitHub Release,
-# verifies its SHA-256 checksum against the published .sha256 sidecar,
-# and installs it into PLAYR_INSTALL_DIR (default: ~/.local/bin).
-#
-# Environment overrides:
-#   PLAYR_VERSION         Release tag or version to install, e.g. v1.2.0
-#                         or 1.2.0. Default: latest release (resolved via
-#                         the $BASE/latest redirect; no jq required).
-#   PLAYR_INSTALL_BASE_URL
-#                         Base URL for release downloads. Assets are
-#                         fetched from
-#                         $BASE/download/<tag>/<asset>.
-#                         Default:
-#                         https://github.com/SupremeGard/playr/releases
-#   PLAYR_INSTALL_DIR     Install directory.
-#                         Default: $HOME/.local/bin
-#
-# Requirements: curl, and sha256sum (Linux) or shasum (macOS) for
-# checksum verification. This installer fails hard if no checksum tool
-# is available or if the checksum does not match -- an unverified
-# binary is never installed.
-#
-# Windows is not supported by this script: download the .exe for
-# x86_64-pc-windows-msvc from the releases page linked above, or use
-# `cargo install --git https://github.com/SupremeGard/playr`.
 set -eu
 
 prog="install.sh"
@@ -37,12 +10,11 @@ err() {
 unsupported() {
     err "unsupported platform: OS='$1' arch='$2'"
     err "supported: Linux x86_64/aarch64 (musl) and macOS arm64 (aarch64-apple-darwin)."
-    err "install with cargo instead: cargo install --git https://github.com/SupremeGard/playr"
+    err "install with cargo instead: cargo install --git https://github.com/SupremeGard/playr --package playr"
     err "or download a prebuilt binary manually from: $base_url"
     exit 1
 }
 
-# Strip trailing slashes so URL joins below use exactly one '/'.
 strip_trailing_slashes() {
     _s="$1"
     while case "$_s" in */) true ;; *) false ;; esac; do
@@ -69,7 +41,6 @@ if ! command -v curl >/dev/null 2>&1; then
     exit 1
 fi
 
-# --- Platform detection -------------------------------------------------
 os="$(uname -s)"
 arch_raw="$(uname -m)"
 
@@ -77,7 +48,7 @@ case "$os" in
     CYGWIN*|MINGW*|MSYS*)
         err "this POSIX install script does not support Windows/MSYS/Cygwin (detected OS: $os)."
         err "download the x86_64-pc-windows-msvc .exe asset manually from: $base_url"
-        err "or install with cargo: cargo install --git https://github.com/SupremeGard/playr"
+        err "or install with cargo: cargo install --git https://github.com/SupremeGard/playr --package playr"
         exit 1
         ;;
 esac
@@ -96,11 +67,9 @@ case "$os/$arch" in
     *) unsupported "$os" "$arch_raw" ;;
 esac
 
-# --- Release resolution -------------------------------------------------
 tag=""
 version=""
 if [ -n "${PLAYR_VERSION:-}" ]; then
-    # Accept both "v1.2.0" and "1.2.0".
     version="${PLAYR_VERSION#v}"
     if [ -z "$version" ]; then
         err "PLAYR_VERSION='$PLAYR_VERSION' does not name a version."
@@ -108,9 +77,6 @@ if [ -n "${PLAYR_VERSION:-}" ]; then
     fi
     tag="v$version"
 else
-    # Resolve "latest" via the redirect GitHub serves for
-    # $base_url/latest -> $base_url/tag/vX.Y.Z. The effective URL's
-    # last path segment is the tag. This avoids any jq/API dependency.
     latest_url="$base_url/latest"
     if ! effective_url="$(curl -fsSL -o /dev/null -w '%{url_effective}' "$latest_url")"; then
         err "failed to resolve the latest release from: $latest_url"
@@ -134,7 +100,6 @@ asset="playr-$version-$target"
 asset_url="$base_url/download/$tag/$asset"
 checksum_url="$asset_url.sha256"
 
-# --- Download + verify --------------------------------------------------
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT INT TERM HUP
 
@@ -170,8 +135,6 @@ else
     exit 1
 fi
 
-# Compare case-insensitively: sidecars are lowercase hex, but be lenient
-# about tools that emit uppercase.
 expected_lc="$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')"
 actual_lc="$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')"
 if [ "$expected_lc" != "$actual_lc" ]; then
@@ -183,11 +146,8 @@ if [ "$expected_lc" != "$actual_lc" ]; then
 fi
 printf 'Checksum verified: %s\n' "$actual_lc"
 
-# --- Install ------------------------------------------------------------
 mkdir -p "$install_dir"
 
-# Install via a temporary file in the destination directory + rename so
-# a failed/interrupted copy never leaves a partial `playr` behind.
 tmp_dest="$install_dir/.playr.tmp.$$"
 trap 'rm -rf "$tmpdir"; rm -f "$tmp_dest"' EXIT INT TERM HUP
 cp "$tmpdir/$asset" "$tmp_dest"

@@ -1,0 +1,36 @@
+01_fmt_check	0	2.30	cargo fmt --all -- --check
+02_clippy_playr_all	0	0.33	cargo clippy -p playr --all-targets --locked -- -D warnings
+03_clippy_playr_no_default_lib	0	0.21	cargo clippy -p playr --no-default-features --lib --locked -- -D warnings
+04_clippy_playr_frontend_api	0	0.29	cargo clippy -p playr --all-targets --locked --features frontend-api -- -D warnings
+05_clippy_playr_no_default_frontend_api	0	0.24	cargo clippy -p playr --no-default-features --features frontend-api --all-targets --locked -- -D warnings
+06_clippy_vistora_default	0	0.93	cargo clippy -p vistora --all-targets --locked -- -D warnings
+07_clippy_vistora_tests	0	0.95	cargo clippy -p vistora --features vistora-tests --all-targets --locked -- -D warnings
+08_clippy_vistora_native_player	0	0.94	cargo clippy -p vistora --features native-player --all-targets --locked -- -D warnings
+09_clippy_vistora_native_player_tests	0	0.93	cargo clippy -p vistora --features native-player,vistora-tests --all-targets --locked -- -D warnings
+10_test_playr_default	0	63.09	env INSTA_UPDATE=no cargo test -p playr --locked
+11_test_playr_no_default_lib	0	1.68	env INSTA_UPDATE=no cargo test -p playr --no-default-features --lib --locked
+12_test_playr_frontend_api_lib	0	58.01	env INSTA_UPDATE=no cargo test -p playr --locked --features frontend-api --lib
+13_test_playr_no_default_frontend_api_lib	0	1.67	env INSTA_UPDATE=no cargo test -p playr --no-default-features --features frontend-api --locked --lib
+14_test_vistora_lib_default	0	20.95	env INSTA_UPDATE=no xvfb-run -a cargo test -p vistora --locked --lib
+15_test_vistora_lib_tests	0	50.87	env INSTA_UPDATE=no xvfb-run -a cargo test -p vistora --features vistora-tests --lib --locked
+16_test_vistora_lib_native_player	0	24.16	env INSTA_UPDATE=no xvfb-run -a cargo test -p vistora --features native-player --lib --locked
+17_test_vistora_lib_native_player_tests	0	76.75	env INSTA_UPDATE=no xvfb-run -a cargo test -p vistora --features native-player,vistora-tests --lib --locked
+18_test_vistora_e2e	0	344.43	env INSTA_UPDATE=no xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_e2e --locked
+19_test_vistora_player_fallback	0	26.50	env INSTA_UPDATE=no xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_player_fallback --locked
+20_test_vistora_embedded_open	0	21.98	env INSTA_UPDATE=no xvfb-run -a cargo test -p vistora --features vistora-tests --test vistora_embedded_open --locked
+21_test_vistora_embedded_open_native_player_tests	0	71.36	env INSTA_UPDATE=no xvfb-run -a cargo test -p vistora --features native-player,vistora-tests --test vistora_embedded_open --locked
+22_doc_vistora_default	0	3.80	env RUSTDOCFLAGS=-D warnings cargo doc -p vistora --no-deps --locked
+23_doc_vistora_native_player	0	3.80	env RUSTDOCFLAGS=-D warnings cargo doc -p vistora --no-deps --locked --features native-player
+24_cargo_deny_check	0	1.86	cargo deny check
+25_notices_check	0	0.65	python3 scripts/generate_third_party_notices.py --check
+26_dependency_isolation	0	0.26	bash /tmp/opencode/reusability-baseline/isolation_snippet.sh
+27_check_architecture	0	8.63	python3 scripts/check_architecture.py
+28_test_check_architecture	0	2.68	python3 scripts/test_check_architecture.py
+29_size_budget	0	5.74	python3 scripts/size-budget.py
+30_test_size_budget	0	0.43	python3 scripts/test_size_budget.py
+31_test_installers	0	0.73	python3 scripts/test_installers.py
+32_test_packaging	0	1.78	python3 scripts/test_packaging.py
+33_test_playback_tools	0	0.10	python3 scripts/test_playback_tools.py
+34_test_runtime_scripts	0	0.10	python3 scripts/test_runtime_scripts.py
+40_git_diff_check	0	0.00	git diff --check
+41_build_vistora	0	15.58	cargo build -p vistora --locked

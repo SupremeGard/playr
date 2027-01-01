@@ -1,0 +1,1302 @@
+Stage 3.5 grep inventory (tracked files; generated 2026-12-28T14:25:04Z)
+Repository branch: chore/maintainability-pass at ca118b8
+
+== Commands and totals ==
+$ git grep -l -E "playr|PLAYR_" | wc -l
+285
+$ git grep -n -E "playr|PLAYR_" | wc -l
+2199
+$ git grep -l "playr" | wc -l ; git grep -n "playr" | wc -l
+252
+1644
+$ git grep -l "PLAYR_" | wc -l ; git grep -n "PLAYR_" | wc -l
+91
+567
+$ git grep -l "playr::" | wc -l ; git grep -o "playr::" | wc -l
+107
+439
+$ git grep -h -o "PLAYR_[A-Z0-9_]*" | sort -u | wc -l
+56
+$ git grep -n "\\bPlayr\\b"
+crates/vistora/src/pages/downloads.rs:294:                    "Playr hashes the source in memory and verifies every piece before announcing it. Nothing is written into the source folder; symlinks and special files are refused.",
+docs/dependencies.md:3:Playr is a workspace with a committed `Cargo.lock`. Every dependency costs
+$ git ls-files crates/playr | wc -l
+190
+
+NOTE: case-insensitive grep also matches PlayRecent/PlayRequest/PLAYREADY;
+the counts above use case-sensitive lowercase playr plus uppercase PLAYR_.
+
+== Counts by top-level directory (union of playr and PLAYR_) ==
+    237 crates
+     20 docs
+      8 scripts
+      8 packaging
+      2 .github
+      1 THIRD_PARTY_NOTICES.md
+      1 size-budget.toml
+      1 README.md
+      1 LICENSE
+      1 .gitignore
+      1 deny.toml
+      1 CONTRIBUTING.md
+      1 CHANGELOG.md
+      1 Cargo.toml
+      1 Cargo.lock
+
+== Files matching lowercase playr or uppercase PLAYR_ (union) ==
+Cargo.lock
+Cargo.toml
+CHANGELOG.md
+CONTRIBUTING.md
+crates/playr/Cargo.toml
+crates/playr/src/backup.rs
+crates/playr/src/backup/tests.rs
+crates/playr/src/cli.rs
+crates/playr/src/cli/tests.rs
+crates/playr/src/disk_space.rs
+crates/playr/src/download/link.rs
+crates/playr/src/download/share/handle.rs
+crates/playr/src/download/tests.rs
+crates/playr/src/download/torrent.rs
+crates/playr/src/embedded/discovery.rs
+crates/playr/src/embedded/range/server.rs
+crates/playr/src/embedded/session/start/loopback_tests.rs
+crates/playr/src/embedded/session/start/setup.rs
+crates/playr/src/embedded/session/start/tests.rs
+crates/playr/src/embedded/session/subtitle_torrent_fixture.rs
+crates/playr/src/embedded/session/tests.rs
+crates/playr/src/error.rs
+crates/playr/src/error/tests.rs
+crates/playr/src/history/paths.rs
+crates/playr/src/history/profile.rs
+crates/playr/src/history/tests_persistence.rs
+crates/playr/src/history/tests_resolution.rs
+crates/playr/src/knaben.rs
+crates/playr/src/library/dirs.rs
+crates/playr/src/main.rs
+crates/playr/src/media.rs
+crates/playr/src/moderation_provider.rs
+crates/playr/src/moderation_provider/tests.rs
+crates/playr/src/moderation.rs
+crates/playr/src/player/capture/path.rs
+crates/playr/src/player.rs
+crates/playr/src/player/tests.rs
+crates/playr/src/run/catalog.rs
+crates/playr/src/run/doctor.rs
+crates/playr/src/run/find.rs
+crates/playr/src/run/moderation.rs
+crates/playr/src/run/moderation/tests.rs
+crates/playr/src/run/playback/tests.rs
+crates/playr/src/run/record.rs
+crates/playr/src/run/record/tests.rs
+crates/playr/src/run.rs
+crates/playr/src/run/serve/magnet.rs
+crates/playr/src/run/serve.rs
+crates/playr/src/run/serve/tests.rs
+crates/playr/src/run/setup.rs
+crates/playr/src/run/temp.rs
+crates/playr/src/search/http.rs
+crates/playr/src/state_lock.rs
+crates/playr/src/temp_names.rs
+crates/playr/src/tools/paths.rs
+crates/playr/src/tools/provision.rs
+crates/playr/src/tools/spec.rs
+crates/playr/src/tools/tests_archive.rs
+crates/playr/src/tools/tests_spec.rs
+crates/playr/src/torrent.rs
+crates/playr/src/tvmaze/cache.rs
+crates/playr/src/tvmaze.rs
+crates/playr/src/tvmaze/tests/cache.rs
+crates/playr/src/util.rs
+crates/playr/src/util/tests.rs
+crates/playr/src/ytdlp/tests.rs
+crates/playr/tests/cli/classify.rs
+crates/playr/tests/cli/common.rs
+crates/playr/tests/cli/download.rs
+crates/playr/tests/cli/find/knaben.rs
+crates/playr/tests/cli/find/listing.rs
+crates/playr/tests/cli/find/size_filter.rs
+crates/playr/tests/cli/find/torrents.rs
+crates/playr/tests/cli/history/next.rs
+crates/playr/tests/cli/history/output.rs
+crates/playr/tests/cli/history/subtitles.rs
+crates/playr/tests/cli/library.rs
+crates/playr/tests/cli/moderation.rs
+crates/playr/tests/cli/play.rs
+crates/playr/tests/cli/serve.rs
+crates/playr/tests/cli/setup_doctor.rs
+crates/playr/tests/snapshots/cli__help_output.snap
+crates/vistora/assets/vendor/hls/hls.min.js
+crates/vistora/Cargo.toml
+crates/vistora/src/app_boot.rs
+crates/vistora/src/app_loading/collections/tests.rs
+crates/vistora/src/app_persistence/tests.rs
+crates/vistora/src/app_playback/embedded_html_test_hook.rs
+crates/vistora/src/app_playback/tests/local_subtitles.rs
+crates/vistora/src/app_profiles/storage/tests.rs
+crates/vistora/src/app_profiles/tests.rs
+crates/vistora/src/app_profiles/test_support.rs
+crates/vistora/src/app/tests/shell.rs
+crates/vistora/src/components/search_panel.rs
+crates/vistora/src/lib.rs
+crates/vistora/src/pages/details_episodes.rs
+crates/vistora/src/pages/history.rs
+crates/vistora/src/pages/home_sections.rs
+crates/vistora/src/pages/library/highlights.rs
+crates/vistora/src/pages/library.rs
+crates/vistora/src/pages/settings/confirmations.rs
+crates/vistora/src/pages/settings/general.rs
+crates/vistora/src/pages/settings/playback.rs
+crates/vistora/src/pages/settings.rs
+crates/vistora/src/pages/settings/storage.rs
+crates/vistora/src/pages/statistics.rs
+crates/vistora/src/persistence/tests.rs
+crates/vistora/src/player_backend/native/mod.rs
+crates/vistora/src/player_backend/native/render.rs
+crates/vistora/src/player_backend/native/tests.rs
+crates/vistora/src/player_backend.rs
+crates/vistora/src/player_shell/autoplay/tests/state.rs
+crates/vistora/src/player_shell/tests/embedded.rs
+crates/vistora/src/player_shell/tests/lifecycle/reset_inventory.rs
+crates/vistora/src/player_shell/tests/session.rs
+crates/vistora/src/services/catalog/catalog_service/watched.rs
+crates/vistora/src/services/catalog/display_title.rs
+crates/vistora/src/services/catalog/episode_label.rs
+crates/vistora/src/services/catalog/query_translation/genre_clauses.rs
+crates/vistora/src/services/catalog/query_translation/grammar.rs
+crates/vistora/src/services/catalog/query_translation/merge.rs
+crates/vistora/src/services/catalog/query_translation/structured.rs
+crates/vistora/src/services/catalog/search_recents.rs
+crates/vistora/src/services/catalog/search_service.rs
+crates/vistora/src/services/catalog/search_service/tests.rs
+crates/vistora/src/services/downloads_service.rs
+crates/vistora/src/services/dto.rs
+crates/vistora/src/services/dto/tests.rs
+crates/vistora/src/services/library/episode_service.rs
+crates/vistora/src/services/library/episode_service/tests/media_ref.rs
+crates/vistora/src/services/library/library_service/directories.rs
+crates/vistora/src/services/library/library_service/duplicates.rs
+crates/vistora/src/services/library/library_service/index.rs
+crates/vistora/src/services/library/library_service/index/tests.rs
+crates/vistora/src/services/library/library_service/media_ref.rs
+crates/vistora/src/services/library/library_service/scan.rs
+crates/vistora/src/services/library/library_service/search.rs
+crates/vistora/src/services/library/library_service/series.rs
+crates/vistora/src/services/metadata/artwork_service/download.rs
+crates/vistora/src/services/metadata/artwork_service.rs
+crates/vistora/src/services/metadata/artwork_service/tests/cache.rs
+crates/vistora/src/services/metadata/metadata_service/cache/api_key.rs
+crates/vistora/src/services/metadata/metadata_service/cache/tests/keys.rs
+crates/vistora/src/services/metadata/metadata_service/model.rs
+crates/vistora/src/services/metadata/metadata_service/poster.rs
+crates/vistora/src/services/metadata/metadata_service/search.rs
+crates/vistora/src/services/personalization/collections_service/tests/serialization.rs
+crates/vistora/src/services/personalization/history_service/progress.rs
+crates/vistora/src/services/personalization/history_service.rs
+crates/vistora/src/services/personalization/history_service/tests.rs
+crates/vistora/src/services/personalization/history_service/viewing_resume.rs
+crates/vistora/src/services/personalization/recommender/rank/categorize.rs
+crates/vistora/src/services/personalization/recommender/rank/evidence.rs
+crates/vistora/src/services/personalization/stats_service.rs
+crates/vistora/src/services/personalization/watchlist_service/tests.rs
+crates/vistora/src/services/playback/metadata_resolution.rs
+crates/vistora/src/services/playback/playback_service/attempts.rs
+crates/vistora/src/services/playback/playback_service/download_source.rs
+crates/vistora/src/services/playback/playback_service/magnet.rs
+crates/vistora/src/services/playback/playback_service/requests.rs
+crates/vistora/src/services/playback/playback_service.rs
+crates/vistora/src/services/playback/playback_service/serve.rs
+crates/vistora/src/services/playback/playback_service/tests/attempts.rs
+crates/vistora/src/services/playback/playback_service/tests/requests.rs
+crates/vistora/src/services/playback/playback_service/tests.rs
+crates/vistora/src/services/playback/playback_service/tests/title_matching.rs
+crates/vistora/src/services/playback/playback_service/title_hits.rs
+crates/vistora/src/services/playback/player_html.rs
+crates/vistora/src/services/playback/player_html/tests.rs
+crates/vistora/src/services/playback/player_subtitle.rs
+crates/vistora/src/services/playback/player_subtitle/tests.rs
+crates/vistora/src/services/playback/player_temp.rs
+crates/vistora/src/services/playback/range_proxy.rs
+crates/vistora/src/services/playback/range_proxy/shared.rs
+crates/vistora/src/services/playback/range_proxy/upstream.rs
+crates/vistora/src/services/playback/ratings_service/model.rs
+crates/vistora/src/services/playback/ratings_service/tests.rs
+crates/vistora/src/services/playback/remux_service/hardware.rs
+crates/vistora/src/services/playback/remux_service/paths.rs
+crates/vistora/src/services/playback/remux_service/preflight.rs
+crates/vistora/src/services/playback/remux_service/preflight/tests.rs
+crates/vistora/src/services/playback/remux_service/probe/metadata.rs
+crates/vistora/src/services/playback/remux_service/probe.rs
+crates/vistora/src/services/playback/remux_service/progressive/crop.rs
+crates/vistora/src/services/playback/remux_service/runner.rs
+crates/vistora/src/services/playback/remux_service/tests/paths_commands.rs
+crates/vistora/src/services/playback/stream_format_service.rs
+crates/vistora/src/services/playback/stream_format_service/tests.rs
+crates/vistora/src/services/playback/subtitle_search_service.rs
+crates/vistora/src/services/playback/subtitle_search_service/tests.rs
+crates/vistora/src/services/playback/subtitle_service.rs
+crates/vistora/src/services/playback/subtitle_service/tests.rs
+crates/vistora/src/services/playback/title_match.rs
+crates/vistora/src/services/profile/profile_service/mod.rs
+crates/vistora/src/services/profile/profile_service/store/metadata.rs
+crates/vistora/src/services/profile/profile_service/store/pin_store.rs
+crates/vistora/src/services/profile/settings_service/discovery.rs
+crates/vistora/src/services/profile/settings_service/model.rs
+crates/vistora/src/services/profile/settings_service/model/tests.rs
+crates/vistora/src/services/profile/settings_service/mod.rs
+crates/vistora/src/services/profile/settings_service/paths.rs
+crates/vistora/src/services/profile/settings_service/sanitize.rs
+crates/vistora/src/services/profile/settings_service/store.rs
+crates/vistora/src/services/profile/settings_service/store/tests.rs
+crates/vistora/src/services/profile/state_lock.rs
+crates/vistora/src/services/profile/storage_service/backup.rs
+crates/vistora/src/services/profile/storage_service.rs
+crates/vistora/src/services/profile/storage_service/tests.rs
+crates/vistora/src/services/store.rs
+crates/vistora/src/services/string_recents.rs
+crates/vistora/src/services/system/command_palette/tests.rs
+crates/vistora/src/services/system/diagnostics_service.rs
+crates/vistora/src/services/system/diagnostics_service/tests.rs
+crates/vistora/src/services/system/error.rs
+crates/vistora/src/services/system/report_service.rs
+crates/vistora/src/services/system/visibility_service.rs
+crates/vistora/src/state/home_state/derive.rs
+crates/vistora/src/state/home_state/signals.rs
+crates/vistora/src/state/player_ui_state/subtitle_search.rs
+crates/vistora/src/state/profiles_state/boot.rs
+crates/vistora/src/state/profiles_state/tests/boot.rs
+crates/vistora/src/state/search_state/enrichment.rs
+crates/vistora/src/state/search_state/enrichment_test_hook.rs
+crates/vistora/src/state/watchlist_state.rs
+crates/vistora/tests/vistora_embedded_open/proxy_flows.rs
+crates/vistora/tests/vistora_embedded_open.rs
+crates/vistora/tests/vistora_player_fallback.rs
+crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs
+crates/vistora/tests/vistora_redesign_ui/downloads.rs
+crates/vistora/tests/vistora_redesign_ui/main.rs
+crates/vistora/tests/vistora_redesign_ui/search_latency/enrichment.rs
+crates/vistora/tests/vistora_redesign_ui/search_latency/failure.rs
+crates/vistora/tests/vistora_redesign_ui/search_latency/mock.rs
+crates/vistora/tests/vistora_redesign_ui/search_latency/recovery.rs
+crates/vistora/tests/vistora_redesign_ui/search_latency/support.rs
+crates/vistora/tests/vistora_redesign_ui/seed.rs
+crates/vistora/tests/vistora_redesign_ui/tv_details/mkv.rs
+crates/vistora/tests/vistora_redesign_ui/tv_details.rs
+crates/vistora/tests/vistora_ui/main.rs
+crates/vistora/tests/vistora_ui/pin.rs
+crates/vistora/tests/vistora_ui/watchlist.rs
+deny.toml
+docs/best-of-two-plan.md
+docs/dependencies.md
+docs/libmpv-gpui-spike.md
+docs/maintainability/evidence/stage1/cli-output.txt
+docs/maintainability/evidence/stage1/verification.md
+docs/maintainability/evidence/stage2a/help-output.txt
+docs/maintainability/evidence/stage2a/verification.md
+docs/maintainability/evidence/stage2b/manual-cli.txt
+docs/maintainability/evidence/stage2b/verification.md
+docs/maintainability/evidence/stage2b/verification.txt
+docs/maintainability/evidence/stage2c/verification.md
+docs/maintainability/evidence/stage3c/verification.md
+docs/maintainability/evidence/stage3e/verification.md
+docs/maintainability/evidence/stage3f/verification.md
+docs/maintainability/STATUS.md
+docs/PACKAGING.md
+docs/REFERENCE.md
+docs/sync-design.md
+docs/VALIDATION.md
+docs/vistora-architecture.md
+.github/workflows/ci.yml
+.github/workflows/release.yml
+.gitignore
+LICENSE
+packaging/README.md
+packaging/vistora.desktop
+packaging/vistora.metainfo.xml
+packaging/vlc/install.sh
+packaging/vlc/playr.lua
+packaging/vlc/README.md
+packaging/vlc/test_extension.lua
+packaging/vlc/test_json.lua
+README.md
+scripts/check_architecture.py
+scripts/install.sh
+scripts/package-vistora.py
+scripts/size-budget.py
+scripts/test_check_architecture.py
+scripts/test_installers.py
+scripts/test_packaging.py
+scripts/verify-vistora-archive.py
+size-budget.toml
+THIRD_PARTY_NOTICES.md
+
+== Files matching only uppercase PLAYR_ (no lowercase playr) ==
+crates/playr/src/history/profile.rs
+crates/playr/src/knaben.rs
+crates/playr/src/library/dirs.rs
+crates/playr/src/moderation_provider.rs
+crates/playr/src/moderation.rs
+crates/playr/src/search/http.rs
+crates/playr/src/tools/spec.rs
+crates/playr/src/tools/tests_archive.rs
+crates/playr/src/torrent.rs
+crates/playr/src/tvmaze/cache.rs
+crates/playr/src/tvmaze.rs
+crates/vistora/src/app_boot.rs
+crates/vistora/src/app_playback/embedded_html_test_hook.rs
+crates/vistora/src/pages/library.rs
+crates/vistora/src/pages/settings/playback.rs
+crates/vistora/src/player_backend/native/mod.rs
+crates/vistora/src/player_backend/native/render.rs
+crates/vistora/src/player_backend.rs
+crates/vistora/src/services/metadata/metadata_service/model.rs
+crates/vistora/src/services/playback/subtitle_search_service/tests.rs
+crates/vistora/src/state/player_ui_state/subtitle_search.rs
+crates/vistora/src/state/search_state/enrichment_test_hook.rs
+crates/vistora/tests/vistora_embedded_open/proxy_flows.rs
+crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs
+crates/vistora/tests/vistora_redesign_ui/downloads.rs
+crates/vistora/tests/vistora_redesign_ui/main.rs
+crates/vistora/tests/vistora_redesign_ui/search_latency/enrichment.rs
+crates/vistora/tests/vistora_redesign_ui/search_latency/failure.rs
+crates/vistora/tests/vistora_redesign_ui/search_latency/mock.rs
+crates/vistora/tests/vistora_redesign_ui/search_latency/recovery.rs
+crates/vistora/tests/vistora_redesign_ui/search_latency/support.rs
+crates/vistora/tests/vistora_redesign_ui/tv_details.rs
+crates/vistora/tests/vistora_ui/main.rs
+
+== crates/vistora files matching lowercase playr ==
+crates/vistora/assets/vendor/hls/hls.min.js
+crates/vistora/Cargo.toml
+crates/vistora/src/app_loading/collections/tests.rs
+crates/vistora/src/app_persistence/tests.rs
+crates/vistora/src/app_playback/tests/local_subtitles.rs
+crates/vistora/src/app_profiles/storage/tests.rs
+crates/vistora/src/app_profiles/tests.rs
+crates/vistora/src/app_profiles/test_support.rs
+crates/vistora/src/app/tests/shell.rs
+crates/vistora/src/components/search_panel.rs
+crates/vistora/src/lib.rs
+crates/vistora/src/pages/details_episodes.rs
+crates/vistora/src/pages/history.rs
+crates/vistora/src/pages/home_sections.rs
+crates/vistora/src/pages/library/highlights.rs
+crates/vistora/src/pages/settings/confirmations.rs
+crates/vistora/src/pages/settings/general.rs
+crates/vistora/src/pages/settings.rs
+crates/vistora/src/pages/settings/storage.rs
+crates/vistora/src/pages/statistics.rs
+crates/vistora/src/persistence/tests.rs
+crates/vistora/src/player_backend/native/tests.rs
+crates/vistora/src/player_shell/autoplay/tests/state.rs
+crates/vistora/src/player_shell/tests/embedded.rs
+crates/vistora/src/player_shell/tests/lifecycle/reset_inventory.rs
+crates/vistora/src/player_shell/tests/session.rs
+crates/vistora/src/services/catalog/catalog_service/watched.rs
+crates/vistora/src/services/catalog/display_title.rs
+crates/vistora/src/services/catalog/episode_label.rs
+crates/vistora/src/services/catalog/query_translation/genre_clauses.rs
+crates/vistora/src/services/catalog/query_translation/grammar.rs
+crates/vistora/src/services/catalog/query_translation/merge.rs
+crates/vistora/src/services/catalog/query_translation/structured.rs
+crates/vistora/src/services/catalog/search_recents.rs
+crates/vistora/src/services/catalog/search_service.rs
+crates/vistora/src/services/catalog/search_service/tests.rs
+crates/vistora/src/services/downloads_service.rs
+crates/vistora/src/services/dto.rs
+crates/vistora/src/services/dto/tests.rs
+crates/vistora/src/services/library/episode_service.rs
+crates/vistora/src/services/library/episode_service/tests/media_ref.rs
+crates/vistora/src/services/library/library_service/directories.rs
+crates/vistora/src/services/library/library_service/duplicates.rs
+crates/vistora/src/services/library/library_service/index.rs
+crates/vistora/src/services/library/library_service/index/tests.rs
+crates/vistora/src/services/library/library_service/media_ref.rs
+crates/vistora/src/services/library/library_service/scan.rs
+crates/vistora/src/services/library/library_service/search.rs
+crates/vistora/src/services/library/library_service/series.rs
+crates/vistora/src/services/metadata/artwork_service/download.rs
+crates/vistora/src/services/metadata/artwork_service.rs
+crates/vistora/src/services/metadata/artwork_service/tests/cache.rs
+crates/vistora/src/services/metadata/metadata_service/cache/api_key.rs
+crates/vistora/src/services/metadata/metadata_service/cache/tests/keys.rs
+crates/vistora/src/services/metadata/metadata_service/poster.rs
+crates/vistora/src/services/metadata/metadata_service/search.rs
+crates/vistora/src/services/personalization/collections_service/tests/serialization.rs
+crates/vistora/src/services/personalization/history_service/progress.rs
+crates/vistora/src/services/personalization/history_service.rs
+crates/vistora/src/services/personalization/history_service/tests.rs
+crates/vistora/src/services/personalization/history_service/viewing_resume.rs
+crates/vistora/src/services/personalization/recommender/rank/categorize.rs
+crates/vistora/src/services/personalization/recommender/rank/evidence.rs
+crates/vistora/src/services/personalization/stats_service.rs
+crates/vistora/src/services/personalization/watchlist_service/tests.rs
+crates/vistora/src/services/playback/metadata_resolution.rs
+crates/vistora/src/services/playback/playback_service/attempts.rs
+crates/vistora/src/services/playback/playback_service/download_source.rs
+crates/vistora/src/services/playback/playback_service/magnet.rs
+crates/vistora/src/services/playback/playback_service/requests.rs
+crates/vistora/src/services/playback/playback_service.rs
+crates/vistora/src/services/playback/playback_service/serve.rs
+crates/vistora/src/services/playback/playback_service/tests/attempts.rs
+crates/vistora/src/services/playback/playback_service/tests/requests.rs
+crates/vistora/src/services/playback/playback_service/tests.rs
+crates/vistora/src/services/playback/playback_service/tests/title_matching.rs
+crates/vistora/src/services/playback/playback_service/title_hits.rs
+crates/vistora/src/services/playback/player_html.rs
+crates/vistora/src/services/playback/player_html/tests.rs
+crates/vistora/src/services/playback/player_subtitle.rs
+crates/vistora/src/services/playback/player_subtitle/tests.rs
+crates/vistora/src/services/playback/player_temp.rs
+crates/vistora/src/services/playback/range_proxy.rs
+crates/vistora/src/services/playback/range_proxy/shared.rs
+crates/vistora/src/services/playback/range_proxy/upstream.rs
+crates/vistora/src/services/playback/ratings_service/model.rs
+crates/vistora/src/services/playback/ratings_service/tests.rs
+crates/vistora/src/services/playback/remux_service/hardware.rs
+crates/vistora/src/services/playback/remux_service/paths.rs
+crates/vistora/src/services/playback/remux_service/preflight.rs
+crates/vistora/src/services/playback/remux_service/preflight/tests.rs
+crates/vistora/src/services/playback/remux_service/probe/metadata.rs
+crates/vistora/src/services/playback/remux_service/probe.rs
+crates/vistora/src/services/playback/remux_service/progressive/crop.rs
+crates/vistora/src/services/playback/remux_service/runner.rs
+crates/vistora/src/services/playback/remux_service/tests/paths_commands.rs
+crates/vistora/src/services/playback/stream_format_service.rs
+crates/vistora/src/services/playback/stream_format_service/tests.rs
+crates/vistora/src/services/playback/subtitle_search_service.rs
+crates/vistora/src/services/playback/subtitle_service.rs
+crates/vistora/src/services/playback/subtitle_service/tests.rs
+crates/vistora/src/services/playback/title_match.rs
+crates/vistora/src/services/profile/profile_service/mod.rs
+crates/vistora/src/services/profile/profile_service/store/metadata.rs
+crates/vistora/src/services/profile/profile_service/store/pin_store.rs
+crates/vistora/src/services/profile/settings_service/discovery.rs
+crates/vistora/src/services/profile/settings_service/model.rs
+crates/vistora/src/services/profile/settings_service/model/tests.rs
+crates/vistora/src/services/profile/settings_service/mod.rs
+crates/vistora/src/services/profile/settings_service/paths.rs
+crates/vistora/src/services/profile/settings_service/sanitize.rs
+crates/vistora/src/services/profile/settings_service/store.rs
+crates/vistora/src/services/profile/settings_service/store/tests.rs
+crates/vistora/src/services/profile/state_lock.rs
+crates/vistora/src/services/profile/storage_service/backup.rs
+crates/vistora/src/services/profile/storage_service.rs
+crates/vistora/src/services/profile/storage_service/tests.rs
+crates/vistora/src/services/store.rs
+crates/vistora/src/services/string_recents.rs
+crates/vistora/src/services/system/command_palette/tests.rs
+crates/vistora/src/services/system/diagnostics_service.rs
+crates/vistora/src/services/system/diagnostics_service/tests.rs
+crates/vistora/src/services/system/error.rs
+crates/vistora/src/services/system/report_service.rs
+crates/vistora/src/services/system/visibility_service.rs
+crates/vistora/src/state/home_state/derive.rs
+crates/vistora/src/state/home_state/signals.rs
+crates/vistora/src/state/profiles_state/boot.rs
+crates/vistora/src/state/profiles_state/tests/boot.rs
+crates/vistora/src/state/search_state/enrichment.rs
+crates/vistora/src/state/watchlist_state.rs
+crates/vistora/tests/vistora_embedded_open.rs
+crates/vistora/tests/vistora_player_fallback.rs
+crates/vistora/tests/vistora_redesign_ui/seed.rs
+crates/vistora/tests/vistora_redesign_ui/tv_details/mkv.rs
+crates/vistora/tests/vistora_ui/pin.rs
+crates/vistora/tests/vistora_ui/watchlist.rs
+
+== crates/vistora files with playr:: ==
+crates/vistora/src/app_playback/tests/local_subtitles.rs
+crates/vistora/src/app/tests/shell.rs
+crates/vistora/src/components/search_panel.rs
+crates/vistora/src/pages/details_episodes.rs
+crates/vistora/src/pages/library/highlights.rs
+crates/vistora/src/persistence/tests.rs
+crates/vistora/src/player_shell/autoplay/tests/state.rs
+crates/vistora/src/player_shell/tests/session.rs
+crates/vistora/src/services/catalog/catalog_service/watched.rs
+crates/vistora/src/services/catalog/display_title.rs
+crates/vistora/src/services/catalog/episode_label.rs
+crates/vistora/src/services/catalog/query_translation/genre_clauses.rs
+crates/vistora/src/services/catalog/query_translation/grammar.rs
+crates/vistora/src/services/catalog/query_translation/merge.rs
+crates/vistora/src/services/catalog/query_translation/structured.rs
+crates/vistora/src/services/catalog/search_service.rs
+crates/vistora/src/services/catalog/search_service/tests.rs
+crates/vistora/src/services/downloads_service.rs
+crates/vistora/src/services/dto.rs
+crates/vistora/src/services/library/episode_service.rs
+crates/vistora/src/services/library/episode_service/tests/media_ref.rs
+crates/vistora/src/services/library/library_service/directories.rs
+crates/vistora/src/services/library/library_service/duplicates.rs
+crates/vistora/src/services/library/library_service/index.rs
+crates/vistora/src/services/library/library_service/media_ref.rs
+crates/vistora/src/services/library/library_service/scan.rs
+crates/vistora/src/services/library/library_service/search.rs
+crates/vistora/src/services/library/library_service/series.rs
+crates/vistora/src/services/metadata/artwork_service/download.rs
+crates/vistora/src/services/metadata/artwork_service.rs
+crates/vistora/src/services/metadata/metadata_service/cache/api_key.rs
+crates/vistora/src/services/metadata/metadata_service/poster.rs
+crates/vistora/src/services/metadata/metadata_service/search.rs
+crates/vistora/src/services/personalization/history_service/progress.rs
+crates/vistora/src/services/personalization/history_service.rs
+crates/vistora/src/services/personalization/history_service/tests.rs
+crates/vistora/src/services/personalization/history_service/viewing_resume.rs
+crates/vistora/src/services/personalization/recommender/rank/categorize.rs
+crates/vistora/src/services/personalization/recommender/rank/evidence.rs
+crates/vistora/src/services/personalization/stats_service.rs
+crates/vistora/src/services/playback/metadata_resolution.rs
+crates/vistora/src/services/playback/playback_service/attempts.rs
+crates/vistora/src/services/playback/playback_service/download_source.rs
+crates/vistora/src/services/playback/playback_service/magnet.rs
+crates/vistora/src/services/playback/playback_service/requests.rs
+crates/vistora/src/services/playback/playback_service.rs
+crates/vistora/src/services/playback/playback_service/serve.rs
+crates/vistora/src/services/playback/playback_service/tests/attempts.rs
+crates/vistora/src/services/playback/playback_service/tests/requests.rs
+crates/vistora/src/services/playback/playback_service/tests.rs
+crates/vistora/src/services/playback/playback_service/tests/title_matching.rs
+crates/vistora/src/services/playback/playback_service/title_hits.rs
+crates/vistora/src/services/playback/player_html.rs
+crates/vistora/src/services/playback/player_subtitle.rs
+crates/vistora/src/services/playback/player_subtitle/tests.rs
+crates/vistora/src/services/playback/range_proxy.rs
+crates/vistora/src/services/playback/range_proxy/shared.rs
+crates/vistora/src/services/playback/range_proxy/upstream.rs
+crates/vistora/src/services/playback/ratings_service/model.rs
+crates/vistora/src/services/playback/remux_service/hardware.rs
+crates/vistora/src/services/playback/remux_service/paths.rs
+crates/vistora/src/services/playback/remux_service/preflight.rs
+crates/vistora/src/services/playback/remux_service/preflight/tests.rs
+crates/vistora/src/services/playback/remux_service/probe/metadata.rs
+crates/vistora/src/services/playback/remux_service/probe.rs
+crates/vistora/src/services/playback/remux_service/progressive/crop.rs
+crates/vistora/src/services/playback/remux_service/runner.rs
+crates/vistora/src/services/playback/remux_service/tests/paths_commands.rs
+crates/vistora/src/services/playback/stream_format_service.rs
+crates/vistora/src/services/playback/subtitle_search_service.rs
+crates/vistora/src/services/playback/subtitle_service.rs
+crates/vistora/src/services/playback/subtitle_service/tests.rs
+crates/vistora/src/services/playback/title_match.rs
+crates/vistora/src/services/profile/profile_service/mod.rs
+crates/vistora/src/services/profile/profile_service/store/metadata.rs
+crates/vistora/src/services/profile/profile_service/store/pin_store.rs
+crates/vistora/src/services/profile/settings_service/discovery.rs
+crates/vistora/src/services/profile/settings_service/model.rs
+crates/vistora/src/services/profile/settings_service/model/tests.rs
+crates/vistora/src/services/profile/settings_service/mod.rs
+crates/vistora/src/services/profile/settings_service/sanitize.rs
+crates/vistora/src/services/profile/settings_service/store.rs
+crates/vistora/src/services/profile/settings_service/store/tests.rs
+crates/vistora/src/services/profile/state_lock.rs
+crates/vistora/src/services/profile/storage_service/backup.rs
+crates/vistora/src/services/profile/storage_service.rs
+crates/vistora/src/services/profile/storage_service/tests.rs
+crates/vistora/src/services/store.rs
+crates/vistora/src/services/system/diagnostics_service.rs
+crates/vistora/src/services/system/error.rs
+crates/vistora/src/services/system/visibility_service.rs
+crates/vistora/src/state/home_state/derive.rs
+crates/vistora/src/state/home_state/signals.rs
+crates/vistora/src/state/search_state/enrichment.rs
+crates/vistora/src/state/watchlist_state.rs
+crates/vistora/tests/vistora_redesign_ui/seed.rs
+
+== crates/playr files matching lowercase playr ==
+crates/playr/Cargo.toml
+crates/playr/src/backup.rs
+crates/playr/src/backup/tests.rs
+crates/playr/src/cli.rs
+crates/playr/src/cli/tests.rs
+crates/playr/src/disk_space.rs
+crates/playr/src/download/link.rs
+crates/playr/src/download/share/handle.rs
+crates/playr/src/download/tests.rs
+crates/playr/src/download/torrent.rs
+crates/playr/src/embedded/discovery.rs
+crates/playr/src/embedded/range/server.rs
+crates/playr/src/embedded/session/start/loopback_tests.rs
+crates/playr/src/embedded/session/start/setup.rs
+crates/playr/src/embedded/session/start/tests.rs
+crates/playr/src/embedded/session/subtitle_torrent_fixture.rs
+crates/playr/src/embedded/session/tests.rs
+crates/playr/src/error.rs
+crates/playr/src/error/tests.rs
+crates/playr/src/history/paths.rs
+crates/playr/src/history/tests_persistence.rs
+crates/playr/src/history/tests_resolution.rs
+crates/playr/src/main.rs
+crates/playr/src/media.rs
+crates/playr/src/moderation_provider/tests.rs
+crates/playr/src/player/capture/path.rs
+crates/playr/src/player.rs
+crates/playr/src/player/tests.rs
+crates/playr/src/run/catalog.rs
+crates/playr/src/run/doctor.rs
+crates/playr/src/run/find.rs
+crates/playr/src/run/moderation.rs
+crates/playr/src/run/moderation/tests.rs
+crates/playr/src/run/playback/tests.rs
+crates/playr/src/run/record.rs
+crates/playr/src/run/record/tests.rs
+crates/playr/src/run.rs
+crates/playr/src/run/serve/magnet.rs
+crates/playr/src/run/serve.rs
+crates/playr/src/run/serve/tests.rs
+crates/playr/src/run/setup.rs
+crates/playr/src/run/temp.rs
+crates/playr/src/state_lock.rs
+crates/playr/src/temp_names.rs
+crates/playr/src/tools/paths.rs
+crates/playr/src/tools/provision.rs
+crates/playr/src/tools/tests_spec.rs
+crates/playr/src/tvmaze/tests/cache.rs
+crates/playr/src/util.rs
+crates/playr/src/util/tests.rs
+crates/playr/src/ytdlp/tests.rs
+crates/playr/tests/cli/classify.rs
+crates/playr/tests/cli/common.rs
+crates/playr/tests/cli/download.rs
+crates/playr/tests/cli/find/knaben.rs
+crates/playr/tests/cli/find/listing.rs
+crates/playr/tests/cli/find/size_filter.rs
+crates/playr/tests/cli/find/torrents.rs
+crates/playr/tests/cli/history/next.rs
+crates/playr/tests/cli/history/output.rs
+crates/playr/tests/cli/history/subtitles.rs
+crates/playr/tests/cli/library.rs
+crates/playr/tests/cli/moderation.rs
+crates/playr/tests/cli/play.rs
+crates/playr/tests/cli/serve.rs
+crates/playr/tests/cli/setup_doctor.rs
+crates/playr/tests/snapshots/cli__help_output.snap
+
+== Unique uppercase PLAYR_ identifiers: all occurrences ==
+      2 PLAYR_
+     49 PLAYR_ARCHIVE_API
+     49 PLAYR_ARCHIVE_METADATA
+     10 PLAYR_BIN
+      1 PLAYR_BITPLAY
+      3 PLAYR_BLOCKED_SOURCES
+      1 PLAYR_CURL
+      8 PLAYR_FFMPEG_ARCHIVE_URL
+      8 PLAYR_FFMPEG_SHA256
+      1 PLAYR_FLARESOLVERR
+      3 PLAYR_INSTALL_BASE_URL
+      4 PLAYR_INSTALL_DIR
+     49 PLAYR_KNABEN_URL
+     16 PLAYR_LIBRARY
+      5 PLAYR_LOG
+     10 PLAYR_LUA_SRC
+     17 PLAYR_MODERATION_ADMIN
+      8 PLAYR_NO_AUTO_DOWNLOAD
+      2 PLAYR_NSFW_API_KEY
+      3 PLAYR_NSFW_ENDPOINT
+      2 PLAYR_NSFW_THRESHOLD
+     11 PLAYR_PROFILE
+      1 PLAYR_SUB_
+      9 PLAYR_SUB_LANG
+      7 PLAYR_SUB_PICK
+      5 PLAYR_TEST_ARTWORK_DELAY_MS
+      7 PLAYR_TEST_ARTWORK_HOOK
+      5 PLAYR_TEST_DIRECT_REMOTE_PROBE
+      2 PLAYR_TEST_DIRECT_REMOTE_PROBE_ERROR
+      2 PLAYR_TEST_EMBEDDED_HTML_WRITE_ERROR
+      3 PLAYR_TEST_EMBEDDED_WEBVIEW_OK
+      4 PLAYR_TEST_ENRICH_HOLD_FILE
+      2 PLAYR_TEST_LOCAL_DIRECT_PROBE_AUDIO
+      2 PLAYR_TEST_LOCAL_DIRECT_PROBE_VIDEO
+     34 PLAYR_TEST_LOG
+      6 PLAYR_TEST_YTDLP_LOG
+      5 PLAYR_TMDB_API
+      3 PLAYR_TMDB_API_KEY
+      1 PLAYR_TORRENT_DISCOVERY
+     18 PLAYR_TVMAZE_API
+     17 PLAYR_TVMAZE_CACHE_DIR
+     12 PLAYR_VERSION
+      9 PLAYR_VISTORA_DOWNLOAD_DIR
+      5 PLAYR_VISTORA_HWDEC
+     43 PLAYR_VISTORA_NATIVE_PLAYER
+      7 PLAYR_VISTORA_OPENSUBTITLES_KEY
+      1 PLAYR_VISTORA_OPENSUBTITLES_URL
+     15 PLAYR_VISTORA_PRESENTATION
+     16 PLAYR_VISTORA_WAYLAND
+      6 PLAYR_VPN_IFACE
+      5 PLAYR_WIKIPEDIA_API
+      1 PLAYR_X1337_BASE
+      6 PLAYR_YTDLP
+      6 PLAYR_YTDLP_SHA256
+      6 PLAYR_YTDLP_URL
+     49 PLAYR_YTS_URL
+
+== Unique uppercase PLAYR_ identifiers: files ==
+PLAYR_: CHANGELOG.md Cargo.toml README.md crates/playr/src/cli.rs crates/playr/src/history/profile.rs crates/playr/src/knaben.rs crates/playr/src/library/dirs.rs crates/playr/src/main.rs crates/playr/src/moderation.rs crates/playr/src/moderation_provider.rs crates/playr/src/search/http.rs crates/playr/src/tools/paths.rs crates/playr/src/tools/spec.rs crates/playr/src/tools/tests_archive.rs crates/playr/src/tools/tests_spec.rs crates/playr/src/torrent.rs crates/playr/src/tvmaze.rs crates/playr/src/tvmaze/cache.rs crates/playr/src/tvmaze/tests/cache.rs crates/playr/tests/cli/classify.rs crates/playr/tests/cli/common.rs crates/playr/tests/cli/download.rs crates/playr/tests/cli/find/knaben.rs crates/playr/tests/cli/find/listing.rs crates/playr/tests/cli/find/size_filter.rs crates/playr/tests/cli/find/torrents.rs crates/playr/tests/cli/history/next.rs crates/playr/tests/cli/history/output.rs crates/playr/tests/cli/history/subtitles.rs crates/playr/tests/cli/library.rs crates/playr/tests/cli/moderation.rs crates/playr/tests/cli/play.rs crates/playr/tests/cli/serve.rs crates/playr/tests/cli/setup_doctor.rs crates/playr/tests/snapshots/cli__help_output.snap crates/vistora/src/app_boot.rs crates/vistora/src/app_playback/embedded_html_test_hook.rs crates/vistora/src/lib.rs crates/vistora/src/pages/home_sections.rs crates/vistora/src/pages/library.rs crates/vistora/src/pages/settings.rs crates/vistora/src/pages/settings/general.rs crates/vistora/src/pages/settings/playback.rs crates/vistora/src/player_backend.rs crates/vistora/src/player_backend/native/mod.rs crates/vistora/src/player_backend/native/render.rs crates/vistora/src/player_backend/native/tests.rs crates/vistora/src/services/downloads_service.rs crates/vistora/src/services/metadata/artwork_service/download.rs crates/vistora/src/services/metadata/metadata_service/cache/api_key.rs crates/vistora/src/services/metadata/metadata_service/model.rs crates/vistora/src/services/metadata/metadata_service/poster.rs crates/vistora/src/services/playback/subtitle_search_service.rs crates/vistora/src/services/playback/subtitle_search_service/tests.rs crates/vistora/src/services/profile/settings_service/discovery.rs crates/vistora/src/services/system/diagnostics_service.rs crates/vistora/src/services/system/diagnostics_service/tests.rs crates/vistora/src/services/system/error.rs crates/vistora/src/state/player_ui_state/subtitle_search.rs crates/vistora/src/state/search_state/enrichment_test_hook.rs crates/vistora/tests/vistora_embedded_open.rs crates/vistora/tests/vistora_embedded_open/proxy_flows.rs crates/vistora/tests/vistora_player_fallback.rs crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs crates/vistora/tests/vistora_redesign_ui/downloads.rs crates/vistora/tests/vistora_redesign_ui/main.rs crates/vistora/tests/vistora_redesign_ui/search_latency/enrichment.rs crates/vistora/tests/vistora_redesign_ui/search_latency/failure.rs crates/vistora/tests/vistora_redesign_ui/search_latency/mock.rs crates/vistora/tests/vistora_redesign_ui/search_latency/recovery.rs crates/vistora/tests/vistora_redesign_ui/search_latency/support.rs crates/vistora/tests/vistora_redesign_ui/tv_details.rs crates/vistora/tests/vistora_ui/main.rs docs/PACKAGING.md docs/REFERENCE.md docs/VALIDATION.md docs/best-of-two-plan.md docs/dependencies.md docs/libmpv-gpui-spike.md docs/maintainability/STATUS.md docs/maintainability/evidence/stage2a/help-output.txt docs/maintainability/evidence/stage2a/verification.md docs/maintainability/evidence/stage3f/verification.md docs/vistora-architecture.md packaging/README.md packaging/vlc/README.md packaging/vlc/install.sh packaging/vlc/playr.lua packaging/vlc/test_extension.lua scripts/install.sh scripts/test_installers.py
+PLAYR_ARCHIVE_API: CHANGELOG.md crates/playr/src/search/http.rs crates/playr/tests/cli/classify.rs crates/playr/tests/cli/find/knaben.rs crates/playr/tests/cli/find/listing.rs crates/playr/tests/cli/find/size_filter.rs crates/playr/tests/cli/find/torrents.rs crates/playr/tests/cli/history/next.rs crates/playr/tests/cli/history/output.rs crates/playr/tests/cli/history/subtitles.rs crates/playr/tests/cli/play.rs crates/playr/tests/cli/serve.rs crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs crates/vistora/tests/vistora_redesign_ui/search_latency/mock.rs
+PLAYR_ARCHIVE_METADATA: CHANGELOG.md crates/playr/src/search/http.rs crates/playr/tests/cli/classify.rs crates/playr/tests/cli/find/knaben.rs crates/playr/tests/cli/find/listing.rs crates/playr/tests/cli/find/size_filter.rs crates/playr/tests/cli/find/torrents.rs crates/playr/tests/cli/history/next.rs crates/playr/tests/cli/history/output.rs crates/playr/tests/cli/history/subtitles.rs crates/playr/tests/cli/play.rs crates/playr/tests/cli/serve.rs crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs crates/vistora/tests/vistora_redesign_ui/search_latency/mock.rs
+PLAYR_BIN: docs/REFERENCE.md packaging/vlc/README.md packaging/vlc/playr.lua packaging/vlc/test_extension.lua
+PLAYR_BITPLAY: CHANGELOG.md
+PLAYR_BLOCKED_SOURCES: CHANGELOG.md crates/playr/src/moderation.rs docs/REFERENCE.md
+PLAYR_CURL: CHANGELOG.md
+PLAYR_FFMPEG_ARCHIVE_URL: crates/playr/src/tools/spec.rs crates/playr/src/tools/tests_archive.rs crates/playr/src/tools/tests_spec.rs crates/playr/tests/cli/setup_doctor.rs
+PLAYR_FFMPEG_SHA256: crates/playr/src/tools/spec.rs crates/playr/src/tools/tests_archive.rs crates/playr/src/tools/tests_spec.rs crates/playr/tests/cli/setup_doctor.rs
+PLAYR_FLARESOLVERR: CHANGELOG.md
+PLAYR_INSTALL_BASE_URL: docs/REFERENCE.md scripts/install.sh scripts/test_installers.py
+PLAYR_INSTALL_DIR: docs/REFERENCE.md scripts/install.sh scripts/test_installers.py
+PLAYR_KNABEN_URL: CHANGELOG.md crates/playr/src/knaben.rs crates/playr/tests/cli/classify.rs crates/playr/tests/cli/find/knaben.rs crates/playr/tests/cli/find/listing.rs crates/playr/tests/cli/find/size_filter.rs crates/playr/tests/cli/find/torrents.rs crates/playr/tests/cli/history/next.rs crates/playr/tests/cli/history/output.rs crates/playr/tests/cli/history/subtitles.rs crates/playr/tests/cli/play.rs crates/playr/tests/cli/serve.rs crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs crates/vistora/tests/vistora_redesign_ui/search_latency/mock.rs
+PLAYR_LIBRARY: crates/playr/src/cli.rs crates/playr/src/library/dirs.rs crates/playr/tests/cli/library.rs crates/playr/tests/snapshots/cli__help_output.snap crates/vistora/src/pages/home_sections.rs crates/vistora/src/pages/library.rs crates/vistora/src/pages/settings.rs crates/vistora/src/pages/settings/general.rs crates/vistora/tests/vistora_embedded_open.rs crates/vistora/tests/vistora_player_fallback.rs crates/vistora/tests/vistora_redesign_ui/main.rs crates/vistora/tests/vistora_ui/main.rs docs/REFERENCE.md docs/maintainability/evidence/stage2a/help-output.txt docs/vistora-architecture.md
+PLAYR_LOG: Cargo.toml crates/playr/src/main.rs crates/vistora/src/lib.rs docs/REFERENCE.md
+PLAYR_LUA_SRC: packaging/vlc/README.md packaging/vlc/install.sh scripts/test_installers.py
+PLAYR_MODERATION_ADMIN: CHANGELOG.md crates/playr/src/cli.rs crates/playr/src/moderation.rs crates/playr/tests/cli/classify.rs crates/playr/tests/snapshots/cli__help_output.snap crates/vistora/src/pages/settings.rs crates/vistora/src/pages/settings/general.rs docs/REFERENCE.md docs/maintainability/STATUS.md docs/maintainability/evidence/stage2a/help-output.txt docs/maintainability/evidence/stage2a/verification.md
+PLAYR_NO_AUTO_DOWNLOAD: CHANGELOG.md crates/playr/src/tools/paths.rs crates/playr/tests/cli/download.rs docs/REFERENCE.md
+PLAYR_NSFW_API_KEY: crates/playr/src/moderation_provider.rs docs/REFERENCE.md
+PLAYR_NSFW_ENDPOINT: CHANGELOG.md crates/playr/src/moderation_provider.rs docs/REFERENCE.md
+PLAYR_NSFW_THRESHOLD: crates/playr/src/moderation_provider.rs docs/REFERENCE.md
+PLAYR_PROFILE: CHANGELOG.md crates/playr/src/history/profile.rs crates/vistora/src/services/system/error.rs crates/vistora/tests/vistora_embedded_open.rs crates/vistora/tests/vistora_player_fallback.rs crates/vistora/tests/vistora_redesign_ui/main.rs docs/REFERENCE.md docs/maintainability/STATUS.md docs/maintainability/evidence/stage3f/verification.md
+PLAYR_SUB_: CHANGELOG.md crates/playr/src/cli.rs crates/playr/tests/cli/classify.rs crates/playr/tests/cli/history/subtitles.rs crates/playr/tests/snapshots/cli__help_output.snap docs/REFERENCE.md docs/maintainability/evidence/stage2a/help-output.txt
+PLAYR_SUB_LANG: CHANGELOG.md crates/playr/src/cli.rs crates/playr/tests/cli/classify.rs crates/playr/tests/cli/history/subtitles.rs crates/playr/tests/snapshots/cli__help_output.snap docs/REFERENCE.md docs/maintainability/evidence/stage2a/help-output.txt
+PLAYR_SUB_PICK: CHANGELOG.md crates/playr/src/cli.rs crates/playr/tests/cli/history/subtitles.rs crates/playr/tests/snapshots/cli__help_output.snap docs/REFERENCE.md docs/maintainability/evidence/stage2a/help-output.txt
+PLAYR_TEST_ARTWORK_DELAY_MS: crates/vistora/src/services/metadata/artwork_service/download.rs crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs crates/vistora/tests/vistora_redesign_ui/search_latency/enrichment.rs crates/vistora/tests/vistora_redesign_ui/search_latency/mock.rs crates/vistora/tests/vistora_redesign_ui/search_latency/recovery.rs
+PLAYR_TEST_ARTWORK_HOOK: crates/vistora/src/services/metadata/artwork_service/download.rs crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs crates/vistora/tests/vistora_redesign_ui/search_latency/enrichment.rs crates/vistora/tests/vistora_redesign_ui/search_latency/failure.rs crates/vistora/tests/vistora_redesign_ui/search_latency/mock.rs crates/vistora/tests/vistora_redesign_ui/search_latency/recovery.rs
+PLAYR_TEST_DIRECT_REMOTE_PROBE: crates/vistora/src/app_playback/embedded_html_test_hook.rs crates/vistora/tests/vistora_embedded_open.rs crates/vistora/tests/vistora_embedded_open/proxy_flows.rs crates/vistora/tests/vistora_player_fallback.rs crates/vistora/tests/vistora_redesign_ui/main.rs crates/vistora/tests/vistora_ui/main.rs
+PLAYR_TEST_DIRECT_REMOTE_PROBE_ERROR: crates/vistora/src/app_playback/embedded_html_test_hook.rs crates/vistora/tests/vistora_embedded_open/proxy_flows.rs
+PLAYR_TEST_EMBEDDED_HTML_WRITE_ERROR: crates/vistora/src/app_playback/embedded_html_test_hook.rs crates/vistora/tests/vistora_embedded_open.rs
+PLAYR_TEST_EMBEDDED_WEBVIEW_OK: crates/vistora/src/app_playback/embedded_html_test_hook.rs crates/vistora/tests/vistora_embedded_open.rs crates/vistora/tests/vistora_player_fallback.rs
+PLAYR_TEST_ENRICH_HOLD_FILE: crates/vistora/src/state/search_state/enrichment_test_hook.rs crates/vistora/tests/vistora_redesign_ui/search_latency/mock.rs crates/vistora/tests/vistora_redesign_ui/search_latency/support.rs
+PLAYR_TEST_LOCAL_DIRECT_PROBE_AUDIO: crates/vistora/src/app_playback/embedded_html_test_hook.rs crates/vistora/tests/vistora_player_fallback.rs
+PLAYR_TEST_LOCAL_DIRECT_PROBE_VIDEO: crates/vistora/src/app_playback/embedded_html_test_hook.rs crates/vistora/tests/vistora_player_fallback.rs
+PLAYR_TEST_LOG: crates/playr/tests/cli/classify.rs crates/playr/tests/cli/common.rs crates/playr/tests/cli/download.rs crates/playr/tests/cli/find/listing.rs crates/playr/tests/cli/find/torrents.rs crates/playr/tests/cli/history/subtitles.rs crates/playr/tests/cli/library.rs crates/playr/tests/cli/moderation.rs crates/playr/tests/cli/play.rs crates/playr/tests/cli/serve.rs crates/playr/tests/cli/setup_doctor.rs
+PLAYR_TEST_YTDLP_LOG: crates/playr/tests/cli/play.rs crates/playr/tests/cli/setup_doctor.rs
+PLAYR_TMDB_API: crates/vistora/src/services/metadata/metadata_service/cache/api_key.rs crates/vistora/src/services/metadata/metadata_service/model.rs crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs crates/vistora/tests/vistora_redesign_ui/search_latency/mock.rs docs/REFERENCE.md packaging/README.md
+PLAYR_TMDB_API_KEY: crates/vistora/src/services/metadata/metadata_service/cache/api_key.rs docs/REFERENCE.md packaging/README.md
+PLAYR_TORRENT_DISCOVERY: crates/vistora/src/services/profile/settings_service/discovery.rs
+PLAYR_TVMAZE_API: crates/playr/src/tvmaze.rs crates/playr/src/tvmaze/tests/cache.rs crates/playr/tests/cli/classify.rs crates/playr/tests/cli/find/knaben.rs crates/playr/tests/cli/history/next.rs crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs crates/vistora/tests/vistora_redesign_ui/tv_details.rs
+PLAYR_TVMAZE_CACHE_DIR: CHANGELOG.md crates/playr/src/tvmaze/cache.rs crates/playr/src/tvmaze/tests/cache.rs crates/playr/tests/cli/classify.rs crates/playr/tests/cli/find/knaben.rs crates/playr/tests/cli/history/next.rs crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs crates/vistora/tests/vistora_redesign_ui/tv_details.rs
+PLAYR_VERSION: docs/REFERENCE.md scripts/install.sh scripts/test_installers.py
+PLAYR_VISTORA_DOWNLOAD_DIR: CHANGELOG.md crates/vistora/src/services/downloads_service.rs crates/vistora/tests/vistora_redesign_ui/downloads.rs docs/REFERENCE.md
+PLAYR_VISTORA_HWDEC: crates/vistora/src/app_boot.rs crates/vistora/src/player_backend/native/render.rs crates/vistora/src/player_backend/native/tests.rs docs/REFERENCE.md docs/VALIDATION.md
+PLAYR_VISTORA_NATIVE_PLAYER: CHANGELOG.md README.md crates/vistora/src/app_boot.rs crates/vistora/src/lib.rs crates/vistora/src/pages/settings.rs crates/vistora/src/pages/settings/playback.rs crates/vistora/src/player_backend.rs crates/vistora/src/services/system/diagnostics_service.rs crates/vistora/src/services/system/diagnostics_service/tests.rs docs/PACKAGING.md docs/REFERENCE.md docs/VALIDATION.md docs/best-of-two-plan.md docs/dependencies.md docs/libmpv-gpui-spike.md docs/vistora-architecture.md packaging/README.md
+PLAYR_VISTORA_OPENSUBTITLES_KEY: crates/vistora/src/pages/settings.rs crates/vistora/src/pages/settings/playback.rs crates/vistora/src/services/playback/subtitle_search_service.rs crates/vistora/src/services/playback/subtitle_search_service/tests.rs crates/vistora/src/state/player_ui_state/subtitle_search.rs
+PLAYR_VISTORA_OPENSUBTITLES_URL: crates/vistora/src/services/playback/subtitle_search_service.rs
+PLAYR_VISTORA_PRESENTATION: crates/vistora/src/app_boot.rs crates/vistora/src/lib.rs crates/vistora/src/player_backend.rs crates/vistora/src/player_backend/native/mod.rs docs/REFERENCE.md docs/best-of-two-plan.md docs/libmpv-gpui-spike.md docs/vistora-architecture.md
+PLAYR_VISTORA_WAYLAND: CHANGELOG.md crates/vistora/src/lib.rs crates/vistora/src/pages/settings.rs crates/vistora/src/pages/settings/playback.rs crates/vistora/src/services/system/diagnostics_service.rs crates/vistora/src/services/system/diagnostics_service/tests.rs docs/REFERENCE.md docs/best-of-two-plan.md docs/libmpv-gpui-spike.md docs/vistora-architecture.md
+PLAYR_VPN_IFACE: CHANGELOG.md crates/playr/src/cli.rs crates/playr/tests/snapshots/cli__help_output.snap docs/REFERENCE.md docs/maintainability/evidence/stage2a/help-output.txt
+PLAYR_WIKIPEDIA_API: crates/vistora/src/services/metadata/metadata_service/poster.rs crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs crates/vistora/tests/vistora_redesign_ui/search_latency/mock.rs
+PLAYR_X1337_BASE: CHANGELOG.md
+PLAYR_YTDLP: CHANGELOG.md crates/playr/src/cli.rs crates/playr/src/tools/spec.rs crates/playr/src/tools/tests_archive.rs crates/playr/tests/cli/download.rs crates/playr/tests/snapshots/cli__help_output.snap docs/REFERENCE.md docs/maintainability/evidence/stage2a/help-output.txt
+PLAYR_YTDLP_SHA256: crates/playr/src/tools/spec.rs crates/playr/src/tools/tests_archive.rs crates/playr/tests/cli/download.rs
+PLAYR_YTDLP_URL: crates/playr/src/tools/spec.rs crates/playr/src/tools/tests_archive.rs crates/playr/tests/cli/download.rs
+PLAYR_YTS_URL: CHANGELOG.md crates/playr/src/torrent.rs crates/playr/tests/cli/classify.rs crates/playr/tests/cli/find/knaben.rs crates/playr/tests/cli/find/listing.rs crates/playr/tests/cli/find/size_filter.rs crates/playr/tests/cli/find/torrents.rs crates/playr/tests/cli/history/next.rs crates/playr/tests/cli/history/output.rs crates/playr/tests/cli/history/subtitles.rs crates/playr/tests/cli/play.rs crates/playr/tests/cli/serve.rs crates/vistora/tests/vistora_redesign_ui/core_flows/mod.rs crates/vistora/tests/vistora_redesign_ui/search_latency/mock.rs
+
+== CLI/package/binary-name references (outside crates/playr source paths) ==
+$ git grep -n -E "cargo (install|build|run|test|clippy|check|doc).*playr|-p playr|--package playr|/release/playr|playr-\\$|playr-<|Usage: playr|name = \\\"playr\\\""
+.github/workflows/ci.yml:48:        run: cargo clippy -p playr --all-targets --locked -- -D warnings
+.github/workflows/ci.yml:51:        run: cargo clippy -p playr --no-default-features --lib --locked -- -D warnings
+.github/workflows/ci.yml:54:        run: cargo clippy -p playr --all-targets --locked --features frontend-api -- -D warnings
+.github/workflows/ci.yml:57:        run: cargo clippy -p playr --no-default-features --features frontend-api --all-targets --locked -- -D warnings
+.github/workflows/ci.yml:60:        run: cargo test -p playr --no-default-features --locked --lib
+.github/workflows/ci.yml:63:        run: cargo test -p playr --locked --features frontend-api --lib
+.github/workflows/ci.yml:66:        run: cargo test -p playr --no-default-features --features frontend-api --locked --lib
+.github/workflows/ci.yml:118:        run: cargo test -p playr --locked
+.github/workflows/ci.yml:124:        run: cargo doc -p playr --no-deps --locked
+.github/workflows/ci.yml:129:        run: cargo doc -p playr --no-deps --locked --features frontend-api
+.github/workflows/ci.yml:134:        run: cargo build -p playr --release --locked
+.github/workflows/ci.yml:156:        run: cargo check -p playr --all-targets --locked
+.github/workflows/ci.yml:180:        run: cargo test -p playr --locked --lib
+.github/workflows/ci.yml:183:        run: cargo clippy -p playr --lib --locked -- -D warnings
+.github/workflows/ci.yml:202:        run: cargo clippy -p playr --locked --all-targets -- -D warnings
+.github/workflows/ci.yml:205:        run: cargo test -p playr --locked --lib
+.github/workflows/release.yml:136:            cross build -p playr --release --locked --target ${{ matrix.target }}
+.github/workflows/release.yml:138:            cargo build -p playr --release --locked --target ${{ matrix.target }}
+.github/workflows/release.yml:145:          src="target/${{ matrix.target }}/release/playr${{ matrix.artifact_ext }}"
+.github/workflows/release.yml:146:          dest="dist/playr-${{ steps.version.outputs.version }}-${{ matrix.target }}${{ matrix.artifact_ext }}"
+.github/workflows/release.yml:166:          name: playr-${{ steps.version.outputs.version }}-${{ matrix.target }}
+CHANGELOG.md:16:  crate path or `--package playr`.
+CHANGELOG.md:193:  vistora`/`vistora-tests` to `-p playr-vistora` with the member's
+CONTRIBUTING.md:34:cargo clippy -p playr --locked --all-targets -- -D warnings
+CONTRIBUTING.md:36:cargo test -p playr --locked --quiet
+Cargo.lock:7197:name = "playr"
+README.md:30:cargo install --path crates/playr
+README.md:92:cargo clippy -p playr --locked --all-targets -- -D warnings
+README.md:93:cargo test -p playr --locked --quiet
+crates/playr/Cargo.toml:2:name = "playr"
+crates/playr/src/cli.rs:19:    name = "playr",
+crates/playr/src/temp_names.rs:38:/// Whether `name` is a plain temp leaf (`playr-<pid>-<nanos>-<seq>`).
+crates/playr/tests/snapshots/cli__help_output.snap:13:Usage: playr [OPTIONS] [URL_OR_FILE] [-- <PLAYER_ARGS>...] [COMMAND]
+docs/REFERENCE.md:271:cargo clippy -p playr --locked --all-targets -- -D warnings
+docs/REFERENCE.md:272:cargo clippy -p playr --locked --no-default-features --lib -- -D warnings
+docs/REFERENCE.md:273:cargo clippy -p playr --locked --no-default-features --features frontend-api --all-targets -- -D warnings
+docs/REFERENCE.md:274:cargo clippy -p playr --locked --features frontend-api --all-targets -- -D warnings
+docs/REFERENCE.md:280:cargo test -p playr --locked --quiet
+docs/REFERENCE.md:281:cargo test -p playr --locked --no-default-features --lib --quiet
+docs/REFERENCE.md:282:cargo test -p playr --locked --features frontend-api --lib --quiet
+docs/REFERENCE.md:283:cargo test -p playr --no-default-features --features frontend-api --locked --lib --quiet
+docs/REFERENCE.md:294:RUSTDOCFLAGS="-D warnings" cargo doc -p playr --no-deps --locked
+docs/VALIDATION.md:32:cargo clippy -p playr --locked --all-targets -- -D warnings
+docs/VALIDATION.md:33:cargo clippy -p playr --locked --no-default-features --lib -- -D warnings
+docs/VALIDATION.md:34:cargo clippy -p playr --locked --no-default-features --features frontend-api --all-targets -- -D warnings
+docs/VALIDATION.md:35:cargo clippy -p playr --locked --features frontend-api --all-targets -- -D warnings
+docs/VALIDATION.md:41:cargo test -p playr --locked --quiet
+docs/VALIDATION.md:42:cargo test -p playr --locked --no-default-features --lib --quiet
+docs/VALIDATION.md:43:cargo test -p playr --locked --features frontend-api --lib --quiet
+docs/VALIDATION.md:44:cargo test -p playr --no-default-features --features frontend-api --locked --lib --quiet
+docs/VALIDATION.md:55:RUSTDOCFLAGS="-D warnings" cargo doc -p playr --no-deps --locked
+docs/VALIDATION.md:651:  `-p playr-vistora` - pass. `cargo deny --workspace --all-features check`
+docs/VALIDATION.md:667:- `cargo build --release -p playr-vistora --features native-player --locked`
+docs/VALIDATION.md:729:`cargo test -p playr-vistora --features vistora-tests --test
+docs/VALIDATION.md:744:- `cargo clippy -p playr-vistora --features vistora-tests --all-targets
+docs/VALIDATION.md:747:- `cargo test -p playr-vistora --features vistora-tests --lib --locked
+docs/VALIDATION.md:755:- `cargo build --release -p playr-vistora --features native-player --locked`
+docs/dependencies.md:133:2. **Prove MSRV 1.100**: `cargo check -p playr --locked` plus the relevant
+docs/dependencies.md:142:   `-D warnings` for `-p playr` and `-p vistora`, `cargo test -p playr --locked`
+docs/maintainability/STATUS.md:76:  rustdoc `-D warnings` for both crates, `cargo package --list -p playr`, Python
+docs/maintainability/STATUS.md:78:  and `cargo install --path crates/playr --locked` into `/tmp`.
+docs/maintainability/STATUS.md:82:  (network/uncommitted tree; local path install and the updated `--package playr`
+docs/maintainability/STATUS.md:113:    `cargo clippy -p playr --all-targets --locked` (default features): it surfaced 12 warnings
+docs/maintainability/STATUS.md:123:  -p playr --locked` (661 lib + 110 CLI + 7 doc); frontend-api lib tests (661);
+docs/maintainability/STATUS.md:124:  `cargo build -p playr --locked`; architecture guard (736 files, 0 violations); size-budget
+docs/maintainability/STATUS.md:229:    frontend-api all-targets; `INSTA_UPDATE=no cargo test -p playr --locked` (663 lib + 110
+docs/maintainability/STATUS.md:233:    `cargo build -p playr --locked`; isolated-XDG `playr --continue` smoke (exit 2, unchanged
+docs/maintainability/STATUS.md:848:  without `-p playr` build default/all members (or fail in musl release), and `--path .` breaks.
+docs/maintainability/STATUS.md:850:- Recommendation: add `-p playr` explicitly, set `default-members`, update install docs/hints
+docs/maintainability/STATUS.md:851:  to `crates/playr` or `--package playr`, verify `cargo install --git` from URL.
+docs/maintainability/STATUS.md:877:  readme/include paths), verify `cargo package --list -p playr`, update packaging test paths.
+docs/maintainability/STATUS.md:1192:  Verify workspace build, `cargo build -p playr`, `cargo tree` GUI isolation, `cargo install`
+docs/maintainability/evidence/stage1/cli-output.txt:15:Usage: playr [OPTIONS] [URL_OR_FILE] [-- <PLAYER_ARGS>...] [COMMAND]
+docs/maintainability/evidence/stage1/verification.md:10:| `cargo clippy -p playr --all-targets --locked -- -D warnings` | PASS | |
+docs/maintainability/evidence/stage1/verification.md:11:| `cargo clippy --locked --no-default-features -p playr --lib -- -D warnings` | PASS | |
+docs/maintainability/evidence/stage1/verification.md:12:| `cargo clippy -p playr --locked --all-targets --features frontend-api -- -D warnings` | PASS | |
+docs/maintainability/evidence/stage1/verification.md:13:| `cargo test -p playr --locked --lib` | PASS | 661 passed |
+docs/maintainability/evidence/stage1/verification.md:14:| `INSTA_UPDATE=no cargo test -p playr --locked` | PASS | 661 lib, 0 bin, 110 CLI, 7 doc tests passed |
+docs/maintainability/evidence/stage1/verification.md:17:| `cargo build -p playr --locked` | PASS | binary `target/debug/playr` |
+docs/maintainability/evidence/stage1/verification.md:19:| `cargo tree -p playr --locked -e normal,build,dev` | PASS | grep for GPUI/VISTORA/Wayland/wgpu/wry/etc. matched nothing |
+docs/maintainability/evidence/stage1/verification.md:21:| `RUSTDOCFLAGS="-D warnings" cargo doc -p playr --no-deps --locked` | PASS | |
+docs/maintainability/evidence/stage1/verification.md:23:| `cargo package --list -p playr --locked --allow-dirty` | PASS | 195 entries; includes Cargo.toml/Cargo.lock, src/, tests/, README.md, LICENSE, THIRD_PARTY_NOTICES.md, licenses/; excludes docs/tasks/reference/scripts/packaging/skills/crates/.github/.agents |
+docs/maintainability/evidence/stage1/verification.md:24:| `cargo package -p playr --locked --allow-dirty --no-verify` | PASS | packaged 195 files (1.7 MiB, 368.1 KiB compressed); tarball contains dereferenced README/LICENSE/licenses files and no symlink entries |
+docs/maintainability/evidence/stage1/verification.md:34:| `cargo install --path crates/playr --locked --root /tmp/opencode/playr-install-check` | PASS | installed `playr v1.9.0` (release build 56.62 s); `/tmp/opencode/playr-install-check/bin/playr --version` printed `playr 1.9.0`. Cargo updated the crates.io index and warned that the GUI-only vendor patches are unused for this package graph. |
+docs/maintainability/evidence/stage1/verification.md:38:| `cargo clippy -p playr --features frontend-api --all-targets --locked -- -D warnings` and no-default-features variants | PASS | controller re-verification |
+docs/maintainability/evidence/stage1/verification.md:39:| `cargo test -p playr` no-default-features / frontend-api library variants | PASS | 620 / 661 / 620 passed |
+docs/maintainability/evidence/stage1/verification.md:41:| `RUSTDOCFLAGS="-D warnings" cargo doc -p playr --features frontend-api` and `-p vistora --features native-player` | PASS | |
+docs/maintainability/evidence/stage1/verification.md:42:| `cargo build --release -p playr --locked` | PASS | |
+docs/maintainability/evidence/stage1/verification.md:51:absent), and a remote `cargo install --git` fetch (the hint now selects `--package playr`
+docs/maintainability/evidence/stage1/verification.md:52:for the two-member virtual workspace; local `cargo install --path crates/playr --locked`
+docs/maintainability/evidence/stage2a/help-output.txt:9:Usage: playr [OPTIONS] [URL_OR_FILE] [-- <PLAYER_ARGS>...] [COMMAND]
+docs/maintainability/evidence/stage2a/verification.md:10:| `cargo clippy -p playr --all-targets --locked -- -D warnings` | PASS | |
+docs/maintainability/evidence/stage2a/verification.md:11:| `cargo clippy -p playr --no-default-features --lib --locked -- -D warnings` | PASS | |
+docs/maintainability/evidence/stage2a/verification.md:12:| `cargo clippy -p playr --locked --all-targets --features frontend-api -- -D warnings` | PASS | |
+docs/maintainability/evidence/stage2a/verification.md:13:| `INSTA_UPDATE=no cargo test -p playr --locked` | PASS | 661 lib + 0 bin + 110 CLI + 7 doc tests passed |
+docs/maintainability/evidence/stage2a/verification.md:14:| `cargo test -p playr --locked --features frontend-api --lib` | PASS | 661 passed |
+docs/maintainability/evidence/stage2a/verification.md:15:| `cargo build -p playr --locked` | PASS | built `target/debug/playr` |
+docs/maintainability/evidence/stage2a/verification.md:29:`cargo clippy -p playr --all-targets --locked` produced 12 warnings, all for
+docs/maintainability/evidence/stage2b/verification.md:21:| `INSTA_UPDATE=no cargo test -p playr --locked --lib` | PASS: 661 passed |
+docs/maintainability/evidence/stage2b/verification.md:22:| `INSTA_UPDATE=no cargo test -p playr --locked --test cli` | PASS: 110 passed |
+docs/maintainability/evidence/stage2b/verification.txt:1:$ cargo test -p playr --locked --lib embedded::session::start::loopback_tests
+docs/maintainability/evidence/stage2b/verification.txt:7:$ cargo test -p playr --locked --lib embedded::range
+docs/maintainability/evidence/stage2b/verification.txt:13:$ cargo test -p playr --locked --lib download::
+docs/maintainability/evidence/stage2b/verification.txt:18:error: test failed, to rerun pass `-p playr --lib`
+docs/maintainability/evidence/stage2b/verification.txt:19:$ cargo test -p playr --locked --lib backup::
+docs/maintainability/evidence/stage2b/verification.txt:25:$ cargo test -p playr --locked --lib state_lock::
+docs/maintainability/evidence/stage2c/verification.md:27:| `cargo clippy -p playr --all-targets --locked -- -D warnings` | PASS | |
+docs/maintainability/evidence/stage2c/verification.md:28:| `cargo clippy -p playr --no-default-features --lib --locked -- -D warnings` | PASS | |
+docs/maintainability/evidence/stage2c/verification.md:29:| `cargo clippy -p playr --locked --all-targets --features frontend-api -- -D warnings` | PASS | |
+docs/maintainability/evidence/stage2c/verification.md:30:| `INSTA_UPDATE=no cargo test -p playr --locked` | PASS | 663 lib, 0 bin, 110 CLI, 7 doc tests passed |
+docs/maintainability/evidence/stage2c/verification.md:31:| `cargo test -p playr --locked --features frontend-api --lib` | PASS | 663 passed |
+docs/maintainability/evidence/stage2c/verification.md:32:| `RUSTDOCFLAGS="-D warnings" cargo doc -p playr --no-deps --locked` | PASS | |
+docs/maintainability/evidence/stage2c/verification.md:38:| `cargo clippy -p playr --no-default-features --features frontend-api --all-targets --locked -- -D warnings` | PASS | extra feature-matrix check for stub share types |
+docs/maintainability/evidence/stage2c/verification.md:39:| `cargo test -p playr --locked --no-default-features --lib` | PASS | 621 passed |
+docs/maintainability/evidence/stage2c/verification.md:40:| `cargo test -p playr --locked --no-default-features --features frontend-api --lib` | PASS | 621 passed |
+docs/maintainability/evidence/stage2c/verification.md:41:| `cargo build -p playr --locked` | PASS | built `target/debug/playr` |
+docs/maintainability/evidence/stage3f/verification.md:217:$ cargo test -p playr --lib backup --locked
+scripts/install.sh:13:    err "install with cargo instead: cargo install --git https://github.com/SupremeGard/playr --package playr"
+scripts/install.sh:51:        err "or install with cargo: cargo install --git https://github.com/SupremeGard/playr --package playr"
+scripts/install.sh:99:asset="playr-$version-$target"
+scripts/test_check_architecture.py:1532:                    'name = "playr"\n'
+scripts/test_check_architecture.py:1558:                    'name = "playr"\n'
+scripts/test_check_architecture.py:1596:                    'name = "playr"\n'
+scripts/test_check_architecture.py:1673:                    'name = "playr"\n'
+scripts/test_check_architecture.py:1704:                    'name = "playr"\n'
+
+== Temp/path/binary-prefix literals ==
+crates/playr/Cargo.toml:2:name = "playr"
+crates/playr/src/backup.rs:76:const BACKUP_APP: &str = "playr";
+crates/playr/src/backup.rs:88:        .map_or_else(|| PathBuf::from("playr"), Path::to_path_buf)
+crates/playr/src/backup/tests.rs:120:    assert_eq!(envelope["app"], json!("playr"));
+crates/playr/src/backup/tests.rs:280:            json!({ "app": "playr", "version": 3, "history": { "version": 1, "entries": [] } }),
+crates/playr/src/backup/tests.rs:307:            json!({ "app": "playr", "version": 2, "history": { "version": 1, "entries": {} } }),
+crates/playr/src/backup/tests.rs:311:            json!({ "app": "playr", "version": 2, "history": { "version": 2, "entries": [] } }),
+crates/playr/src/backup/tests.rs:316:                "app": "playr",
+crates/playr/src/backup/tests.rs:325:                "app": "playr",
+crates/playr/src/backup/tests.rs:334:                "app": "playr",
+crates/playr/src/backup/tests.rs:343:                "app": "playr",
+crates/playr/src/backup/tests.rs:352:                "app": "playr",
+crates/playr/src/backup/tests.rs:361:                "app": "playr",
+crates/playr/src/backup/tests.rs:370:                "app": "playr",
+crates/playr/src/backup/tests.rs:407:            "app": "playr",
+crates/playr/src/backup/tests.rs:461:        "app": "playr",
+crates/playr/src/backup/tests.rs:502:        "app": "playr", "version": 2,
+crates/playr/src/backup/tests.rs:542:        let mut envelope = json!({ "app": "playr", "version": 2 });
+crates/playr/src/backup/tests.rs:576:            "app": "playr", "version": 2,
+crates/playr/src/backup/tests.rs:608:            "app": "playr",
+crates/playr/src/backup/tests.rs:661:            "app": "playr", "version": 2,
+crates/playr/src/backup/tests.rs:734:            "app": "playr",
+crates/playr/src/backup/tests.rs:824:                "app": "playr",
+crates/playr/src/backup/tests.rs:876:                "app": "playr",
+crates/playr/src/backup/tests.rs:908:    let profiles = base.path().join("playr").join("profiles");
+crates/playr/src/cli.rs:19:    name = "playr",
+crates/playr/src/cli/tests.rs:7:    let cli = Cli::parse_from(["playr", "https://example.com/a.mp4"]);
+crates/playr/src/cli/tests.rs:11:    let cli = Cli::parse_from(["playr", "find", "night", "of", "the", "living", "dead"]);
+crates/playr/src/cli/tests.rs:22:        Cli::parse_from(["playr", "setup"]).command,
+crates/playr/src/cli/tests.rs:26:        Cli::parse_from(["playr", "doctor"]).command,
+crates/playr/src/cli/tests.rs:29:    let cli = Cli::parse_from(["playr", "--player", "mpv", "doctor"]);
+crates/playr/src/cli/tests.rs:36:    let cli = Cli::parse_from(["playr", "doctor"]);
+crates/playr/src/cli/tests.rs:43:    let cli = Cli::parse_from(["playr", "doctor", "--json"]);
+crates/playr/src/cli/tests.rs:52:    let cli = Cli::parse_from(["playr", "history"]);
+crates/playr/src/cli/tests.rs:59:    let cli = Cli::parse_from(["playr", "history", "--json"]);
+crates/playr/src/cli/tests.rs:68:    let cli = Cli::parse_from(["playr", "--season", "2", "--episode", "5", "find", "show"]);
+crates/playr/src/cli/tests.rs:71:    assert!(Cli::try_parse_from(["playr", "--episode", "5", "find", "show"]).is_err());
+crates/playr/src/cli/tests.rs:72:    assert!(Cli::try_parse_from(["playr", "--season", "100", "find", "show"]).is_err());
+crates/playr/src/cli/tests.rs:73:    assert!(Cli::try_parse_from(["playr", "--season", "0", "find", "show"]).is_err());
+crates/playr/src/cli/tests.rs:78:    let cli = Cli::parse_from(["playr", "--sub-lang", "pt-BR", "magnet:?xt=urn:btih:x"]);
+crates/playr/src/cli/tests.rs:80:    let cli = Cli::parse_from(["playr", "find", "sintel", "--sub-lang", "en"]);
+crates/playr/src/cli/tests.rs:82:    let cli = Cli::parse_from(["playr", "https://example.com/a.mp4"]);
+crates/playr/src/cli/tests.rs:88:    let cli = Cli::parse_from(["playr", "--sub-pick", "2", "magnet:?xt=urn:btih:x"]);
+crates/playr/src/cli/tests.rs:90:    let cli = Cli::parse_from(["playr", "find", "sintel", "--sub-pick", "2"]);
+crates/playr/src/cli/tests.rs:92:    let cli = Cli::parse_from(["playr", "https://example.com/a.mp4"]);
+crates/playr/src/cli/tests.rs:98:    let cli = Cli::parse_from(["playr", "--serve", "magnet:?xt=urn:btih:x"]);
+crates/playr/src/cli/tests.rs:102:    let cli = Cli::parse_from(["playr", "find", "sintel", "--serve-find", "--pick", "2"]);
+crates/playr/src/cli/tests.rs:110:    assert!(Cli::try_parse_from(["playr", "--serve-find", "sintel"]).is_err());
+crates/playr/src/cli/tests.rs:115:    let cli = Cli::parse_from(["playr", "--allow-adult", "find", "sintel"]);
+crates/playr/src/cli/tests.rs:117:    let cli = Cli::parse_from(["playr", "find", "sintel", "--allow-adult"]);
+crates/playr/src/cli/tests.rs:119:    let cli = Cli::parse_from(["playr", "find", "sintel"]);
+crates/playr/src/cli/tests.rs:125:    let cli = Cli::parse_from(["playr", "backup", "export", "playr-backup.json"]);
+crates/playr/src/cli/tests.rs:133:    assert_eq!(export.path, PathBuf::from("playr-backup.json"));
+crates/playr/src/cli/tests.rs:135:    let cli = Cli::parse_from(["playr", "backup", "import", "playr-backup.json"]);
+crates/playr/src/cli/tests.rs:142:    assert_eq!(import.path, PathBuf::from("playr-backup.json"));
+crates/playr/src/cli/tests.rs:145:    let cli = Cli::parse_from(["playr", "backup", "import", "playr-backup.json", "--force"]);
+crates/playr/src/cli/tests.rs:154:    assert!(Cli::try_parse_from(["playr", "backup"]).is_err());
+crates/playr/src/cli/tests.rs:155:    assert!(Cli::try_parse_from(["playr", "backup", "export"]).is_err());
+crates/playr/src/cli/tests.rs:156:    assert!(Cli::try_parse_from(["playr", "backup", "import"]).is_err());
+crates/playr/src/cli/tests.rs:161:    let cli = Cli::parse_from(["playr", "https://example.com/a.mp4"]);
+crates/playr/src/cli/tests.rs:163:    let cli = Cli::parse_from(["playr", "find", "sintel"]);
+crates/playr/src/cli/tests.rs:169:    let cli = Cli::parse_from(["playr", "find", "sintel", "-q", "720", "--list"]);
+crates/playr/src/disk_space.rs:67:        let path = Path::new("/tmp/playr-session");
+crates/playr/src/download/link.rs:98:        .name("playr-link-download".to_string())
+crates/playr/src/download/link.rs:120:        OsString::from("playr"),
+crates/playr/src/download/link.rs:258:        .name("playr-link-stdout".to_string())
+crates/playr/src/download/link.rs:269:        .name("playr-link-stderr".to_string())
+crates/playr/src/download/share/handle.rs:323:        "playr-torrent-share-{}",
+crates/playr/src/download/tests.rs:478:                .name("playr-test-tracker".to_string())
+crates/playr/src/download/torrent.rs:174:            "playr-torrent-download-{}",
+crates/playr/src/embedded/range/server.rs:94:                .name("playr-range-accept".to_string())
+crates/playr/src/embedded/range/server.rs:279:        .name("playr-range-conn".to_string())
+crates/playr/src/embedded/session/start/loopback_tests.rs:126:    let root = std::env::temp_dir().join("playr-torrent");
+crates/playr/src/embedded/session/start/loopback_tests.rs:730:            .name("playr-test-peer-tracker".to_string())
+crates/playr/src/embedded/session/start/tests.rs:150:    let root = std::env::temp_dir().join("playr-torrent");
+crates/playr/src/embedded/session/start/tests.rs:302:        discovery: TorrentDiscoveryConfig::public_in("/tmp/playr-test-state"),
+crates/playr/src/embedded/session/subtitle_torrent_fixture.rs:52:    let root = std::env::temp_dir().join("playr-torrent");
+crates/playr/src/embedded/session/tests.rs:12:            Some(std::ffi::OsStr::new("playr-torrent"))
+crates/playr/src/embedded/session/tests.rs:41:        discovery: crate::embedded::TorrentDiscoveryConfig::public_in("/tmp/playr-test-state"),
+crates/playr/src/error/tests.rs:389:        path: std::path::PathBuf::from("/tmp/playr/playr-state.lock"),
+crates/playr/src/error/tests.rs:393:        "another playr process is using this state directory (lock file /tmp/playr/playr-state.lock)"
+crates/playr/src/error/tests.rs:402:        path: std::path::PathBuf::from("/tmp/playr/playr-state.lock"),
+crates/playr/src/error/tests.rs:406:        matches!(&mapped, Error::StateInUse { path } if path == &std::path::PathBuf::from("/tmp/playr/playr-state.lock")),
+crates/playr/src/error/tests.rs:411:        path: std::path::PathBuf::from("/tmp/playr/playr-state.lock"),
+crates/playr/src/error/tests.rs:420:    assert!(text.contains("/tmp/playr/playr-state.lock"), "{text}");
+crates/playr/src/error/tests.rs:456:            path: std::path::PathBuf::from("/tmp/playr-session"),
+crates/playr/src/error/tests.rs:461:        assert!(message.contains("/tmp/playr-session"), "{message}");
+crates/playr/src/history/paths.rs:26:        .join("playr")
+crates/playr/src/history/paths.rs:36:            .join("playr")
+crates/playr/src/history/paths.rs:49:        .map_or_else(|| PathBuf::from("playr"), Path::to_path_buf)
+crates/playr/src/history/tests_persistence.rs:15:    let path = dir.path().join("nested").join("playr").join("history.json");
+crates/playr/src/history/tests_resolution.rs:84:        PathBuf::from("playr").join("history.json")
+crates/playr/src/history/tests_resolution.rs:134:        PathBuf::from("playr").join("history.json")
+crates/playr/src/moderation_provider/tests.rs:568:        "/tmp/playr-moderation/frame-1-2.jpg",
+crates/playr/src/moderation_provider/tests.rs:582:            "/tmp/playr-moderation/frame-1-2.jpg".to_string(),
+crates/playr/src/moderation_provider/tests.rs:602:    assert!(extract_frame("/nonexistent/playr-moderation/nope.mkv", 1.0).is_err());
+crates/playr/src/player.rs:201:    /// `playr-mpv-<pid>-<seq>-<entropy>.sock` leaf inside a fresh private
+crates/playr/src/player.rs:206:    /// `\\.\pipe\playr-mpv-<pid>-<nanos>-<seq>-<entropy>` on Windows
+crates/playr/src/player/capture/path.rs:8:const MPV_SOCKET_PREFIX: &str = "playr-mpv-";
+crates/playr/src/player/capture/path.rs:10:const IPC_SESSION_DIR_PREFIX: &str = "playr-ipc-";
+crates/playr/src/player/tests.rs:112:    let socket = Path::new("/tmp/playr-test-capture.sock");
+crates/playr/src/player/tests.rs:191:    let predictable = std::env::temp_dir().join(format!("playr-mpv-{}.sock", std::process::id()));
+crates/playr/src/player/tests.rs:195:        assert!(name.starts_with("playr-mpv-"), "{name}");
+crates/playr/src/player/tests.rs:228:    assert!(text.starts_with(r"\\.\pipe\playr-mpv-"), "{text}");
+crates/playr/src/player/tests.rs:229:    let bare = format!(r"\\.\pipe\playr-mpv-{}", std::process::id());
+crates/playr/src/player/tests.rs:235:    let socket = Path::new("/tmp/playr-test-mpv.sock");
+crates/playr/src/run/doctor.rs:206:        "playr_version": report.playr_version,
+crates/playr/src/run/moderation/tests.rs:5:    Cli::parse_from(["playr", target])
+crates/playr/src/run/moderation/tests.rs:251:    let file = dir.join("PlayrGateProbe.mkv");
+crates/playr/src/run/moderation/tests.rs:259:                "PlayrGateProbe".to_string(),
+crates/playr/src/run/playback/tests.rs:5:    Cli::parse_from(["playr", target])
+crates/playr/src/run/playback/tests.rs:104:            "playr",
+crates/playr/src/run/playback/tests.rs:225:        "playr",
+crates/playr/src/run/playback/tests.rs:266:        "playr",
+crates/playr/src/run/playback/tests.rs:298:    let cli = Cli::parse_from(["playr", "--dry-run", "https://example.com/watch/1"]);
+crates/playr/src/run/record/tests.rs:56:    let history_dir = state_root.join("playr");
+crates/playr/src/run/record/tests.rs:111:            std::ffi::OsString::from("playr-state.lock"),
+crates/playr/src/run/record/tests.rs:117:        .open(history_dir.join("playr-state.lock"))
+crates/playr/src/run/record/tests.rs:127:    let history_dir = state_root.join("playr");
+crates/playr/src/run/record/tests.rs:155:    let lock_file = history_dir.join("playr-state.lock");
+crates/playr/src/run/record/tests.rs:170:    let history_dir = state_root.join("playr");
+crates/playr/src/run/record/tests.rs:177:    let lock_path = history_dir.join("playr-state.lock");
+crates/playr/src/run/serve/magnet.rs:242:        Cli::parse_from(std::iter::once("playr").chain(args.iter().copied()))
+crates/playr/src/run/serve/tests.rs:21:    let plain = Cli::parse_from(["playr", "--serve", "https://cdn.example.com/a.mp4"]);
+crates/playr/src/run/serve/tests.rs:30:        let mut argv: Vec<&str> = vec!["playr", "--serve"];
+crates/playr/src/run/serve/tests.rs:39:    let cli = Cli::parse_from(["playr", "find", "sintel", "--serve-find", "--pick", "2"]);
+crates/playr/src/run/serve/tests.rs:44:    let listing = Cli::parse_from(["playr", "find", "sintel", "--serve-find", "--list"]);
+crates/playr/src/run/setup.rs:144:        Cli::parse_from(["playr", target])
+crates/playr/src/state_lock.rs:9:const LOCK_FILE_NAME: &str = "playr-state.lock";
+crates/playr/src/state_lock.rs:10:const STATE_SUBDIR: &str = "playr";
+crates/playr/src/state_lock.rs:75:    /// The lock file lives at `state_root/playr/playr-state.lock`, falling
+crates/playr/src/state_lock.rs:76:    /// back to the relative `playr/playr-state.lock` when `state_root` is
+crates/playr/src/state_lock.rs:340:            path: PathBuf::from("/tmp/playr/playr-state.lock"),
+crates/playr/src/state_lock.rs:344:            "state lock busy at /tmp/playr/playr-state.lock"
+crates/playr/src/state_lock.rs:349:            path: PathBuf::from("/tmp/playr/playr-state.lock"),
+crates/playr/src/state_lock.rs:354:            "state lock failed at /tmp/playr/playr-state.lock: denied"
+crates/playr/src/temp_names.rs:7:/// Remux session directory name: `playr-remux-{pid}-{nanos}-{seq}`.
+crates/playr/src/temp_names.rs:10:    format!("playr-remux-{pid}-{nanos}-{seq}")
+crates/playr/src/temp_names.rs:26:pub const REMUX_TEMP_SUBDIR: &str = "playr-remux";
+crates/playr/src/temp_names.rs:28:pub const TORRENT_TEMP_SUBDIR: &str = "playr-torrent";
+crates/playr/src/temp_names.rs:30:pub const MODERATION_TEMP_SUBDIR: &str = "playr-moderation";
+crates/playr/src/temp_names.rs:48:    name.strip_prefix("playr-remux-")
+crates/playr/src/temp_names.rs:91:        assert_eq!(remux_dir_name(7, 42, 3), "playr-remux-7-42-3");
+crates/playr/src/temp_names.rs:136:            "playr-remux",
+crates/playr/src/temp_names.rs:145:            "playr-remux",
+crates/playr/src/temp_names.rs:146:            "playr-remux-backup-1-2-3",
+crates/playr/src/temp_names.rs:147:            "playr-remux-42-x-7",
+crates/playr/src/temp_names.rs:148:            "playr-remux-42-1",
+crates/playr/src/temp_names.rs:149:            "playr-remux-42-1-2-3",
+crates/playr/src/temp_names.rs:150:            "playr-remux--1-2",
+crates/playr/src/temp_names.rs:151:            "playr-remux-42-1-",
+crates/playr/src/tools/paths.rs:13:        return data_home.join("playr").join("tools");
+crates/playr/src/tools/paths.rs:19:            .join("playr")
+crates/playr/tests/cli/common.rs:9:    Command::cargo_bin("playr").expect("playr binary is built for tests")
+crates/playr/tests/cli/common.rs:152:    let history_dir = state.join("playr");
+crates/playr/tests/cli/history/next.rs:10:    let history_dir = state.join("playr");
+crates/playr/tests/cli/history/next.rs:44:    let history_dir = state.join("playr");
+crates/playr/tests/cli/history/next.rs:64:    let history_dir = state.join("playr");
+crates/playr/tests/cli/history/output.rs:88:    let history_dir = state.join("playr");
+crates/playr/tests/cli/history/output.rs:122:    let history_dir = state.join("playr");
+crates/playr/tests/cli/history/output.rs:162:    let playr_dir = state.join("playr");
+crates/playr/tests/cli/history/output.rs:165:    let lock_path = playr_dir.join("playr-state.lock");
+crates/playr/tests/cli/history/output.rs:244:    seed_backup_state(&source_state.join("playr"));
+crates/playr/tests/cli/history/output.rs:307:    let target_dir = target_state.join("playr");
+crates/playr/tests/cli/play.rs:322:    let history_dir = state.join("playr");
+crates/playr/tests/cli/play.rs:365:    let history_dir = state.join("playr");
+crates/playr/tests/cli/serve.rs:203:    let bin = assert_cmd::cargo::cargo_bin("playr");
+crates/playr/tests/cli/serve.rs:336:    let bin = assert_cmd::cargo::cargo_bin("playr");
+crates/vistora/assets/vendor/hls/hls.min.js:1: [minified vendored hls.js line omitted; only false-positive "playready" substring matches playr]
+crates/vistora/src/app_loading/collections/tests.rs:37:        .join("playr")
+crates/vistora/src/app_loading/collections/tests.rs:90:        .join("playr")
+crates/vistora/src/app_loading/collections/tests.rs:173:        .join("playr")
+crates/vistora/src/app_persistence/tests.rs:233:        .join("playr")
+crates/vistora/src/app_persistence/tests.rs:285:    assert!(!root.join("playr").join("vistora-watchlist.json").exists());
+crates/vistora/src/app_persistence/tests.rs:426:        let playr = root.join("playr");
+crates/vistora/src/app_profiles/storage/tests.rs:31:        "app": "playr",
+crates/vistora/src/app_profiles/storage/tests.rs:52:        "app": "playr",
+crates/vistora/src/app_profiles/storage/tests.rs:98:    root.join("playr").join("vistora-settings.json")
+crates/vistora/src/app_profiles/storage/tests.rs:234:        fs::remove_file(root.join("playr").join("vistora-settings.json"))
+crates/vistora/src/app_profiles/storage/tests.rs:440:            !root.join("playr").join(file).exists(),
+crates/vistora/src/app_profiles/storage/tests.rs:762:        "app": "playr",
+crates/vistora/src/app_profiles/storage/tests.rs:892:        fs::read_to_string(root.join("playr").join("profile.json")).expect("profile file");
+crates/vistora/src/app_profiles/storage/tests.rs:928:    let profile_path = root.join("playr").join("profile.json");
+crates/vistora/src/app_profiles/storage/tests.rs:936:        "app": "playr",
+crates/vistora/src/app_profiles/test_support.rs:23:        self.state.path().join("playr").join("profiles").join(slug)
+crates/vistora/src/app_profiles/test_support.rs:51:    let playr = state.path().join("playr");
+crates/vistora/src/app_profiles/test_support.rs:68:            .open(playr.join("playr-state.lock"))
+crates/vistora/src/app_profiles/tests.rs:357:    let playr_dir = state_root.join("playr");
+crates/vistora/src/app_profiles/tests.rs:415:            "playr-state.lock".to_string(),
+crates/vistora/src/app_profiles/tests.rs:423:        .open(playr_dir.join("playr-state.lock"))
+crates/vistora/src/app_profiles/tests.rs:519:            .join("playr")
+crates/vistora/src/pages/downloads.rs:294:                    "Playr hashes the source in memory and verifies every piece before announcing it. Nothing is written into the source folder; symlinks and special files are refused.",
+crates/vistora/src/pages/settings/confirmations.rs:78:            "Removes only entries older than 24 hours under playr-remux/, playr-remux-* session dirs, playr-torrent/ and playr-moderation/, plus aged player-HTML and merged-download leftovers in the temp folder. Live sessions (younger than 24 hours) are kept. The same sweep also runs automatically at startup.",
+crates/vistora/src/pages/settings/storage.rs:17:pub(super) const STORAGE_HELP: &str = "Poster and backdrop artwork is cached in this directory and swept automatically, oldest first and never touching files modified within the last 24 hours, when the total grows past the cap below (default 512 MiB; 16–8192 MiB; a changed cap applies from the next startup's sweep). Clearing is manual and confirmed: it removes only this app's own cache files — for TVMaze only its episode-cache files — and never history, settings, watchlist or media. “Clean expired temps” removes only entries older than 24 hours under this app's own temp folders (playr-remux, playr-torrent, playr-moderation, player HTML and merged-download leftovers); the same sweep also runs automatically at startup. Backup exports the active profile's history, watchlist, settings, search recents, collections, ratings, command recents and profile details to the file below with API keys and PIN material stripped (the profile PIN stays local); importing replaces those files after confirmation. Backups cover the active profile only.";
+crates/vistora/src/player_backend/native/tests.rs:508:        "/tmp/playr-remux/Film.mp4",
+crates/vistora/src/player_shell/tests/lifecycle/reset_inventory.rs:65:    state.remuxed_player_path = Some(std::path::PathBuf::from("/tmp/playr-remux/x.mp4"));
+crates/vistora/src/player_shell/tests/lifecycle/reset_inventory.rs:193:        Some(std::path::PathBuf::from("/tmp/playr-remux/x.mp4")),
+crates/vistora/src/services/catalog/search_recents.rs:231:                .join("playr")
+crates/vistora/src/services/catalog/search_recents.rs:243:        let canonical_dir = dir.path().join("playr");
+crates/vistora/src/services/dto.rs:81:        .map_or_else(|| PathBuf::from("playr"), Path::to_path_buf)
+crates/vistora/src/services/dto/tests.rs:131:        Some(std::ffi::OsStr::new("playr")),
+crates/vistora/src/services/dto/tests.rs:171:        Some(std::ffi::OsStr::new("playr")),
+crates/vistora/src/services/dto/tests.rs:187:            .join("playr")
+crates/vistora/src/services/dto/tests.rs:195:            .join("playr")
+crates/vistora/src/services/dto/tests.rs:202:        root_a.join("playr").join("profiles").join("alice")
+crates/vistora/src/services/dto/tests.rs:206:        root_b.join("playr").join("settings.json")
+crates/vistora/src/services/dto/tests.rs:210:        root_b.join("playr").join("history.json")
+crates/vistora/src/services/dto/tests.rs:212:    assert_eq!(default_b.state_dir(), root_b.join("playr"));
+crates/vistora/src/services/dto/tests.rs:220:        PathBuf::from("playr")
+crates/vistora/src/services/dto/tests.rs:227:        PathBuf::from("playr")
+crates/vistora/src/services/dto/tests.rs:250:        carried.join("playr").join("settings.json"),
+crates/vistora/src/services/dto/tests.rs:255:        carried.join("playr").join("history.json")
+crates/vistora/src/services/library/library_service/index/tests.rs:234:    let canonical_dir = dir.path().join("playr");
+crates/vistora/src/services/library/library_service/index/tests.rs:294:            .join("playr")
+crates/vistora/src/services/metadata/artwork_service.rs:65:            return cache_home.join("playr").join("artwork");
+crates/vistora/src/services/metadata/artwork_service.rs:78:            .join("playr")
+crates/vistora/src/services/metadata/artwork_service.rs:81:    fallback_temp.join("playr").join("artwork")
+crates/vistora/src/services/metadata/artwork_service/tests/cache.rs:32:        "playr"
+crates/vistora/src/services/metadata/artwork_service/tests/cache.rs:69:    assert_eq!(resolved, xdg.join("playr").join("artwork"));
+crates/vistora/src/services/metadata/artwork_service/tests/cache.rs:79:        .join("playr")
+crates/vistora/src/services/metadata/artwork_service/tests/cache.rs:84:    assert_eq!(resolved, fallback.join("playr").join("artwork"));
+crates/vistora/src/services/metadata/artwork_service/tests/cache.rs:86:    assert_eq!(resolved, fallback.join("playr").join("artwork"));
+crates/vistora/src/services/metadata/metadata_service/cache/tests/keys.rs:125:        resolve_api_key_from(s("settings").as_ref(), s("tmdb"), s("playr")).as_deref(),
+crates/vistora/src/services/metadata/metadata_service/cache/tests/keys.rs:129:        resolve_api_key_from(s("  ").as_ref(), s("tmdb"), s("playr")).as_deref(),
+crates/vistora/src/services/metadata/metadata_service/cache/tests/keys.rs:133:        resolve_api_key_from(None, s("tmdb"), s("playr")).as_deref(),
+crates/vistora/src/services/metadata/metadata_service/cache/tests/keys.rs:137:        resolve_api_key_from(None, None, s("playr")).as_deref(),
+crates/vistora/src/services/metadata/metadata_service/cache/tests/keys.rs:138:        Some("playr")
+crates/vistora/src/services/metadata/metadata_service/cache/tests/keys.rs:143:    assert_eq!(resolve_api_key_from(None, s("  "), s("playr")), None);
+crates/vistora/src/services/metadata/metadata_service/cache/tests/keys.rs:145:        resolve_api_key_from(s("  settings  ").as_ref(), s("tmdb"), s("playr")).as_deref(),
+crates/vistora/src/services/metadata/metadata_service/cache/tests/keys.rs:149:        resolve_api_key_from(None, s("  tmdb  "), s("playr")).as_deref(),
+crates/vistora/src/services/metadata/metadata_service/cache/tests/keys.rs:158:    assert!(has_api_key_from(None, None, Some("playr")));
+crates/vistora/src/services/metadata/metadata_service/cache/tests/keys.rs:163:    assert!(!has_api_key_from(None, Some("  "), Some("playr")));
+crates/vistora/src/services/personalization/collections_service/tests/serialization.rs:208:    let canonical_dir = dir.path().join("playr");
+crates/vistora/src/services/personalization/collections_service/tests/serialization.rs:238:            .join("playr")
+crates/vistora/src/services/personalization/history_service/tests.rs:323:    let profiles = dir.path().join("playr").join("profiles");
+crates/vistora/src/services/personalization/history_service/tests.rs:358:            .join("playr")
+crates/vistora/src/services/personalization/watchlist_service/tests.rs:67:    let canonical_dir = dir.path().join("playr");
+crates/vistora/src/services/personalization/watchlist_service/tests.rs:97:            .join("playr")
+crates/vistora/src/services/playback/playback_service/tests/requests.rs:188:        "playr",
+crates/vistora/src/services/playback/playback_service/tests/requests.rs:200:        "playr",
+crates/vistora/src/services/playback/playback_service/tests/requests.rs:211:    let cli = Cli::try_parse_from(["playr", "--player", "totem", "https://example.com/a.mp4"])
+crates/vistora/src/services/playback/player_temp.rs:50:            "playr-player-temp-{label}-{}-{stamp}.tmp",
+crates/vistora/src/services/playback/player_temp.rs:60:            !is_managed_temp_path(std::path::Path::new("playr-player-temp-relative.tmp")),
+crates/vistora/src/services/playback/ratings_service/tests.rs:337:    let canonical_dir = dir.path().join("playr");
+crates/vistora/src/services/playback/ratings_service/tests.rs:363:            .join("playr")
+crates/vistora/src/services/playback/remux_service/tests/paths_commands.rs:6:    let output = Path::new("/tmp/playr-remux/My_Movie-clip.mp4");
+crates/vistora/src/services/playback/remux_service/tests/paths_commands.rs:24:            "/tmp/playr-remux/My_Movie-clip.mp4".to_string(),
+crates/vistora/src/services/playback/remux_service/tests/paths_commands.rs:151:        "playr-remux-foreign-test-{}-{stamp}.mp4",
+crates/vistora/src/services/playback/remux_service/tests/paths_commands.rs:260:    let output = Path::new("/tmp/playr-remux-x/out.mp4");
+crates/vistora/src/services/playback/remux_service/tests/paths_commands.rs:285:            "/tmp/playr-remux-x/out.mp4",
+crates/vistora/src/services/playback/remux_service/tests/paths_commands.rs:331:        Some("/tmp/playr-remux-x/out.mp4")
+crates/vistora/src/services/playback/remux_service/tests/paths_commands.rs:342:        remux_output_path_for_input(&url_input, Path::new("/tmp/playr-remux-x")),
+crates/vistora/src/services/playback/remux_service/tests/paths_commands.rs:343:        Path::new("/tmp/playr-remux-x/Movie_20Name.mp4"),
+crates/vistora/src/services/playback/stream_format_service/tests.rs:57:        src: "file:///tmp/playr-torrent/x/subtitle.vtt".to_string(),
+crates/vistora/src/services/playback/stream_format_service/tests.rs:70:            "<track kind=\"subtitles\" src=\"file:///tmp/playr-torrent/x/subtitle.vtt\" \
+crates/vistora/src/services/profile/settings_service/paths.rs:35:        let canonical_dir = dir.path().join("playr");
+crates/vistora/src/services/profile/settings_service/paths.rs:61:            PathBuf::from("playr").join("vistora-settings.json")
+crates/vistora/src/services/profile/storage_service/backup.rs:13:    state_dir.join("playr-backup.json")
+crates/vistora/src/services/profile/storage_service/tests.rs:187:    write_aged(&root.path().join("playr-remux/old.mp4"), 10, old);
+crates/vistora/src/services/profile/storage_service/tests.rs:188:    write_aged(&root.path().join("playr-remux/new.mp4"), 10, young);
+crates/vistora/src/services/profile/storage_service/tests.rs:190:        &root.path().join("playr-torrent/oldhash-1/movie.mkv"),
+crates/vistora/src/services/profile/storage_service/tests.rs:194:    set_dir_modified(&root.path().join("playr-torrent/oldhash-1"), old);
+crates/vistora/src/services/profile/storage_service/tests.rs:196:        &root.path().join("playr-torrent/newhash-2/movie.mkv"),
+crates/vistora/src/services/profile/storage_service/tests.rs:200:    set_dir_modified(&root.path().join("playr-torrent/newhash-2"), young);
+crates/vistora/src/services/profile/storage_service/tests.rs:201:    write_aged(&root.path().join("playr-moderation/frame-old.jpg"), 10, old);
+crates/vistora/src/services/profile/storage_service/tests.rs:203:        &root.path().join("playr-moderation/frame-new.jpg"),
+crates/vistora/src/services/profile/storage_service/tests.rs:224:    write_aged(&root.path().join("playr-remux-111-222-3/clip.mp4"), 10, old);
+crates/vistora/src/services/profile/storage_service/tests.rs:225:    set_dir_modified(&root.path().join("playr-remux-111-222-3"), old);
+crates/vistora/src/services/profile/storage_service/tests.rs:227:        &root.path().join("playr-remux-111-222-4/clip.mp4"),
+crates/vistora/src/services/profile/storage_service/tests.rs:231:    set_dir_modified(&root.path().join("playr-remux-111-222-4"), young);
+crates/vistora/src/services/profile/storage_service/tests.rs:233:    write_aged(&root.path().join("playr-remux-backup/old.mp4"), 10, old);
+crates/vistora/src/services/profile/storage_service/tests.rs:241:    assert!(!root.path().join("playr-remux/old.mp4").exists());
+crates/vistora/src/services/profile/storage_service/tests.rs:242:    assert!(root.path().join("playr-remux/new.mp4").exists());
+crates/vistora/src/services/profile/storage_service/tests.rs:243:    assert!(!root.path().join("playr-torrent/oldhash-1").exists());
+crates/vistora/src/services/profile/storage_service/tests.rs:246:            .join("playr-torrent/newhash-2/movie.mkv")
+crates/vistora/src/services/profile/storage_service/tests.rs:249:    assert!(!root.path().join("playr-moderation/frame-old.jpg").exists());
+crates/vistora/src/services/profile/storage_service/tests.rs:250:    assert!(root.path().join("playr-moderation/frame-new.jpg").exists());
+crates/vistora/src/services/profile/storage_service/tests.rs:258:    assert!(!root.path().join("playr-remux-111-222-3").exists());
+crates/vistora/src/services/profile/storage_service/tests.rs:259:    assert!(root.path().join("playr-remux-111-222-4/clip.mp4").exists());
+crates/vistora/src/services/profile/storage_service/tests.rs:261:    assert!(root.path().join("playr-remux-backup/old.mp4").exists());
+crates/vistora/src/services/profile/storage_service/tests.rs:263:    assert!(root.path().join("playr-remux").is_dir());
+crates/vistora/src/services/profile/storage_service/tests.rs:264:    assert!(root.path().join("playr-torrent").is_dir());
+crates/vistora/src/services/profile/storage_service/tests.rs:275:    std::os::unix::fs::symlink(outside.path(), root.path().join("playr-remux"))
+crates/vistora/src/services/profile/storage_service/tests.rs:277:    fs::create_dir_all(root.path().join("playr-moderation")).expect("mkdir moderation");
+crates/vistora/src/services/profile/storage_service/tests.rs:278:    let link = root.path().join("playr-moderation/frame-link.jpg");
+crates/vistora/src/services/profile/storage_service/tests.rs:288:        root.path().join("playr-remux").exists(),
+crates/vistora/src/services/profile/storage_service/tests.rs:324:    assert!(!is_temp_leaf_name("playr-remux"));
+crates/vistora/src/services/profile/storage_service/tests.rs:329:        "playr-remux-42-1700000000000000000-7"
+crates/vistora/src/services/profile/storage_service/tests.rs:331:    assert!(!is_remux_session_dir_name("playr-remux"));
+crates/vistora/src/services/profile/storage_service/tests.rs:332:    assert!(!is_remux_session_dir_name("playr-remux-backup-1-2-3"));
+crates/vistora/src/services/profile/storage_service/tests.rs:333:    assert!(!is_remux_session_dir_name("playr-remux-42-x-7"));
+crates/vistora/src/services/profile/storage_service/tests.rs:334:    assert!(!is_remux_session_dir_name("playr-remux-42-1"));
+crates/vistora/src/services/profile/storage_service/tests.rs:335:    assert!(!is_remux_session_dir_name("playr-remux-42-1-2-3"));
+crates/vistora/src/services/profile/storage_service/tests.rs:343:        Path::new("/state/playr/playr-backup.json")
+crates/vistora/src/services/profile/storage_service/tests.rs:347:        Path::new("/state/playr/playr-backup.json")
+crates/vistora/src/services/profile/storage_service/tests.rs:359:        Path::new("/state/playr/playr-backup.json")
+crates/vistora/src/services/profile/storage_service/tests.rs:377:    let destination = src.path().join("playr-backup.json");
+crates/vistora/src/services/profile/storage_service/tests.rs:445:    let destination = src.path().join("playr-backup.json");
+crates/vistora/src/services/store.rs:226:        let profiles = dir.path().join("playr").join("profiles");
+crates/vistora/src/services/string_recents.rs:299:            let profiles = dir.path().join("playr").join("profiles");
+crates/vistora/src/services/string_recents.rs:339:        let canonical = dir.path().join("playr");
+crates/vistora/src/services/system/command_palette/tests.rs:248:            .join("playr")
+crates/vistora/src/services/system/command_palette/tests.rs:275:    let canonical_dir = dir.path().join("playr");
+crates/vistora/src/services/system/report_service.rs:63:            "playr-report-test-{}-{}",
+crates/vistora/src/services/system/report_service.rs:79:        let path = std::env::temp_dir().join("playr-report-blank-never-created.txt");
+crates/vistora/src/state/profiles_state/tests/boot.rs:196:    let playr_dir = dir.path().join("playr");
+crates/vistora/src/state/profiles_state/tests/boot.rs:202:    let lock_path = playr_dir.join("playr-state.lock");
+crates/vistora/src/state/profiles_state/tests/boot.rs:272:    let lock_path = dir.path().join("playr").join("playr-state.lock");
+crates/vistora/src/state/profiles_state/tests/boot.rs:303:    let playr_dir = dir.path().join("playr");
+crates/vistora/src/state/profiles_state/tests/boot.rs:321:    let lock_path = playr_dir.join("playr-state.lock");
+crates/vistora/src/state/profiles_state/tests/boot.rs:348:    std::fs::write(dir.path().join("playr"), "not a directory").expect("block state dir");
+crates/vistora/tests/vistora_embedded_open.rs:66:        .join("playr")
+crates/vistora/tests/vistora_player_fallback.rs:23:    let dir = state_root.join("playr").join("profiles").join(slug);
+crates/vistora/tests/vistora_redesign_ui/seed.rs:41:    root.join("playr").join("profiles").join(slug)
+crates/vistora/tests/vistora_ui/pin.rs:122:    let alice_dir = state_home.join("playr").join("profiles").join("alice");
+crates/vistora/tests/vistora_ui/watchlist.rs:112:    let path = state_home.join("playr").join("vistora-watchlist.json");
+docs/REFERENCE.md:32:playr backup export ~/playr-backup.json
+packaging/vistora.metainfo.xml:3:  <id>io.github.SupremeGard.playr.vistora</id>
+packaging/vlc/playr.lua:338:      candidate = opts.dir .. "playr"
+packaging/vlc/playr.lua:345:  return "playr"
+packaging/vlc/playr.lua:732:  title = "playr",
+packaging/vlc/playr.lua:734:  author = "playr",
+packaging/vlc/playr.lua:977:    dlg = vlc.dialog("playr")
+packaging/vlc/test_extension.lua:68:eq(M.command_string("playr", { "find", "sintel", "--list" }),
+packaging/vlc/test_extension.lua:72:eq(M.detached_string("playr", { "--next" }),
+packaging/vlc/test_extension.lua:88:   "playr", "resolve: missing sibling falls back to PATH name")
+packaging/vlc/test_extension.lua:89:eq(M.resolve_playr({ env = {} }), "playr", "resolve: no env/dir -> PATH name")
+packaging/vlc/test_extension.lua:178:eq(M.search_command("playr", "sintel"),
+packaging/vlc/test_extension.lua:181:eq(M.search_command("playr", "o'clock show", { quality = 720, season = 1, episode = 2 }),
+packaging/vlc/test_extension.lua:187:local sc, sc_err = M.search_command("playr", "show", { episode = 2 })
+packaging/vlc/test_extension.lua:190:eq(M.play_command("playr", "show", 4),
+packaging/vlc/test_extension.lua:192:eq(M.print_url_command("playr", "show", 2),
+packaging/vlc/test_extension.lua:195:eq(M.serve_find_command("playr", "show", 2, { quality = 720 }),
+packaging/vlc/test_extension.lua:198:eq(M.serve_command("playr", "magnet:?xt=urn:btih:abc&dn=a b"),
+packaging/vlc/test_extension.lua:201:eq(M.history_command("playr"), "'playr' 'history' '--json'",
+packaging/vlc/test_extension.lua:203:eq(M.next_command("playr"), "'playr' '--next'", "next_command: string")
+packaging/vlc/test_extension.lua:204:eq(M.continue_command("playr"), "'playr' '--continue'",
+packaging/vlc/test_extension.lua:206:eq(M.history_play_command("playr",
+packaging/vlc/test_extension.lua:210:eq(M.detach_find_command("playr", "show", 4),
+packaging/vlc/test_extension.lua:213:eq((M.detach_find_command("playr", "show", 4, { episode = 2 })), nil,
+scripts/check_architecture.py:291:    if len(path.segments) < 2 or path.segments[0] != "playr":
+scripts/check_architecture.py:306:    if path in (("crate",), ("playr",)):
+scripts/check_architecture.py:743:    core_src = root / "crates" / "playr" / "src"
+scripts/check_architecture.py:801:            if alias.path == ("playr", "backend", "normalize"):
+scripts/install.sh:151:tmp_dest="$install_dir/.playr.tmp.$$"
+scripts/package-vistora.py:122:        "CFBundleIdentifier": "com.playr.vistora",
+scripts/test_check_architecture.py:22:        (root / "crates" / "playr" / "src").mkdir(parents=True)
+scripts/test_check_architecture.py:1532:                    'name = "playr"\n'
+scripts/test_check_architecture.py:1558:                    'name = "playr"\n'
+scripts/test_check_architecture.py:1596:                    'name = "playr"\n'
+scripts/test_check_architecture.py:1673:                    'name = "playr"\n'
+scripts/test_check_architecture.py:1704:                    'name = "playr"\n'
+scripts/test_installers.py:258:        installed = self.install_dir / "playr"
+scripts/test_installers.py:286:        installed = self.install_dir / "playr"
+scripts/test_installers.py:406:        installed = self.install_dir / "playr"
+scripts/test_packaging.py:120:            "CFBundleIdentifier": "com.playr.vistora",
+scripts/test_packaging.py:136:                "name": "playr",
+scripts/test_packaging.py:1522:            "com.playr.vistora",
+scripts/test_packaging.py:1531:                "CFBundleIdentifier": "com.playr.vistora",
+scripts/test_packaging.py:1942:                "playr",
+
+== Playr/Vistora identity files ==
+docs/PACKAGING.md:30:- `playr.svg`: application icon.
+docs/PACKAGING.md:124:- Required members exist, including the platform-appropriate binary path, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and all four files under `licenses/`. Linux archives also require `vistora.desktop`, `vistora.metainfo.xml`, and `playr.svg`.
+docs/REFERENCE.md:213:cp packaging/playr.svg ~/.local/share/icons/hicolor/scalable/apps/playr.svg
+packaging/README.md:32:`playr` icon (`packaging/playr.svg`), and AppStream metadata installs
+packaging/README.md:43:cp packaging/playr.svg ~/.local/share/icons/hicolor/scalable/apps/playr.svg
+packaging/README.md:105:  `vistora.desktop`, `vistora.metainfo.xml`, `playr.svg`. The binary uses
+packaging/vistora.desktop:6:Icon=playr
+packaging/vistora.metainfo.xml:3:  <id>io.github.SupremeGard.playr.vistora</id>
+scripts/package-vistora.py:45:    ("packaging/playr.svg", "playr.svg"),
+scripts/package-vistora.py:122:        "CFBundleIdentifier": "com.playr.vistora",
+scripts/test_packaging.py:120:            "CFBundleIdentifier": "com.playr.vistora",
+scripts/test_packaging.py:204:                "playr.svg": b"<svg/>\n",
+scripts/test_packaging.py:406:            for member in ("vistora.desktop", "vistora.metainfo.xml", "playr.svg"):
+scripts/test_packaging.py:1064:            ("packaging/playr.svg", "<svg/>\n"),
+scripts/test_packaging.py:1213:                ("playr.svg", "packaging/playr.svg"),
+scripts/test_packaging.py:1518:            "CFBundleIdentifier",
+scripts/test_packaging.py:1522:            "com.playr.vistora",
+scripts/test_packaging.py:1531:                "CFBundleIdentifier": "com.playr.vistora",
+scripts/test_packaging.py:1906:            "packaging/playr.svg",
+scripts/verify-vistora-archive.py:189:        relative.extend(["vistora.desktop", "vistora.metainfo.xml", "playr.svg"])
+
+== END ==

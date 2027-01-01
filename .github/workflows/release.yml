@@ -133,9 +133,9 @@ jobs:
             export "CARGO_TARGET_${upper}_LINKER=${{ matrix.linker }}"
           fi
           if [ "${{ matrix.cross }}" = "true" ]; then
-            cross build --release --locked --target ${{ matrix.target }}
+            cross build -p playr --release --locked --target ${{ matrix.target }}
           else
-            cargo build --release --locked --target ${{ matrix.target }}
+            cargo build -p playr --release --locked --target ${{ matrix.target }}
           fi
 
       - name: Package binary and checksum

@@ -1,0 +1,25 @@
+2026-12-28T15:11:08.198166Z  INFO Compositor GPU hint: vendor=0x8086, device=0x3e9b (from dev 226:129)
+2026-12-28T15:11:08.200920Z  WARN failed to load font Font { family: "DejaVu Sans Mono", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+2026-12-28T15:11:08.200989Z  WARN failed to load font Font { family: "gpui-kit-font-that-is-not-installed", features: FontFeatures, fallbacks: None, weight: FontWeight(400.0), style: Normal }: requested font family contains no font matching the other parameters: no font found
+2026-12-28T15:11:08.202110Z  WARN Monospace font "DejaVu Sans Mono" is not installed, using "Noto Sans Mono" instead.
+2026-12-28T15:11:08.507199Z  INFO Found 3 GPU adapter(s):
+2026-12-28T15:11:08.507210Z  INFO   - Intel(R) UHD Graphics 630 (CFL GT2) (vendor=0x8086, device=0x3e9b, backend=Vulkan, type=IntegratedGpu)
+2026-12-28T15:11:08.507219Z  INFO   - NVIDIA GeForce GTX 1650 (vendor=0x10de, device=0x1f91, backend=Vulkan, type=DiscreteGpu)
+2026-12-28T15:11:08.507227Z  INFO   - Mesa Intel(R) UHD Graphics 630 (CFL GT2) (vendor=0x8086, device=0x0000, backend=Gl, type=IntegratedGpu)
+2026-12-28T15:11:08.507235Z  INFO Testing adapter: Intel(R) UHD Graphics 630 (CFL GT2) (Vulkan)...
+2026-12-28T15:11:08.541690Z  INFO Selected GPU (passed configuration test): Intel(R) UHD Graphics 630 (CFL GT2) (Vulkan)
+2026-12-28T15:11:08.541747Z  INFO Selected GPU adapter: "Intel(R) UHD Graphics 630 (CFL GT2)" (Vulkan)
+2026-12-28T15:11:09.417956Z  INFO native libmpv player selected
+2026-12-28T15:11:12.699440Z  INFO native libmpv decode mode hwdec="auto-safe" rotation_mechanism=VideoRotateProperty
+2026-12-28T15:11:12.729496Z  INFO native video EGL ready egl=1.5 api="OpenGL 3.2 core"
+2026-12-28T15:11:12.826808Z  INFO native video adjustments applied filters=None hwdec="auto-safe" high_quality_scaling=false fallback=false
+2026-12-28T15:11:12.826848Z  INFO native audio effects applied filters=None pitch_correction=true custom_filters_rejected=false fallback=false
+2026-12-28T15:11:12.827664Z  INFO native observed property updated property="track-list"
+2026-12-28T15:11:12.827676Z  INFO native observed property updated property="chapter-list"
+2026-12-28T15:11:12.827674Z  INFO native video presentation: wayland-gpu (hwdec=auto-safe)
+2026-12-28T15:11:12.827686Z  INFO native libmpv player surface ready
+2026-12-28T15:11:12.881575Z  INFO native video adjustments applied filters=None hwdec="auto-safe" high_quality_scaling=false fallback=false
+2026-12-28T15:11:12.881761Z  INFO native observed property updated property="track-list"
+2026-12-28T15:11:12.881835Z  INFO native video hardware decode: vaapi
+2026-12-28T15:11:14.284405Z  INFO display sleep inhibited for playback cookie=185291005
+2026-12-28T15:11:22.487210Z  INFO display sleep inhibition released cookie=185291005

@@ -1,0 +1,40 @@
+$ cargo test -p playr --locked --lib embedded::session::start::loopback_tests
+test embedded::session::start::loopback_tests::loopback_server_setup_failure_cleans_session_dir_unless_kept ... ok
+test embedded::session::start::loopback_tests::loopback_under_cap_flow_probes_live_adds_and_serves_selected_video ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 651 filtered out; finished in 21.56s
+
+$ cargo test -p playr --locked --lib embedded::range
+test embedded::range::tests::slowloris_request_head_is_bounded_by_overall_deadline ... ok
+test embedded::range::tests::non_reading_client_cannot_pin_blocked_socket_writes ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 648 filtered out; finished in 0.61s
+
+$ cargo test -p playr --locked --lib download::
+    download::tests::torrent_tests::torrent_download_pauses_and_resumes
+
+test result: FAILED. 41 passed; 1 failed; 0 ignored; 0 measured; 619 filtered out; finished in 4.54s
+
+error: test failed, to rerun pass `-p playr --lib`
+$ cargo test -p playr --locked --lib backup::
+test backup::tests::profile_import_preserves_existing_pin_verbatim_while_updating_metadata ... ok
+test backup::tests::profile_export_treats_empty_invalid_or_secret_only_sources_as_absent ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 640 filtered out; finished in 0.00s
+
+$ cargo test -p playr --locked --lib state_lock::
+test state_lock::tests::try_acquire_creates_parent_and_keeps_lock_file_after_drop ... ok
+test state_lock::tests::nested_same_process_acquire_is_reentrant_and_os_lock_lasts_until_last_drop ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 655 filtered out; finished in 0.00s
+
+
+=== rerun isolated failing test (3x) ===
+test download::tests::torrent_tests::torrent_download_pauses_and_resumes ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 660 filtered out; finished in 3.09s
+test download::tests::torrent_tests::torrent_download_pauses_and_resumes ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 660 filtered out; finished in 3.09s
+test download::tests::torrent_tests::torrent_download_pauses_and_resumes ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 660 filtered out; finished in 3.11s
+
+Note: the first filtered parallel `download::` run failed 1 of 42 tests (torrent_download_pauses_and_resumes); isolated reruns and full lib suite passed (661). Treated as existing flake, not introduced by a code change in Stage 2b.

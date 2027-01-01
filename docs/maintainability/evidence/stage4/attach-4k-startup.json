@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "script": "scripts/runtime_benchmark.py",
+  "generated_at": "2026-12-28T15:11:58Z",
+  "config": {
+    "runs": 5,
+    "timeout_s": 30.0,
+    "sample_interval_s": 0.1,
+    "idle_seconds": 5.0,
+    "settle_seconds": 2.0,
+    "download_megabytes": 24.0,
+    "download_rate_mbps": 6.0,
+    "vistora_env": [],
+    "scenarios": [
+      "attach"
+    ]
+  },
+  "environment": {
+    "platform": {
+      "system": "Linux",
+      "release": "7.3.10-6-omarchy",
+      "machine": "x86_64",
+      "python": "3.14.10",
+      "cpu_count": 12,
+      "load_average": [
+        3.27,
+        5.33,
+        5.59
+      ]
+    },
+    "session": {
+      "wayland_display": true,
+      "x11_display": true,
+      "graphical": true
+    },
+    "binaries": {
+      "playr": "target/release/playr",
+      "vistora": "target/release/vistora",
+      "ffmpeg": "ffmpeg",
+      "mpv": "mpv",
+      "vlc": "vlc",
+      "yt_dlp": "yt-dlp"
+    },
+    "versions": {
+      "playr": "playr 1.9.0",
+      "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
+      "mpv": "mpv v0.42.0 Copyright \u00a9 2000-2026 mpv/MPlayer/mplayer2 projects",
+      "vlc": "VLC version 3.0.24 Vetinari (3.0.24-0-g6de05adcba)",
+      "yt_dlp": "2026.12.14.235905"
+    }
+  },
+  "scenarios": [
+    {
+      "name": "attach",
+      "status": "PASS",
+      "method": "Attach to process 377742 and sample its process tree every 0.1 s for 3 s. Use this after starting a player or VISTORA playback manually. CPU is ticks delta divided by sample elapsed time; RSS is the peak summed resident memory.",
+      "runs": 1,
+      "details": [
+        {
+          "pid": 377742,
+          "sample_span_s": 3.023,
+          "sample_count": 24,
+          "avg_cpu_cores": 3.646,
+          "peak_rss_mib": 724.6,
+          "process_count": 1
+        }
+      ],
+      "summary": {
+        "avg_cpu_cores": {
+          "count": 1,
+          "median": 3.646,
+          "min": 3.646,
+          "max": 3.646,
+          "range": 0.0
+        },
+        "peak_rss_mib": {
+          "count": 1,
+          "median": 724.6,
+          "min": 724.6,
+          "max": 724.6,
+          "range": 0.0
+        }
+      },
+      "notes": [
+        "Attach measurement reflects whatever the process was doing during the window; confirm playback/UI state manually."
+      ]
+    }
+  ]
+}

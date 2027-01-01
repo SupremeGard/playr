@@ -1,0 +1,672 @@
+{
+  "schema_version": 1,
+  "script": "scripts/runtime_benchmark.py",
+  "generated_at": "2026-12-28T15:07:27Z",
+  "config": {
+    "runs": 5,
+    "timeout_s": 30.0,
+    "sample_interval_s": 0.1,
+    "idle_seconds": 5.0,
+    "settle_seconds": 2.0,
+    "download_megabytes": 16.0,
+    "download_rate_mbps": 8.0,
+    "vistora_env": [],
+    "scenarios": [
+      "cli-startup",
+      "vistora-startup-idle",
+      "playback",
+      "download"
+    ]
+  },
+  "environment": {
+    "platform": {
+      "system": "Linux",
+      "release": "7.3.10-6-omarchy",
+      "machine": "x86_64",
+      "python": "3.14.10",
+      "cpu_count": 12,
+      "load_average": [
+        4.35,
+        8.39,
+        6.4
+      ]
+    },
+    "session": {
+      "wayland_display": true,
+      "x11_display": true,
+      "graphical": true
+    },
+    "binaries": {
+      "playr": "target/release/playr",
+      "vistora": "target/release/vistora",
+      "ffmpeg": "ffmpeg",
+      "mpv": "mpv",
+      "vlc": "vlc",
+      "yt_dlp": "yt-dlp"
+    },
+    "versions": {
+      "playr": "playr 1.9.0",
+      "ffmpeg": "ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers",
+      "mpv": "mpv v0.42.0 Copyright \u00a9 2000-2026 mpv/MPlayer/mplayer2 projects",
+      "vlc": "VLC version 3.0.24 Vetinari (3.0.24-0-g6de05adcba)",
+      "yt_dlp": "2026.12.14.235905"
+    }
+  },
+  "scenarios": [
+    {
+      "name": "cli-startup",
+      "status": "PASS",
+      "method": "Wall time from spawn to exit of `playr --version` with isolated HOME/XDG. One Python subprocess measurement per run; includes process startup only, not playback.",
+      "runs": 5,
+      "details": [
+        {
+          "run": 1,
+          "wall_ms": 4.92,
+          "exit_code": 0,
+          "timed_out": false,
+          "output": "playr 1.9.0"
+        },
+        {
+          "run": 2,
+          "wall_ms": 4.22,
+          "exit_code": 0,
+          "timed_out": false,
+          "output": "playr 1.9.0"
+        },
+        {
+          "run": 3,
+          "wall_ms": 3.94,
+          "exit_code": 0,
+          "timed_out": false,
+          "output": "playr 1.9.0"
+        },
+        {
+          "run": 4,
+          "wall_ms": 4.04,
+          "exit_code": 0,
+          "timed_out": false,
+          "output": "playr 1.9.0"
+        },
+        {
+          "run": 5,
+          "wall_ms": 4.46,
+          "exit_code": 0,
+          "timed_out": false,
+          "output": "playr 1.9.0"
+        }
+      ],
+      "summary": {
+        "startup_ms": {
+          "count": 5,
+          "median": 4.22,
+          "min": 3.94,
+          "max": 4.92,
+          "range": 0.98
+        }
+      },
+      "notes": [
+        "Measures the `--version` process startup floor, not resolver or player startup."
+      ]
+    },
+    {
+      "name": "vistora-startup-idle",
+      "status": "PASS",
+      "method": "Launch VISTORA with isolated HOME/XDG; time spawn to first visible window through the platform window query; wait the settle delay; sample the process tree for idle CPU each 0.1 s over 5 s; terminate with SIGTERM/terminate (not a UI close) and remove the temporary state. CPU is process-tree ticks delta divided by elapsed sample time; RSS is summed resident memory of the process tree.",
+      "runs": 5,
+      "window_detector": "hyprctl",
+      "details": [
+        {
+          "run": 1,
+          "window_detector": "hyprctl",
+          "startup_s": 1.655,
+          "idle_cpu_cores": 0.0,
+          "idle_peak_rss_mib": 200.5,
+          "idle_rss_start_mib": 200.5,
+          "idle_rss_end_mib": 200.5,
+          "idle_sample_span_s": 5.03,
+          "idle_sample_count": 41,
+          "process_count": 1,
+          "termination_note": ""
+        },
+        {
+          "run": 2,
+          "window_detector": "hyprctl",
+          "startup_s": 1.595,
+          "idle_cpu_cores": 0.0,
+          "idle_peak_rss_mib": 200.1,
+          "idle_rss_start_mib": 200.1,
+          "idle_rss_end_mib": 200.1,
+          "idle_sample_span_s": 5.02,
+          "idle_sample_count": 41,
+          "process_count": 1,
+          "termination_note": ""
+        },
+        {
+          "run": 3,
+          "window_detector": "hyprctl",
+          "startup_s": 1.603,
+          "idle_cpu_cores": 0.0,
+          "idle_peak_rss_mib": 200.8,
+          "idle_rss_start_mib": 200.8,
+          "idle_rss_end_mib": 200.8,
+          "idle_sample_span_s": 5.03,
+          "idle_sample_count": 41,
+          "process_count": 1,
+          "termination_note": ""
+        },
+        {
+          "run": 4,
+          "window_detector": "hyprctl",
+          "startup_s": 1.564,
+          "idle_cpu_cores": 0.0,
+          "idle_peak_rss_mib": 200.3,
+          "idle_rss_start_mib": 200.3,
+          "idle_rss_end_mib": 200.3,
+          "idle_sample_span_s": 5.031,
+          "idle_sample_count": 41,
+          "process_count": 1,
+          "termination_note": ""
+        },
+        {
+          "run": 5,
+          "window_detector": "hyprctl",
+          "startup_s": 1.617,
+          "idle_cpu_cores": 0.0,
+          "idle_peak_rss_mib": 200.4,
+          "idle_rss_start_mib": 200.4,
+          "idle_rss_end_mib": 200.4,
+          "idle_sample_span_s": 5.003,
+          "idle_sample_count": 40,
+          "process_count": 1,
+          "termination_note": ""
+        }
+      ],
+      "summary": {
+        "startup_s": {
+          "count": 5,
+          "median": 1.603,
+          "min": 1.564,
+          "max": 1.655,
+          "range": 0.091
+        },
+        "idle_cpu_cores": {
+          "count": 5,
+          "median": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "range": 0.0
+        },
+        "idle_peak_rss_mib": {
+          "count": 5,
+          "median": 200.4,
+          "min": 200.1,
+          "max": 200.8,
+          "range": 0.7
+        }
+      },
+      "notes": [
+        "Startup is measured until the window manager reports a visible window; polling resolution is about 50 ms plus window-query latency.",
+        "Idle sample uses default isolated profile state; termination is a signal, not the UI close path.",
+        "macOS window detection needs Accessibility permission; Windows uses PowerShell/CIM process metrics."
+      ]
+    },
+    {
+      "name": "playback:mpv",
+      "status": "PASS",
+      "method": "Run the player to completion on the same local fixture with dummy/null audio and video outputs and software decoding forced (mpv --hwdec=no, VLC --avcodec-hw=none); this is a decode/resource comparison, not a compositor presentation or audible-audio check. Sample the process tree every 0.1 s; CPU is ticks delta divided by sample time; RSS is the peak summed resident memory. Runs are interleaved across players.",
+      "description": "mpv direct decode with --hwdec=no --vo=null --ao=null",
+      "runs": [
+        {
+          "run": 1,
+          "wall_s": 5.315,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.139,
+          "peak_rss_mib": 122.5,
+          "sample_span_s": 5.182,
+          "sample_count": 42
+        },
+        {
+          "run": 2,
+          "wall_s": 5.287,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.134,
+          "peak_rss_mib": 122.5,
+          "sample_span_s": 5.158,
+          "sample_count": 42
+        },
+        {
+          "run": 3,
+          "wall_s": 5.386,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.141,
+          "peak_rss_mib": 122.8,
+          "sample_span_s": 5.26,
+          "sample_count": 42
+        },
+        {
+          "run": 4,
+          "wall_s": 5.297,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.132,
+          "peak_rss_mib": 122.4,
+          "sample_span_s": 5.165,
+          "sample_count": 42
+        },
+        {
+          "run": 5,
+          "wall_s": 5.292,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.138,
+          "peak_rss_mib": 122.7,
+          "sample_span_s": 5.163,
+          "sample_count": 42
+        }
+      ],
+      "summary": {
+        "wall_s": {
+          "count": 5,
+          "median": 5.297,
+          "min": 5.287,
+          "max": 5.386,
+          "range": 0.099
+        },
+        "avg_cpu_cores": {
+          "count": 5,
+          "median": 0.138,
+          "min": 0.132,
+          "max": 0.141,
+          "range": 0.009
+        },
+        "peak_rss_mib": {
+          "count": 5,
+          "median": 122.5,
+          "min": 122.4,
+          "max": 122.8,
+          "range": 0.4
+        }
+      },
+      "notes": [
+        "Decode-only: null/dummy output settings are used for both players so the comparison reflects decode/resource behavior, not window presentation or audio output.",
+        "playr wrappers include the playr process plus the spawned player in the process tree."
+      ]
+    },
+    {
+      "name": "playback:vlc",
+      "status": "PASS",
+      "method": "Run the player to completion on the same local fixture with dummy/null audio and video outputs and software decoding forced (mpv --hwdec=no, VLC --avcodec-hw=none); this is a decode/resource comparison, not a compositor presentation or audible-audio check. Sample the process tree every 0.1 s; CPU is ticks delta divided by sample time; RSS is the peak summed resident memory. Runs are interleaved across players.",
+      "description": "VLC direct decode with -I dummy --avcodec-hw=none --vout=dummy --aout=dummy",
+      "runs": [
+        {
+          "run": 1,
+          "wall_s": 5.145,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.094,
+          "peak_rss_mib": 101.4,
+          "sample_span_s": 5.021,
+          "sample_count": 41
+        },
+        {
+          "run": 2,
+          "wall_s": 5.137,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.092,
+          "peak_rss_mib": 101.4,
+          "sample_span_s": 5.108,
+          "sample_count": 41
+        },
+        {
+          "run": 3,
+          "wall_s": 5.209,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.091,
+          "peak_rss_mib": 101.4,
+          "sample_span_s": 5.073,
+          "sample_count": 41
+        },
+        {
+          "run": 4,
+          "wall_s": 5.198,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.091,
+          "peak_rss_mib": 101.3,
+          "sample_span_s": 5.069,
+          "sample_count": 42
+        },
+        {
+          "run": 5,
+          "wall_s": 5.176,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.087,
+          "peak_rss_mib": 101.4,
+          "sample_span_s": 5.053,
+          "sample_count": 42
+        }
+      ],
+      "summary": {
+        "wall_s": {
+          "count": 5,
+          "median": 5.176,
+          "min": 5.137,
+          "max": 5.209,
+          "range": 0.072
+        },
+        "avg_cpu_cores": {
+          "count": 5,
+          "median": 0.091,
+          "min": 0.087,
+          "max": 0.094,
+          "range": 0.007
+        },
+        "peak_rss_mib": {
+          "count": 5,
+          "median": 101.4,
+          "min": 101.3,
+          "max": 101.4,
+          "range": 0.1
+        }
+      },
+      "notes": [
+        "Decode-only: null/dummy output settings are used for both players so the comparison reflects decode/resource behavior, not window presentation or audio output.",
+        "playr wrappers include the playr process plus the spawned player in the process tree."
+      ]
+    },
+    {
+      "name": "playback:playr-mpv",
+      "status": "PASS",
+      "method": "Run the player to completion on the same local fixture with dummy/null audio and video outputs and software decoding forced (mpv --hwdec=no, VLC --avcodec-hw=none); this is a decode/resource comparison, not a compositor presentation or audible-audio check. Sample the process tree every 0.1 s; CPU is ticks delta divided by sample time; RSS is the peak summed resident memory. Runs are interleaved across players.",
+      "description": "playr CLI local playback wrapper with software-decoded mpv null output",
+      "runs": [
+        {
+          "run": 1,
+          "wall_s": 5.298,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.137,
+          "peak_rss_mib": 130.4,
+          "sample_span_s": 5.168,
+          "sample_count": 42
+        },
+        {
+          "run": 2,
+          "wall_s": 5.307,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.137,
+          "peak_rss_mib": 130.3,
+          "sample_span_s": 5.186,
+          "sample_count": 42
+        },
+        {
+          "run": 3,
+          "wall_s": 5.322,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.14,
+          "peak_rss_mib": 130.4,
+          "sample_span_s": 5.198,
+          "sample_count": 42
+        },
+        {
+          "run": 4,
+          "wall_s": 5.285,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.141,
+          "peak_rss_mib": 130.4,
+          "sample_span_s": 5.263,
+          "sample_count": 43
+        },
+        {
+          "run": 5,
+          "wall_s": 5.282,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.136,
+          "peak_rss_mib": 130.2,
+          "sample_span_s": 5.156,
+          "sample_count": 42
+        }
+      ],
+      "summary": {
+        "wall_s": {
+          "count": 5,
+          "median": 5.298,
+          "min": 5.282,
+          "max": 5.322,
+          "range": 0.04
+        },
+        "avg_cpu_cores": {
+          "count": 5,
+          "median": 0.137,
+          "min": 0.136,
+          "max": 0.141,
+          "range": 0.005
+        },
+        "peak_rss_mib": {
+          "count": 5,
+          "median": 130.4,
+          "min": 130.2,
+          "max": 130.4,
+          "range": 0.2
+        }
+      },
+      "notes": [
+        "Decode-only: null/dummy output settings are used for both players so the comparison reflects decode/resource behavior, not window presentation or audio output.",
+        "playr wrappers include the playr process plus the spawned player in the process tree."
+      ]
+    },
+    {
+      "name": "playback:playr-vlc",
+      "status": "PASS",
+      "method": "Run the player to completion on the same local fixture with dummy/null audio and video outputs and software decoding forced (mpv --hwdec=no, VLC --avcodec-hw=none); this is a decode/resource comparison, not a compositor presentation or audible-audio check. Sample the process tree every 0.1 s; CPU is ticks delta divided by sample time; RSS is the peak summed resident memory. Runs are interleaved across players.",
+      "description": "playr CLI local playback wrapper with software-decoded VLC dummy output",
+      "runs": [
+        {
+          "run": 1,
+          "wall_s": 5.205,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.097,
+          "peak_rss_mib": 108.7,
+          "sample_span_s": 5.076,
+          "sample_count": 41
+        },
+        {
+          "run": 2,
+          "wall_s": 5.244,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.096,
+          "peak_rss_mib": 108.6,
+          "sample_span_s": 5.117,
+          "sample_count": 41
+        },
+        {
+          "run": 3,
+          "wall_s": 5.254,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.098,
+          "peak_rss_mib": 109.2,
+          "sample_span_s": 5.126,
+          "sample_count": 42
+        },
+        {
+          "run": 4,
+          "wall_s": 5.224,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.1,
+          "peak_rss_mib": 109.2,
+          "sample_span_s": 5.096,
+          "sample_count": 42
+        },
+        {
+          "run": 5,
+          "wall_s": 5.194,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.097,
+          "peak_rss_mib": 109.0,
+          "sample_span_s": 5.069,
+          "sample_count": 41
+        }
+      ],
+      "summary": {
+        "wall_s": {
+          "count": 5,
+          "median": 5.224,
+          "min": 5.194,
+          "max": 5.254,
+          "range": 0.06
+        },
+        "avg_cpu_cores": {
+          "count": 5,
+          "median": 0.097,
+          "min": 0.096,
+          "max": 0.1,
+          "range": 0.004
+        },
+        "peak_rss_mib": {
+          "count": 5,
+          "median": 109.0,
+          "min": 108.6,
+          "max": 109.2,
+          "range": 0.6
+        }
+      },
+      "notes": [
+        "Decode-only: null/dummy output settings are used for both players so the comparison reflects decode/resource behavior, not window presentation or audio output.",
+        "playr wrappers include the playr process plus the spawned player in the process tree."
+      ]
+    },
+    {
+      "name": "download",
+      "status": "PASS",
+      "method": "Run `playr --download --to <dir> http://127.0.0.1:<port>/payload.mp4` against a loopback-only Python HTTP server with a throttled synthetic payload. The process tree (playr + yt-dlp) is sampled for CPU/RSS; the downloaded file bytes are verified against the served SHA-256. This exercises the CLI link-download path, not the embedded torrent engine or VISTORA GUI.",
+      "runs": 5,
+      "payload": {
+        "size_bytes": 16777216,
+        "served_sha256": "341aacac661ccb210720bedaa9ead5d668fe5ea41a73532fc147c71e34040df1",
+        "throttle_mib_per_s": 8.0
+      },
+      "details": [
+        {
+          "run": 1,
+          "wall_s": 8.208,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.74,
+          "peak_rss_mib": 82.7,
+          "sample_span_s": 8.076,
+          "sample_count": 65,
+          "downloaded_bytes": 16777216,
+          "sha256_match": true,
+          "effective_mib_per_s": 1.95
+        },
+        {
+          "run": 2,
+          "wall_s": 8.205,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.745,
+          "peak_rss_mib": 82.8,
+          "sample_span_s": 8.175,
+          "sample_count": 66,
+          "downloaded_bytes": 16777216,
+          "sha256_match": true,
+          "effective_mib_per_s": 1.95
+        },
+        {
+          "run": 3,
+          "wall_s": 8.466,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.75,
+          "peak_rss_mib": 83.5,
+          "sample_span_s": 8.345,
+          "sample_count": 68,
+          "downloaded_bytes": 16777216,
+          "sha256_match": true,
+          "effective_mib_per_s": 1.89
+        },
+        {
+          "run": 4,
+          "wall_s": 8.35,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.747,
+          "peak_rss_mib": 82.5,
+          "sample_span_s": 8.331,
+          "sample_count": 67,
+          "downloaded_bytes": 16777216,
+          "sha256_match": true,
+          "effective_mib_per_s": 1.92
+        },
+        {
+          "run": 5,
+          "wall_s": 8.064,
+          "exit_code": 0,
+          "timed_out": false,
+          "avg_cpu_cores": 0.738,
+          "peak_rss_mib": 83.1,
+          "sample_span_s": 7.943,
+          "sample_count": 64,
+          "downloaded_bytes": 16777216,
+          "sha256_match": true,
+          "effective_mib_per_s": 1.98
+        }
+      ],
+      "summary": {
+        "wall_s": {
+          "count": 5,
+          "median": 8.208,
+          "min": 8.064,
+          "max": 8.466,
+          "range": 0.402
+        },
+        "avg_cpu_cores": {
+          "count": 5,
+          "median": 0.745,
+          "min": 0.738,
+          "max": 0.75,
+          "range": 0.012
+        },
+        "peak_rss_mib": {
+          "count": 5,
+          "median": 82.8,
+          "min": 82.5,
+          "max": 83.5,
+          "range": 1.0
+        },
+        "effective_mib_per_s": {
+          "count": 5,
+          "median": 1.95,
+          "min": 1.89,
+          "max": 1.98,
+          "range": 0.09
+        }
+      },
+      "notes": [
+        "Synthetic payload is a deterministic byte pattern named payload.mp4 for transfer measurement; it is not playable media.",
+        "Embedded torrent downloads and VISTORA GUI download resource use require separate manual measurement (see verification checklist)."
+      ]
+    }
+  ],
+  "fixture": {
+    "kind": "generated",
+    "size_bytes": 2966824,
+    "sha256": "5fc5a1141783cc772b33873a77ae228f752b4363d5ad6202c4c92ec371c5e737",
+    "description": "5 s 1280x720 testsrc2 + 440 Hz sine, H.264/AAC, ultrafast CRF 30"
+  }
+}

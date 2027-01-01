@@ -1,0 +1,685 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{StyledExt as _, h_flex};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Selectable as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::{
+    AnyElement, App, Bounds, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Pixels, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, px, rems,
+};
+
+use crate::state::player_ui_state::{
+    AudioEffectsCommand, OPEN_EXTERNAL_PLAYER_LABEL, PlayerCommand, PlayerMenu, PlayerMenuKind,
+    PlayerUiState, clamp_speed, clamp_volume, display_position_secs, duration_known, format_clock,
+    format_speed_label, play_pause_label, seek_controls_enabled,
+};
+
+use crate::pages::player::{PlayerControlDensity, PlayerHandler, PlayerMenuTriggerBounds};
+use crate::pages::player_menu_panel::menu_chrome;
+use crate::pages::player_seek::{volume_icon, volume_slider};
+use crate::theme::HIT_TARGET_MIN_PX;
+
+fn hit_target(button: Button) -> Button {
+    button.w(px(HIT_TARGET_MIN_PX)).h(px(HIT_TARGET_MIN_PX))
+}
+
+fn hit_target_size(button: Button) -> Button {
+    button
+        .min_w(px(HIT_TARGET_MIN_PX))
+        .min_h(px(HIT_TARGET_MIN_PX))
+}
+
+fn measured_menu_trigger(bounds: Rc<Cell<Option<Bounds<Pixels>>>>, button: Button) -> AnyElement {
+    div()
+        .flex_none()
+        .on_children_prepainted(move |children, window, _cx| {
+            if let Some(trigger_bounds) = children.first().copied()
+                && bounds.get() != Some(trigger_bounds)
+            {
+                bounds.set(Some(trigger_bounds));
+                window.request_animation_frame();
+            }
+        })
+        .child(button)
+        .into_any_element()
+}
+
+fn middle_slot(
+    state: &PlayerUiState,
+    control_density: PlayerControlDensity,
+    cx: &mut App,
+) -> AnyElement {
+    let slot = div().flex_1().min_w_0();
+    if control_density == PlayerControlDensity::Compact {
+        slot.into_any_element()
+    } else {
+        slot.text_sm()
+            .font_semibold()
+            .text_color(cx.theme().foreground)
+            .line_clamp(1)
+            .child(state.title.clone())
+            .into_any_element()
+    }
+}
+
+pub(crate) fn transport_controls(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    control_density: PlayerControlDensity,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    let back_handler = on_command.clone();
+
+    let mut controls = vec![
+        hit_target(
+            Button::new("player-back")
+                .ghost()
+                .small()
+                .icon(IconName::ArrowLeft)
+                .accessibility_label("Back")
+                .on_click(move |_, window, cx| {
+                    back_handler(PlayerCommand::Back, window, cx);
+                }),
+        )
+        .into_any_element(),
+    ];
+    if let Some(button) = prev_episode_button(state, on_command) {
+        controls.push(button);
+    }
+    controls.push(full_play_pause_button(state, on_command));
+    if let Some(button) = next_episode_button(state, on_command) {
+        controls.push(button);
+    }
+    controls.push(seek_back_button("player-seek-back", state, on_command));
+    controls.push(seek_forward_button(
+        "player-seek-forward",
+        state,
+        on_command,
+    ));
+    controls.push(time_display_slot(state, cx));
+    controls.push(middle_slot(state, control_density, cx));
+    controls
+}
+
+fn play_pause_button_builder(
+    id: &'static str,
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> Button {
+    let handler = on_command.clone();
+    let label = play_pause_label(state.playing);
+    hit_target(
+        Button::new(id)
+            .primary()
+            .small()
+            .icon(if state.playing {
+                IconName::Pause
+            } else {
+                IconName::Play
+            })
+            .accessibility_label(label)
+            .disabled(!state.can_embed)
+            .on_click(move |_, window, cx| {
+                handler(PlayerCommand::TogglePlay, window, cx);
+            }),
+    )
+}
+
+pub(crate) fn play_pause_button(
+    id: &'static str,
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> AnyElement {
+    play_pause_button_builder(id, state, on_command).into_any_element()
+}
+
+fn full_play_pause_button(state: &PlayerUiState, on_command: &PlayerHandler) -> AnyElement {
+    let press_handler = on_command.clone();
+    let cancel_handler = on_command.clone();
+    play_pause_button_builder("player-toggle-play", state, on_command)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            press_handler(PlayerCommand::HoldSpeedPress, window, cx);
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+            cancel_handler(PlayerCommand::HoldSpeedCancel, window, cx);
+        })
+        .w(px(HIT_TARGET_MIN_PX))
+        .h(px(HIT_TARGET_MIN_PX))
+        .rounded_full()
+        .into_any_element()
+}
+
+pub(crate) fn seek_back_button(
+    id: &'static str,
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> AnyElement {
+    let handler = on_command.clone();
+    let step = state.effective_playback_extras().seek_step_secs;
+    let label = format!("Back {step} seconds");
+    hit_target(
+        Button::new(id)
+            .ghost()
+            .small()
+            .icon(IconName::RotateCcw)
+            .accessibility_label(label)
+            .disabled(!seek_controls_enabled(state))
+            .on_click(move |_, window, cx| {
+                handler(PlayerCommand::SeekBy(-f64::from(step)), window, cx);
+            }),
+    )
+    .into_any_element()
+}
+
+pub(crate) fn seek_forward_button(
+    id: &'static str,
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> AnyElement {
+    let handler = on_command.clone();
+    let step = state.effective_playback_extras().seek_step_secs;
+    let label = format!("Forward {step} seconds");
+    hit_target(
+        Button::new(id)
+            .ghost()
+            .small()
+            .icon(IconName::RotateCw)
+            .accessibility_label(label)
+            .disabled(!seek_controls_enabled(state))
+            .on_click(move |_, window, cx| {
+                handler(PlayerCommand::SeekBy(f64::from(step)), window, cx);
+            }),
+    )
+    .into_any_element()
+}
+
+pub(crate) fn time_display_controls(state: &PlayerUiState, cx: &mut App) -> Vec<AnyElement> {
+    let mut controls = vec![
+        time_text(
+            format_clock(display_position_secs(state, state.seek_drag)),
+            cx.theme().foreground,
+        )
+        .into_any_element(),
+    ];
+    if duration_known(state.duration_secs) {
+        controls.extend(time_separator_and_duration(state, cx));
+    }
+    controls
+}
+
+fn time_text(text: String, color: gpui_kit::Hsla) -> impl IntoElement {
+    div().text_sm().text_color(color).child(text)
+}
+
+fn time_separator_and_duration(state: &PlayerUiState, cx: &mut App) -> Vec<AnyElement> {
+    vec![
+        time_text("/".to_string(), cx.theme().muted_foreground).into_any_element(),
+        time_text(
+            format_clock(state.duration_secs),
+            cx.theme().muted_foreground,
+        )
+        .into_any_element(),
+    ]
+}
+
+pub(crate) fn time_display_slot(state: &PlayerUiState, cx: &mut App) -> AnyElement {
+    let position = format_clock(display_position_secs(state, state.seek_drag));
+    let mut slot = h_flex()
+        .id("player-time-display")
+        .test_support()
+        .w(rems(6.0))
+        .flex_shrink_0()
+        .items_center()
+        .gap_1()
+        .whitespace_nowrap()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .aria_label(if duration_known(state.duration_secs) {
+            format!("{position} / {}", format_clock(state.duration_secs))
+        } else {
+            position.clone()
+        })
+        .child(position);
+    if duration_known(state.duration_secs) {
+        slot = slot.child("/").child(format_clock(state.duration_secs));
+    }
+    slot.into_any_element()
+}
+
+struct EpisodeNavButton {
+    id: &'static str,
+    icon: IconName,
+    accessibility_label: &'static str,
+    command: PlayerCommand,
+}
+
+fn episode_nav_button(spec: EpisodeNavButton, on_command: &PlayerHandler) -> AnyElement {
+    let EpisodeNavButton {
+        id,
+        icon,
+        accessibility_label,
+        command,
+    } = spec;
+    let handler = on_command.clone();
+    hit_target(
+        Button::new(id)
+            .ghost()
+            .small()
+            .icon(icon)
+            .accessibility_label(accessibility_label)
+            .on_click(move |_, window, cx| {
+                handler(command.clone(), window, cx);
+            }),
+    )
+    .into_any_element()
+}
+
+pub(crate) fn prev_episode_button(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> Option<AnyElement> {
+    state.has_prev_episode.then(|| {
+        episode_nav_button(
+            EpisodeNavButton {
+                id: "player-prev-episode",
+                icon: IconName::SkipBack,
+                accessibility_label: "Previous episode",
+                command: PlayerCommand::PrevEpisode,
+            },
+            on_command,
+        )
+    })
+}
+
+pub(crate) fn next_episode_button(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> Option<AnyElement> {
+    state.has_next_episode.then(|| {
+        episode_nav_button(
+            EpisodeNavButton {
+                id: "player-next-episode",
+                icon: IconName::SkipForward,
+                accessibility_label: "Next episode",
+                command: PlayerCommand::NextEpisode,
+            },
+            on_command,
+        )
+    })
+}
+
+pub(crate) fn episodes_button(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> Option<AnyElement> {
+    let label = state.episode_label.as_deref()?;
+    let handler = on_command.clone();
+    let accessibility_label = format!("{label} · Episodes");
+    Some(
+        hit_target(
+            Button::new("player-episodes-button")
+                .ghost()
+                .small()
+                .icon(IconName::ListVideo)
+                .accessibility_label(accessibility_label)
+                .on_click(move |_, window, cx| {
+                    handler(PlayerCommand::OpenEpisodes, window, cx);
+                }),
+        )
+        .into_any_element(),
+    )
+}
+
+pub(crate) fn episodes_icon_button(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> Option<AnyElement> {
+    state.episode_label.as_ref()?;
+    let handler = on_command.clone();
+    Some(
+        hit_target(
+            Button::new("player-episodes-button")
+                .ghost()
+                .small()
+                .icon(IconName::ListVideo)
+                .accessibility_label("Episodes")
+                .on_click(move |_, window, cx| {
+                    handler(PlayerCommand::OpenEpisodes, window, cx);
+                }),
+        )
+        .into_any_element(),
+    )
+}
+
+fn menu_toggle_label(menu: PlayerMenu, state: &PlayerUiState) -> gpui_kit::SharedString {
+    if matches!(menu, PlayerMenu::Chapters) {
+        format!("Chapters ({})", state.chapters.len()).into()
+    } else {
+        menu_chrome(PlayerMenuKind::from(menu)).title.into()
+    }
+}
+
+fn menu_toggle_button(
+    menu: PlayerMenu,
+    command: PlayerCommand,
+    enabled: bool,
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> Button {
+    let chrome = menu_chrome(PlayerMenuKind::from(menu));
+    let open = state.is_menu_open(menu);
+    let handler = on_command.clone();
+    hit_target(
+        Button::new(chrome.toggle_id)
+            .ghost()
+            .small()
+            .icon(chrome.icon)
+            .accessibility_label(menu_toggle_label(menu, state))
+            .selected(open)
+            .toggled(open)
+            .aria_expanded(open)
+            .disabled(!enabled)
+            .on_click(move |_, window, cx| {
+                handler(command.clone(), window, cx);
+            }),
+    )
+}
+
+fn screenshot_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Option<AnyElement> {
+    if !state.screenshot_controls_available() {
+        return None;
+    }
+    let handler = on_command.clone();
+    let label = "Save screenshot";
+    Some(
+        hit_target(
+            Button::new("player-screenshot")
+                .ghost()
+                .small()
+                .icon(IconName::Camera)
+                .accessibility_label(label)
+                .on_click(move |_, window, cx| {
+                    handler(PlayerCommand::TakeScreenshot, window, cx);
+                }),
+        )
+        .into_any_element(),
+    )
+}
+
+fn recording_button(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &App,
+) -> Option<AnyElement> {
+    if !state.recording_controls_available() {
+        return None;
+    }
+    let active = state.recording.is_recording();
+    let label = state.recording.toggle_label();
+    let handler = on_command.clone();
+    let mut button = hit_target(
+        Button::new("player-toggle-recording")
+            .ghost()
+            .small()
+            .icon(if active {
+                IconName::Square
+            } else {
+                IconName::Circle
+            })
+            .accessibility_label(label)
+            .selected(active)
+            .toggled(active)
+            .disabled(!state.recording.can_toggle())
+            .on_click(move |_, window, cx| {
+                handler(PlayerCommand::ToggleRecording, window, cx);
+            }),
+    );
+    if state.recording.is_active() {
+        button = button.text_color(cx.theme().danger);
+    }
+    Some(button.into_any_element())
+}
+
+fn recording_indicator(state: &PlayerUiState, cx: &App) -> Option<AnyElement> {
+    let label = state.recording.indicator_label()?;
+    Some(
+        div()
+            .id("player-recording-indicator")
+            .role(Role::Status)
+            .aria_label(label.clone())
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().size(rems(0.5)).rounded_full().bg(cx.theme().danger))
+            .child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(cx.theme().danger)
+                    .child(label),
+            )
+            .test_support()
+            .into_any_element(),
+    )
+}
+
+fn recording_indicator_slot(state: &PlayerUiState, cx: &App) -> Option<AnyElement> {
+    if !state.recording_controls_available() {
+        return None;
+    }
+    let slot = div()
+        .id("player-recording-indicator-slot")
+        .w(rems(5.25))
+        .h(rems(1.25))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .test_support();
+    Some(match recording_indicator(state, cx) {
+        Some(indicator) => slot.child(indicator).into_any_element(),
+        None => slot.into_any_element(),
+    })
+}
+
+fn speed_control_button(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    cx: &mut App,
+) -> AnyElement {
+    let transport_enabled = state.can_embed;
+    let speed_handler = on_command.clone();
+    let fast = (clamp_speed(state.speed) - 1.0).abs() > f32::EPSILON;
+    let speed_label = format_speed_label(state.speed);
+    let mut speed_button = hit_target_size(
+        Button::new("player-cycle-speed")
+            .ghost()
+            .small()
+            .label(speed_label.clone())
+            .accessibility_label(format!("Playback speed {speed_label}"))
+            .selected(fast)
+            .toggled(fast)
+            .disabled(!transport_enabled)
+            .on_click(move |_, window, cx| {
+                speed_handler(PlayerCommand::CycleSpeed, window, cx);
+            }),
+    );
+    if fast {
+        speed_button = speed_button.text_color(cx.theme().primary);
+    }
+    speed_button.into_any_element()
+}
+
+fn menu_toggle_controls(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    trigger_bounds: &PlayerMenuTriggerBounds,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    let mut controls = vec![measured_menu_trigger(
+        trigger_bounds.for_menu(PlayerMenu::Tracks),
+        menu_toggle_button(
+            PlayerMenu::Tracks,
+            PlayerCommand::ToggleTracks,
+            true,
+            state,
+            on_command,
+        ),
+    )];
+    if state.audio_effects_available() {
+        controls.push(measured_menu_trigger(
+            trigger_bounds.for_menu(PlayerMenu::AudioEffects),
+            menu_toggle_button(
+                PlayerMenu::AudioEffects,
+                PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleMenu),
+                state.can_embed,
+                state,
+                on_command,
+            ),
+        ));
+    }
+    if state.video_adjust_available {
+        controls.push(measured_menu_trigger(
+            trigger_bounds.for_menu(PlayerMenu::Video),
+            menu_toggle_button(
+                PlayerMenu::Video,
+                PlayerCommand::ToggleVideoAdjustments,
+                state.can_embed,
+                state,
+                on_command,
+            ),
+        ));
+    }
+    if state.bookmarks_available && state.can_embed {
+        controls.push(measured_menu_trigger(
+            trigger_bounds.for_menu(PlayerMenu::Bookmarks),
+            menu_toggle_button(
+                PlayerMenu::Bookmarks,
+                PlayerCommand::ToggleBookmarks,
+                state.can_embed,
+                state,
+                on_command,
+            ),
+        ));
+    }
+    controls.push(measured_menu_trigger(
+        trigger_bounds.for_menu(PlayerMenu::Options),
+        menu_toggle_button(
+            PlayerMenu::Options,
+            PlayerCommand::ToggleOptions,
+            true,
+            state,
+            on_command,
+        ),
+    ));
+    if state.media_info_available {
+        controls.push(measured_menu_trigger(
+            trigger_bounds.for_menu(PlayerMenu::Info),
+            menu_toggle_button(
+                PlayerMenu::Info,
+                PlayerCommand::ToggleInfo,
+                state.can_embed,
+                state,
+                on_command,
+            ),
+        ));
+    }
+    if !state.chapters.is_empty() {
+        controls.push(measured_menu_trigger(
+            trigger_bounds.for_menu(PlayerMenu::Chapters),
+            menu_toggle_button(
+                PlayerMenu::Chapters,
+                PlayerCommand::ToggleChapterList,
+                state.can_embed,
+                state,
+                on_command,
+            ),
+        ));
+    }
+    if let Some(button) = screenshot_button(state, on_command) {
+        controls.push(button);
+    }
+    if let Some(button) = recording_button(state, on_command, cx) {
+        controls.push(button);
+    }
+    if let Some(slot) = recording_indicator_slot(state, cx) {
+        controls.push(slot);
+    }
+    if let Some(button) = episodes_button(state, on_command) {
+        controls.push(button);
+    }
+    controls
+}
+
+pub(crate) fn right_controls(
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+    control_density: PlayerControlDensity,
+    trigger_bounds: &PlayerMenuTriggerBounds,
+    cx: &mut App,
+) -> impl IntoElement {
+    let transport_enabled = state.can_embed;
+    let volume = clamp_volume(state.volume);
+    let mute_handler = on_command.clone();
+    let external_handler = on_command.clone();
+    let fullscreen_handler = on_command.clone();
+    let mut controls = vec![speed_control_button(state, on_command, cx)];
+    controls.extend(menu_toggle_controls(state, on_command, trigger_bounds, cx));
+    let mute_label = if state.muted { "Unmute" } else { "Mute" };
+    controls.push(
+        hit_target(
+            Button::new("player-toggle-mute")
+                .ghost()
+                .small()
+                .icon(volume_icon(volume, state.muted))
+                .accessibility_label(mute_label)
+                .disabled(!transport_enabled)
+                .on_click(move |_, window, cx| {
+                    mute_handler(PlayerCommand::ToggleMute, window, cx);
+                }),
+        )
+        .into_any_element(),
+    );
+    controls.push(volume_slider(state, on_command, control_density, cx).into_any_element());
+    if state.external_allowed {
+        controls.push(
+            hit_target(
+                Button::new("player-open-external")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ExternalLink)
+                    .accessibility_label(OPEN_EXTERNAL_PLAYER_LABEL)
+                    .on_click(move |_, window, cx| {
+                        external_handler(PlayerCommand::OpenExternal, window, cx);
+                    }),
+            )
+            .into_any_element(),
+        );
+    }
+    controls.push(
+        hit_target(
+            Button::new("player-fullscreen")
+                .ghost()
+                .small()
+                .icon(IconName::Maximize)
+                .accessibility_label("Fullscreen")
+                .disabled(!transport_enabled)
+                .on_click(move |_, window, cx| {
+                    fullscreen_handler(PlayerCommand::Fullscreen, window, cx);
+                }),
+        )
+        .into_any_element(),
+    );
+    h_flex()
+        .items_center()
+        .gap_1()
+        .flex_shrink_0()
+        .flex_nowrap()
+        .children(controls)
+}

@@ -1,0 +1,191 @@
+=== date (UTC) ===
+Mon Dec 28 02:51:39 PM UTC 2026
+=== uname -a ===
+Linux dev 7.3.10-6-omarchy #1 SMP PREEMPT_DYNAMIC Wed, 23 Dec 2026 09:56:18 +0000 x86_64 GNU/Linux
+=== /etc/os-release ===
+NAME="Omarchy"
+PRETTY_NAME="Omarchy"
+ID=omarchy
+ID_LIKE=arch
+BUILD_ID="4.6.3"
+VERSION_ID="4.6.3"
+ANSI_COLOR="38;2;158;206;106"
+HOME_URL="https://omarchy.org/"
+DOCUMENTATION_URL="https://learn.omacom.io/2/the-omarchy-manual"
+SUPPORT_URL="https://discord.gg/tXFUdasqhY"
+BUG_REPORT_URL="https://github.com/omacom/omarchy/issues"
+LOGO=omarchy
+=== git branch/commit/status ===
+## chore/maintainability-pass...origin/chore/maintainability-pass [ahead 15]
+ M docs/REFERENCE.md
+ M docs/VALIDATION.md
+?? docs/maintainability/verification-checklist.md
+?? scripts/runtime_benchmark.py
+?? scripts/test_runtime_scripts.py
+?? scripts/verify_runtime.py
+?? temp/
+478abb5 docs: add stage 3.5 rename plan and availability evidence
+=== toolchain/tools ===
+rustc 1.100.1 (20ddd0171 2026-11-25)
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+Python 3.14.10
+cargo-deny 0.22.3
+0.10.1
+lua5.4: MISSING
+=== media/tools versions ===
+ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers
+built with gcc 16 (GCC)
+ffprobe version n9.1 Copyright (c) 2007-2026 the FFmpeg developers
+mpv v0.42.0 Copyright © 2000-2026 mpv/MPlayer/mplayer2 projects
+ built on Nov 16 2026 22:41:59
+VLC version 3.0.24 Vetinari (3.0.24-0-g6de05adcba)
+Compiled by builduser on buildhost (Nov 21 2026 11:32:35)
+2026.12.14.235905
+=== graphical session ===
+DISPLAY=:0
+WAYLAND_DISPLAY=wayland-1
+XDG_RUNTIME_DIR=/run/user/1000
+XDG_SESSION_TYPE=wayland
+Remote=no
+Type=wayland
+Active=yes
+=== compositor/window tools ===
+hyprctl: /usr/bin/hyprctl
+grim: /usr/bin/grim
+wtype: /usr/bin/wtype
+gdbus: /usr/bin/gdbus
+xvfb-run: /usr/bin/xvfb-run
+Xvfb: /usr/bin/Xvfb
+xdotool: MISSING
+wmctrl: MISSING
+Hyprland 0.57.2 built from branch v0.57.2 at commit 11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947 clean (VERSION: bump to 0.57.2).
+Date: Mon Nov 9 11:05:46 2026
+Tag: v0.57.2, commits: 8015
+Monitor eDP-1 (ID 0):
+	1920x1080@59.99900 at 0x0
+	description: Sharp Corporation 0x14BA
+	make: Sharp Corporation
+	model: 0x14BA
+	physical size (mm): 340x190
+	serial: 
+	active workspace: 1 (1)
+	special workspace:  ()
+	reserved: 23 0 0 0
+	scale: 1.5
+	transform: 0
+	focused: yes
+	dpmsStatus: 1
+	vrr: false
+	solitary: 0
+	solitaryBlockedBy: windowed mode,missing candidate
+	activelyTearing: false
+=== GPU/DRM ===
+total 0
+drwxr-xr-x   3 root root        140 Dec 28 12:33 .
+drwxr-xr-x  22 root root       4700 Dec 28 12:33 ..
+drwxr-xr-x   2 root root        120 Dec 28 12:33 by-path
+crw-rw----+  1 root video  226,   1 Dec 28 12:33 card1
+crw-rw----+  1 root video  226,   2 Dec 28 12:33 card2
+crw-rw-rw-   1 root render 226, 128 Dec 28 12:33 renderD128
+crw-rw-rw-   1 root render 226, 129 Dec 28 12:33 renderD129
+Mon Dec 28 15:51:41 2026       
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 620.85.02              KMD Version: 620.85.02     CUDA UMD Version: 13.5     |
++-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA GeForce GTX 1650        Off |   00000000:01:00.0 Off |                  N/A |
+| N/A   51C    P8              2W /   30W |    2922MiB /   4096MiB |      0%      Default |
+|                                         |                        |                  N/A |
++-----------------------------------------+------------------------+----------------------+
+
++-----------------------------------------------------------------------------------------+
+| Processes:                                                                              |
+|  GPU   GI   CI              PID   Type   Process name                        GPU Memory |
+vainfo: MISSING
+libmpv:
+	libmpv.so.2 (libc6,x86-64) => /usr/lib/libmpv.so.2
+	libmpv.so (libc6,x86-64) => /usr/lib/libmpv.so
+=== audio ===
+Server String: /run/user/1000/pulse/native
+Library Protocol Version: 35
+Server Protocol Version: 35
+Is Local: yes
+Client Index: 176
+Tile Size: 65472
+User Name: playground
+Host Name: dev
+Server Name: PulseAudio (on PipeWire 1.6.12)
+Server Version: 15.0.0
+Default Sample Specification: float32le 2ch 48000Hz
+Default Channel Map: front-left,front-right
+Default Sink: alsa_output.pci-0000_00_1f.3.analog-stereo
+Default Source: alsa_input.pci-0000_00_1f.3.analog-stereo
+Cookie: 6b28:c58d
+sinks:
+57	alsa_output.pci-0000_00_1f.3.analog-stereo	PipeWire	s32le 2ch 48000Hz	SUSPENDED
+sources:
+57	alsa_output.pci-0000_00_1f.3.analog-stereo.monitor	PipeWire	s32le 2ch 48000Hz	SUSPENDED
+58	alsa_input.pci-0000_00_1f.3.analog-stereo	PipeWire	s32le 2ch 48000Hz	SUSPENDED
+wpctl:
+PipeWire 'pipewire-0' [1.6.12, playground@dev, cookie:1797834125]
+ └─ Clients:
+        32. pipewire                            [1.6.12, playground@dev, pid:1233]
+        34. WirePlumber                         [1.6.12, playground@dev, pid:1232]
+        47. WirePlumber [client]                [1.6.12, playground@dev, pid:1232]
+        62. wpctl                               [1.6.12, playground@dev, pid:340954]
+        63. pactl                               [1.6.12, playground@dev, pid:1678]
+        64. pactl                               [1.6.12, playground@dev, pid:3244]
+        65. xdg-desktop-portal                  [1.6.12, playground@dev, pid:1610]
+        67. quickshell                          [1.6.12, playground@dev, pid:1480]
+        68. xdg-desktop-portal-hyprland         [1.6.12, playground@dev, pid:1768]
+        70. Brave input                         [1.6.12, playground@dev, pid:112838]
+
+Audio
+ ├─ Devices:
+ │      48. Built-in Audio                      [alsa]
+ │  
+ ├─ Sinks:
+ │  *   57. Built-in Audio Analog Stereo        [vol: 0.00]
+ │  
+ ├─ Sources:
+ │  *   58. Built-in Audio Analog Stereo        [vol: 0.27]
+ │  
+ ├─ Filters:
+ │  
+ └─ Streams:
+
+Video
+ ├─ Devices:
+ │      52. Integrated_Webcam_HD                [v4l2]
+ │      56. Integrated_Webcam_HD                [v4l2]
+ │  
+ ├─ Sinks:
+ │  
+ ├─ Sources:
+=== network/VPN ===
+lo               UNKNOWN        127.0.0.1/8 ::1/128 
+wlp59s0          UP             192.168.1.198/24 fe80::3275:c75:91cd:6ef1/64 
+1.1.1.1 via 192.168.1.1 dev wlp59s0 src 192.168.1.198 uid 1000 
+    cache 
+playr doctor (isolated):
+{"features":{"embedded_torrent":true},"ffmpeg":{"bin":"ffmpeg","found":true,"kind":"system","version":null},"history":{"exists":false,"path":"/tmp/opencode/stage4-evidence/envtmp/home.jYFcLa/state/playr/history.json"},"player":{"bin":"vlc","found":true,"version":null},"playr_version":"1.9.0","vpn":{"configured":null,"egress_interfaces":["wlp59s0"],"failure":"IPv4 route for 1.1.1.1 uses wlp59s0, which does not match a VPN interface","interface":null,"interfaces":["lo","wlp59s0"],"present":false,"probe_failed":false},"ytdlp":{"bin":"yt-dlp","found":true,"kind":"system","version":"2026.12.14.235905"}}
+=== host resources ===
+12
+               total        used        free      shared  buff/cache   available
+Mem:            62Gi        11Gi        10Gi       680Mi        44Gi        51Gi
+Swap:          8.0Gi          0B       8.0Gi
+tmpfs            32G  161M   32G   1% /tmp
+ 15:51:43 up  3:18,  1 user,  load average: 4.80, 3.96, 3.52
+=== release binaries (rebuilt from HEAD 478abb5 working tree) ===
+2026-12-28 15:46:48.633024552 +0100 8306384 target/release/playr
+2026-12-28 15:54:23.982027395 +0100 34736496 target/release/vistora
+8ba6be64a83aecda9a29babd3bb97d81972a712ad8fd6b7249fc00b7c00c8058  target/release/playr
+51b5e4874fa6b3d1effcf6d8518b2356948c5d1cca69468fbcfc4746ab324452  target/release/vistora
+playr 1.9.0
+=== host load/resources after build ===
+ 15:54:42 up  3:21,  1 user,  load average: 4.16, 4.08, 3.65
+               total        used        free      shared  buff/cache   available
+Mem:            62Gi       8.7Gi        13Gi       681Mi        44Gi        53Gi

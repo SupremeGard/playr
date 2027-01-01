@@ -1,0 +1,81 @@
+[package]
+name = "vistora"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "VISTORA: GPUI desktop media center front-end for playr"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[package.metadata.cargo-machete]
+# The crate is imported as gpui_wgpu, not by its package name.
+ignored = ["gpui-fast-wgpu"]
+
+[[bin]]
+name = "vistora"
+path = "src/main.rs"
+
+[features]
+native-player = [
+    "dep:gpui-fast-wgpu",
+    "dep:wayland-client",
+    "dep:wayland-backend",
+    "dep:wayland-protocols",
+    "dep:raw-window-handle",
+    "dep:libloading",
+]
+vistora-tests = ["gpui-kit/test-support"]
+
+[[test]]
+name = "vistora_e2e"
+path = "tests/vistora_e2e/main.rs"
+required-features = ["vistora-tests"]
+
+[[test]]
+name = "vistora_player_fallback"
+path = "tests/vistora_player_fallback.rs"
+required-features = ["vistora-tests"]
+
+[[test]]
+name = "vistora_embedded_open"
+path = "tests/vistora_embedded_open.rs"
+required-features = ["vistora-tests"]
+
+[lints]
+workspace = true
+
+[dependencies]
+playr = { version = "1.9.0", path = "../playr", features = ["frontend-api"] }
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "web-threads"] }
+gpui-webview = { version = "=0.13.0", default-features = false, features = ["gpui-fast"] }
+gpui-fast-wgpu = { version = "=0.1.22", optional = true }
+libloading = { version = "=0.8.9", optional = true }
+# WebView backend, exact-pinned with the GPUI stack.
+wry = "=0.57.4"
+# Argon2id profile PIN hashing, verified on MSRV 1.100.
+argon2 = "=0.6.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+rustls = { workspace = true }
+sha2 = { workspace = true }
+getrandom = { workspace = true }
+thiserror = { workspace = true }
+ureq = { workspace = true }
+image = { version = "0.25", default-features = false }
+futures-channel = { version = "=0.3.34", default-features = false, features = ["std"] }
+
+# Linux Wayland GPU presentation path and session-bus OS integration only;
+# non-Linux builds skip these crates.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "=5.19.3" }
+wayland-client = { version = "=0.31.15", optional = true }
+wayland-backend = { version = "=0.3.17", features = ["client_system", "dlopen"], optional = true }
+wayland-protocols = { version = "=0.32.12", features = ["client"], optional = true }
+raw-window-handle = { version = "=0.6.2", optional = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+clap = { workspace = true }

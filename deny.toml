@@ -1,7 +1,7 @@
 # cargo-deny policy for playr (issue #108; refreshed in #118).
 #
-# Baseline is the checked graph for the committed Cargo.lock (1061
-# packages, all features).
+# Baseline is the checked graph for the committed Cargo.lock (all
+# features; the lockfile currently has 1,063 [[package]] entries).
 # This file gates *new* dependencies; it does not upgrade anything.
 # Exact pins documented in Cargo.toml (librqbit, gpui-kit, argon2, ...)
 # stay as they are — see docs/dependencies.md for the upgrade process.
@@ -20,18 +20,14 @@ yanked = "deny"
 unmaintained = "workspace"
 unsound = "workspace"
 # Entries: { id = "RUSTSEC-...", reason = "... (issue #NNN)", expiry = "YYYY-MM-DD" }
-# The two ignores below are the complete remaining set of vulnerability
-# advisories matching the baseline lockfile (quick-xml via pinned
-# librqbit; refreshed in #118 after updating url to 2.5.9 for
-# RUSTSEC-2026-0592). Each expires 2027-06-16: on expiry the advisory
-# fails CI again until it is fixed or the exception is re-justified in
-# a new issue.
+# quick-xml via librqbit-upnp is fixed in librqbit =9.0.1 (quick-xml
+# 0.41.0) and url is 2.5.9 (RUSTSEC-2026-0592 fixed). One advisory remains
+# unavoidable with librqbit-utp 0.7.0: it pins ringbuf ^0.4.7, so fixed
+# ringbuf >=0.5.2 cannot be selected. The zbus 5.19.3 and 6.12.0 lines and
+# zvariant 5.15.2 satisfy RUSTSEC-2026-0724, RUSTSEC-2026-0740,
+# RUSTSEC-2026-0741, and RUSTSEC-2026-0752, so no zbus exception is needed.
 ignore = [
-    # quick-xml 0.37.5 arrives via librqbit-upnp 1.0.0, which requires
-    # quick-xml ^0.37.1; the fix (>= 0.41.0) needs a librqbit upgrade
-    # past the pinned =8.1.1, which is out of scope for #108.
-    { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.37.5 via pinned librqbit =8.1.1 (librqbit-upnp requires ^0.37.1); fix needs >=0.41.0, tracked in https://github.com/SupremeGard/playr/issues/108", expiry = "2027-06-16" },
-    { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.37.5 via pinned librqbit =8.1.1 (librqbit-upnp requires ^0.37.1); fix needs >=0.41.0, tracked in https://github.com/SupremeGard/playr/issues/108", expiry = "2027-06-16" },
+    { id = "RUSTSEC-2026-0293", reason = "ringbuf 0.4.8 via librqbit-utp 0.7.0 (pinned librqbit =9.0.1 for uTP); utp requires ^0.4.7 so fixed >=0.5.2 cannot be selected; panic-triggered Consumer Drop double free, upstream agerasev/ringbuf#60", expiry = "2027-06-16" },
 ]
 
 [licenses]
@@ -68,11 +64,13 @@ allow = [
 
 [bans]
 # Duplicate versions are warned, not denied: Cargo.toml already allows
-# clippy's multiple_crate_versions because duplicates come from
-# proc-macros (syn/thiserror-impl) and platform crates (windows-*,
-# getrandom, hashbrown), not from direct dependencies. `cargo tree
-# --duplicates` is the triage tool; promote a specific crate to
-# deny-multiple-versions here when it becomes fixable.
+# clippy's multiple_crate_versions because `cargo tree --duplicates`
+# shows duplicates from transitive pins (for example librqbit's base64,
+# rand/getrandom, syn/thiserror), dev-dependencies, and platform
+# stacks (hashbrown, GPUI families like bitflags/serde, and
+# windows-link/windows-sys on Windows), not from direct dependencies.
+# `cargo tree --duplicates` is the triage tool; promote a specific crate
+# to deny-multiple-versions here when it becomes fixable.
 multiple-versions = "warn"
 wildcards = "deny"
 

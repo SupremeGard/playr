@@ -1,13 +1,147 @@
 # Changelog
 
 All notable changes to this project are documented here, following
-[Keep a Changelog](https://keepachangelog.com/) loosely. Versions follow
-Cargo's 0.x semantics: a minor bump may break the library API.
+[Keep a Changelog](https://keepachangelog.com/) loosely. Releases before
+1.0.0 followed Cargo's 0.x semantics; entries marked breaking call out
+API breaks explicitly.
 
 ## [Unreleased]
 
+### Changed
+
+- Updated direct Linux `zbus` 5.19.2 -> 5.19.3 and transitive `zbus`
+  6.10.0 -> 6.12.0, with matching `zbus_macros` 5.19.3 and 6.12.0 and
+  supporting crates `zbus_utils` 6.2.1 -> 6.3.0, `zocket` 0.2.1 -> 0.3.0,
+  and `zruntime` 0.3.0 -> 0.3.1, covering RUSTSEC-2026-0752 (zbus service
+  object-tree deadlock).
+- Split the workspace into `crates/playr` (CLI and core library) and
+  `crates/vistora` (desktop crate and `vistora` binary); the root manifest
+  is now workspace-only. Behavior, binary name, app identity, state paths,
+  and environment variables are unchanged. Install commands now target the
+  crate path or `--package playr`.
+- VISTORA UI tests no longer send the local-enter search flow to public
+  catalog providers; `local_enter_flow` points provider URLs at loopback
+  `MockServer` routes and asserts both Knaben and Archive requests reached
+  the mock.
+- Consolidated the `vistora_ui` and `vistora_redesign_ui` headless suites into
+  one feature-organized `vistora_e2e` target with 97 isolated flows. Each flow
+  runs with fresh temp state, profile seeds, and mock lifecycles, restores
+  process environment on normal return and panic, and reports the broken flow
+  in its test path. CI and validation docs now run `vistora_e2e`.
+- Updated direct Linux `zbus` 5.19.1 -> 5.19.2 and transitive `zbus`
+  6.9.0 -> 6.10.0, with matching `zbus_macros` 5.19.1 -> 5.19.2 and
+  6.9.0 -> 6.10.0, `zvariant` 5.15.1 -> 5.15.2, `zvariant_utils`
+  4.2.0 -> 4.2.1, `zbus_utils` 6.2.0 -> 6.2.1, and `zruntime`
+  0.2.5 -> 0.3.0 (via targeted `cargo update -p ... --precise ...`
+  commands). This covers RUSTSEC-2026-0740 (zbus message memory and
+  handshake DoS plus panic) and RUSTSEC-2026-0741 (zvariant signature
+  memory use plus panic), and the RUSTSEC-2026-0724 exception is no longer
+  needed, so it was removed from `deny.toml`.
+- Updated direct Linux `zbus` 5.19.0 -> 5.19.1 and `zbus_macros` 5.19.0 ->
+  5.19.1 (via `cargo update -p zbus@5.19.0 --precise 5.19.1`), picking up
+  the 5.x backport of the malformed D-Bus header field and unknown flag fixes
+  (RUSTSEC-2026-0724). RustSec metadata still lists only `>=6.9.0` as
+  patched, so the narrow dated exception in `deny.toml` now names zbus
+  5.19.1 until advisory-db updates. Earlier, transitive `zbus` 6.6.0 -> 6.9.0
+  (via `cargo update -p zbus@6.6.0 --precise 6.9.0`) covered `notify-rust`
+  through the pinned `gpui-fast-linux 0.1.22` stack, and transitive
+  `field-offset` 0.3.6 -> 0.3.8 (via
+  `cargo update -p field-offset --precise 0.3.8`) replaced the yanked 0.3.6
+  used by `gtk 0.18.2` in the pinned GPUI/WebKit stack (same `^0.3` API; no
+  source changes).
+- VISTORA now has cross-platform native GPUI + libmpv playback for Linux,
+  macOS, and Windows. Native-player builds load libmpv dynamically at runtime,
+  select it by default when the library is available, and fall back to the
+  WebView backend with a warning when it is missing; `PLAYR_VISTORA_NATIVE_PLAYER=0`
+  forces the WebView backend. The floating tracks, playback-options, and
+  chapters menus now render directly in GPUI for native sessions using the
+  existing typed `PlayerMenuModel` and player commands, with focusable native
+  button rows, Enter/Space activation, and a reduced-motion-aware entrance
+  fade, without the HTML menu, `setMenu` bridge, or 100ms menu polling. Native
+  subtitles report track state and lift above visible controls with the
+  control inset. Native macOS and Windows release archives bundle runtime
+  libraries alongside the existing WebView archives, and Linux native archives
+  load system libmpv instead of linking it at process start.
+
 ### Fixed
 
+- VISTORA's avatar menu now moves keyboard focus to its first item (Activity
+  and stats) when opened from the avatar trigger, so Tab stays in the menu
+  instead of traversing the whole page, and closing the menu returns focus to
+  the avatar trigger.
+- VISTORA now closes Wayland windows with open popups by backporting upstream
+  `gpui-fast-linux 0.1.22` commit `4fa7df6f51` into `vendor/gpui-fast-linux`,
+  avoiding the `RefCell already borrowed` teardown panic while closing a
+  window with an open popup.
+- Continue Watching and other VISTORA poster cards now show the episode code
+  (for example `S01E01`) above the series title on the artwork and ahead of
+  the resume time in the subline, with matching accessible labels. Series
+  episodes are distinguishable at a glance instead of repeating only the
+  series name; the Continue Watching featured panel also includes the
+  episode code in its metadata.
+- VISTORA's embedded player now lets the video fill the full player page in
+  both windowed and fullscreen playback without a reserved control-bar row
+  shrinking the picture or leaving black margins around it. While controls
+  are visible, the native WebView surface is clipped above the control
+  overlay while its document stays full-page, so controls render in the
+  main window above the picture without a transparent GPUI overlay window
+  that compositors blur along with the app. Hidden controls restore the
+  full-page surface without resizing or shifting the video. Player controls
+  keep normal in-window pointer hit-testing, root focus, and keyboard arrow
+  routing after pause/play or arrow-button clicks.
+- The embedded player keeps `<video>` at `object-fit: contain` within its
+  actual WebView surface (removing the fixed full-viewport `wx-fs-fill`
+  sizing) and crops baked letterbox/pillarbox bars without re-encoding.
+  Direct local and loopback HTTP sources run the ffmpeg `cropdetect` probe
+  and send normalized insets to the page, while progressive transcodes crop
+  before aspect-preserving scaling, so non-16:9 sources keep their true
+  aspect ratio without app-added black borders; declaring the page's
+  `cropRect` state fixes the runtime `ReferenceError` that previously kept
+  the generated insets from applying.
+- VISTORA player keyboard shortcuts now reach GPUI when the pointer is over
+  the embedded video: the local `zed-xim` patch strips the XCB
+  `send_event` bit when deserializing XIM `ForwardEvent` key presses, so
+  escaped synthetic keys forwarded by `gpui-webview` are dispatched instead
+  of dropped. Escape exits fullscreen even with hidden controls and whether
+  fullscreen was entered from GPUI, the F key, or a WebView double-click.
+- VISTORA local direct MP4/M4V/MOV files whose browser-incompatible codecs
+  (for example HEVC or AC-3 audio) were probed after opening now switch into
+  the local remux/progressive transcode path instead of immediately offering
+  the external player. Runtime decoder/media errors on remuxable direct
+  sources retry through remux once before the fallback page, while truly
+  unplayable containers still offer the external player.
+- VISTORA player controller controls no longer request hover tooltips, which
+  GPUI Fast presents as separate native popup windows; hovering the
+  controller no longer opens an extra blurred/invisible window. Accessible
+  names remain on icon-only controls. The now-unused `ShortcutHints` cache
+  added in Stage 3d was removed with its tests and benchmark helpers.
+- VISTORA's player playback-options menu now sizes itself to stay within the
+  player page and places Capture actions first, so screenshot, copy-frame, and
+  recording controls are visible without scrolling.
+- VISTORA torrent playback now routes browser-incompatible or non-faststart
+  MP4 releases through progressive remux instead of opening a black embedded
+  player that never receives media, checking MP4 layout before codec probing
+  so fresh torrents still route while the initial piece downloads, and a
+  stalled zero-state load now surfaces a loading error instead of appearing to
+  play.
+- VISTORA TV title searches now fetch a wider torrent candidate window and
+  filter to the requested title and episode coordinates before capping
+  results, so original shows with many spin-off or movie collisions are no
+  longer lost before matching.
+- VISTORA TV episode playback now resolves metadata and pack plays to explicit
+  episode coordinates (S01E01 instead of season-only or largest-file picks),
+  keeps a pack's magnet target for episode-row/next/previous playback, retries
+  tagged title searches once untagged when filtering leaves no hits, and keeps
+  episode labels when replaying History episode rows.
+- VISTORA local TV playback now resolves the next/previous episode, Details
+  episode-row Play actions, and Play next episode from the matching files in
+  the local library instead of falling back to a title-stream query that
+  failed with "No playable source found". Catalogue and metadata-only series
+  keep the TVMaze verified-list flow.
+- VISTORA's embedded player auto-hides its transport chrome after idle in
+  both windowed and fullscreen playback. Moving the pointer, clicking, or
+  returning from idle brings the controls back; the video fills the visible
+  player slot beneath the overlaid controls without overflowing or clipping.
 - `playr --next` no longer invents `episode + 1` when TVMaze fails, does
   not know the show, or returns no episodes. It now fails with a typed
   "no verified next episode" error (exit 3), matching the GUI's
@@ -31,9 +165,57 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   history was recorded under pre-clean-title file stems (matching is
   now release-clean-title based, while never crossing different
   release years).
+- Search now hides metadata-only entries with no play target from the
+  header dropdown and Search page. Playable local and catalog results
+  remain searchable and keep TMDB poster and rating enrichment.
+- Windowed Player controls keep their natural height during chrome fade,
+  with the fullscreen control grouped in the non-wrapping right-side
+  cluster. Below the 1100px tablet breakpoint, the external-player button
+  shows only its icon while keeping its accessible name.
+- The Player controller no longer shifts layout when loading finishes:
+  loading and playing states use the same fixed-width play/pause button,
+  fixed-width time slot, and compact toolbar spacing, keeping wrapping,
+  height, and control positions identical across both states.
 
 ### Changed
 
+- VISTORA's embedded player now borrows Flick's player feel (behaviour only;
+  no Flick files copied): controls fade in over 120 ms and out over 100 ms
+  (instant under reduced motion), any player action wakes hidden controls
+  immediately, and volume/mute, speed, subtitle, audio-track, loop and
+  relative-seek actions update their own controls and panels with no
+  transient OSD text, banner, or extra row, keeping the control bar height
+  stable. Rapid ±10 s arrows/buttons accumulate
+  within one second and report the signed movement, clamped at media bounds.
+  The seek track keeps its knob and hover marker, while hovering or dragging
+  the WebView player shows a real-frame preview card inside the page above the
+  controls: a second muted `<video>` seeks and coalesces to the hovered time
+  with the time/chapter label, falling back to a content-sized compact
+  time/chapter pill before the first frame, on error, or for single-use
+  progressive transcode streams, and hiding on leave, hidden chrome, page
+  leave, reset, and source switches without growing the control bar.
+  Progressive stream restarts hold the previous video frame in a canvas
+  overlay until the new stream paints its first frame, so seeking no longer
+  flashes a full black screen. The native DirectMedia backend keeps the
+  fixed-width GPUI time/chapter preview bubble as its fallback. Playback polls
+  at 200 ms while playing with visible chrome or mini-player (700 ms
+  otherwise). Press-and-hold on Space/K or the
+  full play/pause button for 350 ms while playing below 2x plays at 2x until
+  release and restores the exact prior speed without toggling pause; the
+  speed button highlights the held 2x state, quick taps
+  still toggle play/pause, presses while paused or already at 2x+ toggle
+  immediately, and choosing another speed during a hold keeps the chosen speed.
+- Moved VISTORA into the `crates/playr-vistora` workspace member
+  (breaking): the package is `playr-vistora` (library crate
+  `playr_vistora`, binary `vistora`), and owns the GPUI stack
+  (`gpui-kit`, `gpui-webview`, `wry`, `argon2`), assets, build helper,
+  and headless UI tests. The root `playr` package has no GPUI, WebView,
+  or PIN dependencies and exposes the documented `playr::backend`
+  facade; the non-GUI `frontend-api` feature gates the facade APIs used
+  by the member. Maintainer commands move from root `--features
+  vistora`/`vistora-tests` to `-p playr-vistora` with the member's
+  `vistora-tests` feature for UI tests; CLI and library builds are
+  unchanged.
 - Code-review hygiene (issue #93): clippy suppressions converted from
   `#[allow]` to reasoned `#[expect]` where the lint verifiably fires,
   stale suppressions removed (24 attributes), and three casts fixed in
@@ -151,28 +333,28 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   `impl IntoElement` returns use precise `use<>` capture, and nested
   `if`s collapse to let-chains. No behaviour, output, JSON, argv or
   persisted-format change.
-- Regrouped `src/vistora/services/` by domain (issue #105, move-only):
-  the flat service bucket now lives under `catalog/`, `library/`,
-  `metadata/`, `playback/`, `profile/`, `personalization/` and
-  `system/`, and `services/mod.rs`'s DTOs, JSON persistence helper and
-  test utilities moved to `dto.rs`, `store.rs` and `test_support.rs`.
+- Regrouped `crates/playr-vistora/src/services/` by domain (issue #105,
+  move-only): the flat service bucket now lives under `catalog/`,
+  `library/`, `metadata/`, `playback/`, `profile/`, `personalization/`
+  and `system/`, and `services/mod.rs`'s DTOs, JSON persistence helper
+  and test utilities moved to `dto.rs`, `store.rs` and `test_support.rs`.
   Every pre-existing `services::<name>` path still resolves through
   compatibility aliases in `services/mod.rs`; no behaviour changed.
 - Deliberately narrowed the library's public API (issue #104,
-  breaking): the whole `vistora` module tree is now private — only
-  `playr::vistora::run()` remains public, plus the `#[doc(hidden)]`
-  `playr::vistora::test_api` surface under the `vistora-tests`
-  feature for the UI integration test — and `backup`/`embedded`
-  (including `ImportMode` and `VpnPolicy`) are `pub(crate)`. Internal
-  items moved to `pub(crate)`, and a small number of dead service
-  wrappers with no in-crate caller were removed. No behaviour or
-  GPUI wiring changed; `src/bin/vistora.rs` is untouched.
+  breaking): the `playr_vistora` module tree is private except the
+  `#[doc(hidden)]` `playr_vistora::test_api` module under the member's
+  `vistora-tests` feature; only `playr_vistora::run()` and that surface
+  are public. Root `playr` keeps `backup`/`embedded` (including
+  `ImportMode` and `VpnPolicy`) `pub(crate)` and exposes the
+  `playr::backend` facade for frontends. Internal items moved to
+  `pub(crate)`, and a small number of dead service wrappers with no
+  in-crate caller were removed. No behaviour or GPUI wiring changed.
 - Replaced bare `bool` mode flags in shared signatures with small
   semantic enums (issue #102), with no behaviour change: visibility
   moderation now threads `Visibility::{Enforce, Allow}` (fail-closed
   default `Enforce`), the player takes `Audio::{WithVideo, Only}` and
   `Plan::{Print, Execute}` plus `BuildOptions`/`PlayOptions`, the VPN
-  gate takes `VpnPolicy::{Required, AllowAbsent}` (fail-closed
+  gate takes `VpnPolicy::{Required, AllowNoVpn}` (fail-closed
   default), atomic writes take `FileMode::{User, OwnerOnly}`, title
   scoring takes `PreviewPolicy::{Allow, Reject}`, and backup import
   takes `ImportMode::{RefuseExisting, Overwrite}`. Player argv, VPN
@@ -207,11 +389,12 @@ Cargo's 0.x semantics: a minor bump may break the library API.
   `player_shell/` folder module (`fullscreen`, `chrome`, `snapshot`,
   `fallback`, `autoplay`, `prefs`). No element ids, keyboard bindings,
   playback IPC, or snapshot schema changed; no behaviour change.
-- Split `src/vistora/pages/settings.rs` (1,817 lines) into a
-  `src/vistora/pages/settings/` module tree (`section`, `storage`,
-  `confirmations`, `profiles`, `pin`, `playback`, `general`);
-  `src/vistora/pages/settings.rs` is now dispatch-only and every
-  `pages::settings::*` path is unchanged. No behaviour change.
+- Split `crates/playr-vistora/src/pages/settings.rs` (1,817 lines)
+  into a `crates/playr-vistora/src/pages/settings/` module tree
+  (`section`, `storage`, `confirmations`, `profiles`, `pin`, `playback`,
+  `general`); `crates/playr-vistora/src/pages/settings.rs` is now
+  dispatch-only and every `pages::settings::*` path is unchanged. No
+  behaviour change.
 - Split `services/settings_service.rs` (2,192 lines) into a
   `services/settings_service/` folder module (`model`, `sanitize`,
   `paths`, `store`); every `services::settings_service::*` path is
@@ -242,14 +425,81 @@ Cargo's 0.x semantics: a minor bump may break the library API.
 
 ### Added
 
-- Supply-chain gates (issue #108, CI/docs only; no dependency changed):
-  `deny.toml` (cargo-deny advisories/licenses/bans/sources policy with
-  three dated, issue-linked advisory exceptions expiring 2027-06-16)
-  and a separate `.github/workflows/supply-chain.yml` running
-  cargo-deny on push/PR plus a weekly scheduled advisory scan, and
+- Optional manual no-VPN torrent mode. Torrents still require a VPN detected by
+  the active-route gate by default; non-torrent features work without a VPN. CLI
+  `--allow-no-vpn` permits direct manual torrent starts, prints an IP-exposure
+  warning to stderr, and is ignored by `--next` and `--continue` with a warning;
+  when a VPN is detected at start the session uses it and stops if the VPN
+  drops. VISTORA adds the per-profile Settings → Network → **Allow torrents
+  without VPN** toggle (off by default, persisted as
+  `allow_torrents_without_vpn`), a confirmation dialog titled **Allow torrents
+  without VPN?** with an IP-exposure warning and Cancel and Allow without VPN
+  actions, immediate opt-out that stops active torrent downloads, seeds, shares,
+  and served playback running without a VPN while keeping files, and `No VPN`
+  indicators in the header, download and share cards, and player and
+  mini-player chrome. Automatic starts (auto-resume, auto-seeding, next
+  episode, up-next, autoplay, and CLI `--next` and `--continue`) always require
+  a VPN. User-facing copy uses "VPN detected", "VPN not detected", and "without
+  a VPN". Docs cover the fixed-probe and main-table gate limits, split-tunnel
+  and Tailscale behavior, unverified DNS traffic, and the socket and DNS binding
+  feasibility assessment. No dependency or vendor changes.
+- VISTORA player now uses an icon-first floating control card instead of a
+  text-heavy bar: a circular play/pause button, icon-only back, seek, captions,
+  options, mute, external-player, and fullscreen controls, short speed and
+  time labels, and a clickable volume slider (shortened in compact layouts).
+  An always-available Audio & subtitles floating panel holds audio-track
+  cycling, subtitle On/Off, offset, and size controls plus a Load subtitle file
+  picker that converts SRT/VTT/ASS/SSA/SUB files to WebVTT and attaches them
+  to the playing video without restarting it; the Playback options panel holds
+  A-B loop markers, and the chapter list is its own scrolling panel. The panel
+  is a separate 320px rounded dark surface with shadow, icon badge, title,
+  dividers, and explicit selected rows, anchored above the control bar inside
+  the WebView page without extra native windows, compositor blur, or video
+  resizing. A typed `PlayerMenuModel` and cached `setMenu` bridge keep only
+  the active menu synced; menu actions travel through a bounded polled
+  `state().me` queue with host dedup so they work even when WebKitGTK IPC is a
+  no-op. Local playback also
+  auto-discovers same-stem sidecars and subtitle files in sibling `Subs/` and
+  `Subtitles/` folders. Embedded subtitles lift above the visible control
+  card and return to the video edge when chrome hides. The mini player uses
+  the same icon controls.
+- VISTORA Downloads shows each download as a poster card in a responsive
+  grid (matching the Library poster width) with artwork or a kind placeholder,
+  status badge, percent chip, bottom-edge progress bar, title, source/episode
+  metadata, status line, and compact Play/Pause/Resume/Cancel/Retry/Remove
+  actions. A new Downloads page, header/mobile navigation entry, and
+  command-palette route persist magnet, video-link, and title-search downloads
+  per profile (`vistora-downloads.json`). Each download gets a dedicated folder
+  under `~/Downloads/Vistora` (override with `PLAYR_VISTORA_DOWNLOAD_DIR`), shows
+  live progress, rate, and peer count, and supports play, pause/resume, retry,
+  cancel with partial cleanup, and remove while keeping completed files.
+  Completed videos join the Local library, play in the embedded player, and
+  remain available after restart. Search links gain Download this link and
+  Details gains a Download action. The engine adds
+  `playr::backend::download` with background embedded-torrent downloads
+  (pause/resume/cancel, VPN recheck, size-checked file selection) and yt-dlp
+  link downloads with line-buffered progress and cancellation.
+- VISTORA Player now shows an `SxxExx · Episodes` chip for verified series
+  episodes that opens a full-window native sheet with season chips, a
+  responsive two-column card grid, 16:9 episode artwork (cached/fetched with
+  a code fallback), and click-to-play cards (playing/watched status, loading
+  and retry states, metadata with local-library fallback). The sheet
+  temporarily hides the active WebView or native video surface and restores
+  it on close so cards stay above video without interrupting playback.
+  Previous/next moved from bare `PREV`/`NEXT` labels to compact icon buttons
+  in the full and mini players; `p`/`n` shortcuts, the Up Next countdown,
+  and Escape (closing the sheet without leaving the player or fullscreen)
+  are preserved.
+- Supply-chain gates (issue #108; refreshed in #118 with `url` 2.5.9 in
+  `Cargo.lock` for RUSTSEC-2026-0592): `deny.toml` (cargo-deny
+  advisories/licenses/bans/sources policy with two dated, issue-linked
+  advisory exceptions (`RUSTSEC-2026-0194` and `RUSTSEC-2026-0195`)
+  expiring 2027-06-16) and a separate `.github/workflows/supply-chain.yml`
+  running cargo-deny on push/PR plus a weekly scheduled advisory scan, and
   blocking cargo-machete for unused dependencies. Local commands and
-  the exact-pin upgrade process are documented in README §10 and
-  `docs/dependencies.md`.
+  the exact-pin upgrade process are documented in `README.md`
+  (Development and verification), `.github/workflows/supply-chain.yml`,
+  and `docs/dependencies.md`.
 - File/function size-budget ratchet: `scripts/size-budget.py` and
   `size-budget.toml` enforce the checked-in production-line and argument
   baselines (with per-entry issue numbers) in CI and locally. No new

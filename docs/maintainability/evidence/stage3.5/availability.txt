@@ -1,0 +1,317 @@
+Stage 3.5 name availability checks
+Generated (UTC): 2026-12-28T14:22:40Z
+Host: Linux 7.3.10-6-omarchy x86_64
+curl: curl 8.23.0 (x86_64-pc-linux-gnu) libcurl/8.23.0 OpenSSL/4.1.1 zlib/1.4 brotli/1.2.1 zstd/1.6.0 libidn2/2.3.8 libpsl/0.21.5 libssh2/1.11.1 nghttp2/1.71.0 ngtcp2/1.26.0 nghttp3/1.19.0 mit-krb5/1.22.2
+Python: Python 3.14.10
+Network: unauthenticated public requests; no tokens used.
+Limits: point-in-time results only; crates.io/package registries can change before any rename.
+  GitHub API was queried unauthenticated (rate-limited); GitHub user/repo 404 means not found at this time.
+  DNS resolution does not prove domain registration/ownership; WHOIS output above is filtered to registry fields.
+  whois lacks .app/.dev servers here (getaddrinfo(whois.nic.app/dev) failed); HTTP results are noted.
+  Trademark clearance is the owner's responsibility and was not checked.
+  curl timeouts: --connect-timeout 5 --max-time 10; whois timeout 8s.
+
+=== 1. crates.io API ===
+
+$ curl -sS --connect-timeout 5 --max-time 10 -A 'playr-maintainability-audit' -o /tmp/s35_crates_visto.json -w 'HTTP %{http_code}\n' https://crates.io/api/v1/crates/visto
+HTTP 404
+[exit 0]
+
+$ head -c 300 /tmp/s35_crates_visto.json
+{"errors":[{"detail":"crate `visto` does not exist"}]}[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -A 'playr-maintainability-audit' -o /tmp/s35_crates_vistora.json -w 'HTTP %{http_code}\n' https://crates.io/api/v1/crates/vistora
+HTTP 404
+[exit 0]
+
+$ head -c 300 /tmp/s35_crates_vistora.json
+{"errors":[{"detail":"crate `vistora` does not exist"}]}[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -A 'playr-maintainability-audit' -o /tmp/s35_crates_playr.json -w 'HTTP %{http_code}\n' https://crates.io/api/v1/crates/playr
+HTTP 200
+[exit 0]
+
+$ python3 -c 'import json; d=json.load(open("/tmp/s35_crates_playr.json")); c=d.get("crate",{}); print("crate id:", c.get("id")); print("updated_at:", c.get("updated_at")); print("versions:", len(c.get("versions",[]))); print("newest_version:", c.get("newest_version"))'
+crate id: playr
+updated_at: 2026-11-18T07:36:36.276975Z
+versions: 27
+newest_version: 0.21.0
+[exit 0]
+
+=== 2. GitHub API ===
+
+$ curl -sS --connect-timeout 5 --max-time 10 -H 'Accept: application/vnd.github+json' -o /tmp/s35_gh_repos_SupremeGard_visto.json -w 'HTTP %{http_code}\n' https://api.github.com/repos/SupremeGard/visto
+HTTP 404
+[exit 0]
+
+$ head -c 350 /tmp/s35_gh_repos_SupremeGard_visto.json
+{
+  "message": "Not Found",
+  "documentation_url": "https://docs.github.com/rest/repos/repos#get-a-repository",
+  "status": "404"
+}
+[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -H 'Accept: application/vnd.github+json' -o /tmp/s35_gh_repos_SupremeGard_vistora.json -w 'HTTP %{http_code}\n' https://api.github.com/repos/SupremeGard/vistora
+HTTP 404
+[exit 0]
+
+$ head -c 350 /tmp/s35_gh_repos_SupremeGard_vistora.json
+{
+  "message": "Not Found",
+  "documentation_url": "https://docs.github.com/rest/repos/repos#get-a-repository",
+  "status": "404"
+}
+[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -H 'Accept: application/vnd.github+json' -o /tmp/s35_gh_repos_SupremeGard_playr.json -w 'HTTP %{http_code}\n' https://api.github.com/repos/SupremeGard/playr
+HTTP 404
+[exit 0]
+
+$ head -c 350 /tmp/s35_gh_repos_SupremeGard_playr.json
+{
+  "message": "Not Found",
+  "documentation_url": "https://docs.github.com/rest/repos/repos#get-a-repository",
+  "status": "404"
+}
+[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -H 'Accept: application/vnd.github+json' -o /tmp/s35_gh_users_visto.json -w 'HTTP %{http_code}\n' https://api.github.com/users/visto
+HTTP 200
+[exit 0]
+
+$ head -c 350 /tmp/s35_gh_users_visto.json
+{
+  "login": "visto",
+  "id": 7001228,
+  "node_id": "MDQ6VXNlcjcwMDEyMjg=",
+  "avatar_url": "https://avatars.githubusercontent.com/u/7001228?v=4",
+  "gravatar_id": "",
+  "url": "https://api.github.com/users/visto",
+  "html_url": "https://github.com/visto",
+  "followers_url": "https://api.github.com/users/visto/followers",
+  "following_url": "https:[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -H 'Accept: application/vnd.github+json' -o /tmp/s35_gh_users_vistora.json -w 'HTTP %{http_code}\n' https://api.github.com/users/vistora
+HTTP 200
+[exit 0]
+
+$ head -c 350 /tmp/s35_gh_users_vistora.json
+{
+  "login": "Vistora",
+  "id": 82969910,
+  "node_id": "MDQ6VXNlcjgyOTY5OTEw",
+  "avatar_url": "https://avatars.githubusercontent.com/u/82969910?v=4",
+  "gravatar_id": "",
+  "url": "https://api.github.com/users/Vistora",
+  "html_url": "https://github.com/Vistora",
+  "followers_url": "https://api.github.com/users/Vistora/followers",
+  "following_url[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -H 'Accept: application/vnd.github+json' -o /tmp/s35_gh_orgs_visto.json -w 'HTTP %{http_code}\n' https://api.github.com/orgs/visto
+HTTP 404
+[exit 0]
+
+$ head -c 350 /tmp/s35_gh_orgs_visto.json
+{
+  "message": "Not Found",
+  "documentation_url": "https://docs.github.com/rest/orgs/orgs#get-an-organization",
+  "status": "404"
+}
+[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -H 'Accept: application/vnd.github+json' -o /tmp/s35_gh_orgs_vistora.json -w 'HTTP %{http_code}\n' https://api.github.com/orgs/vistora
+HTTP 404
+[exit 0]
+
+$ head -c 350 /tmp/s35_gh_orgs_vistora.json
+{
+  "message": "Not Found",
+  "documentation_url": "https://docs.github.com/rest/orgs/orgs#get-an-organization",
+  "status": "404"
+}
+[exit 0]
+
+=== 3. npm registry ===
+
+$ curl -sS --connect-timeout 5 --max-time 10 -o /tmp/s35_npm_visto.json -w 'HTTP %{http_code}\n' https://registry.npmjs.org/visto
+HTTP 200
+[exit 0]
+
+$ python3 -c 'import json; d=json.load(open("/tmp/s35_npm_visto.json")); print("name:", d.get("name")); print("dist-tags:", d.get("dist-tags")); print("description:", d.get("description")); print("versions:", len(d.get("versions", {})))'
+name: visto
+dist-tags: {'latest': '0.0.0'}
+description: WIP
+versions: 1
+[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -o /tmp/s35_npm_vistora.json -w 'HTTP %{http_code}\n' https://registry.npmjs.org/vistora
+HTTP 200
+[exit 0]
+
+$ python3 -c 'import json; d=json.load(open("/tmp/s35_npm_vistora.json")); print("name:", d.get("name")); print("dist-tags:", d.get("dist-tags")); print("description:", d.get("description")); print("versions:", len(d.get("versions", {})))'
+name: vistora
+dist-tags: {'latest': '1.0.9'}
+description: Vistora game server
+versions: 10
+[exit 0]
+
+=== 4. PyPI JSON API ===
+
+$ curl -sS --connect-timeout 5 --max-time 10 -o /tmp/s35_pypi_visto.json -w 'HTTP %{http_code}\n' https://pypi.org/pypi/visto/json
+HTTP 404
+[exit 0]
+
+$ head -c 300 /tmp/s35_pypi_visto.json
+{"message": "Not Found"}[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -o /tmp/s35_pypi_vistora.json -w 'HTTP %{http_code}\n' https://pypi.org/pypi/vistora/json
+HTTP 404
+[exit 0]
+
+$ head -c 300 /tmp/s35_pypi_vistora.json
+{"message": "Not Found"}[exit 0]
+
+=== 5. Domains (DNS, WHOIS, HTTP/HTTPS) ===
+
+$ getent hosts visto.io
+99.83.224.181   visto.io
+166.117.53.61   visto.io
+[exit 0]
+
+$ timeout 8 whois visto.io | grep -iE '^(Domain Name:|Registrar:|Creation Date:|Updated Date:|Registry Expiry Date:|Registrant Organization:|Registrant State/Province:|Domain Status:)'
+Domain Name: visto.io
+Updated Date: 2026-12-11T22:07:18Z
+Creation Date: 2022-03-15T13:14:59Z
+Registry Expiry Date: 2028-03-15T13:14:59Z
+Registrar: Network Solutions, LLC
+Domain Status: clientTransferProhibited https://icann.org/epp#clientTransferProhibited
+Registrant Organization:
+Registrant State/Province: NV
+[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -o /tmp/s35_dom_http_visto_io.body -w 'HTTP %{http_code} remote_ip=%{remote_ip} redirect=%{redirect_url}\n' http://visto.io/
+HTTP 200 remote_ip=166.117.53.61 redirect=
+[exit 0]
+
+$ head -c 160 /tmp/s35_dom_http_visto_io.body
+<!DOCTYPE html><html><head><script>window.onload=function(){window.location.href="/lander"}</script></head></html>[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -o /tmp/s35_dom_https_visto_io.body -w 'HTTP %{http_code} remote_ip=%{remote_ip} redirect=%{redirect_url}\n' https://visto.io/
+HTTP 200 remote_ip=166.117.53.61 redirect=
+[exit 0]
+
+$ head -c 160 /tmp/s35_dom_https_visto_io.body
+<!DOCTYPE html><html><head><script>window.onload=function(){window.location.href="/lander"}</script></head></html>[exit 0]
+
+$ getent hosts visto.app
+2600:9000:a413:2068:7cac:af4e:cf97:8818 visto.app
+[exit 0]
+
+$ timeout 8 whois visto.app | grep -iE '^(Domain Name:|Registrar:|Creation Date:|Updated Date:|Registry Expiry Date:|Registrant Organization:|Registrant State/Province:|Domain Status:)'
+getaddrinfo(whois.nic.app): Name or service not known
+[exit 1]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -o /tmp/s35_dom_http_visto_app.body -w 'HTTP %{http_code} remote_ip=%{remote_ip} redirect=%{redirect_url}\n' http://visto.app/
+HTTP 301 remote_ip=3.33.224.147 redirect=https://visto.app/
+[exit 0]
+
+$ head -c 160 /tmp/s35_dom_http_visto_app.body
+[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -o /tmp/s35_dom_https_visto_app.body -w 'HTTP %{http_code} remote_ip=%{remote_ip} redirect=%{redirect_url}\n' https://visto.app/
+HTTP 200 remote_ip=3.33.224.147 redirect=
+[exit 0]
+
+$ head -c 160 /tmp/s35_dom_https_visto_app.body
+<!DOCTYPE html>
+<html lang="en" data-parking-render="react">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-sc[exit 0]
+
+$ getent hosts visto.com
+3.33.139.32     visto.com
+[exit 0]
+
+$ timeout 8 whois visto.com | grep -iE '^(Domain Name:|Registrar:|Creation Date:|Updated Date:|Registry Expiry Date:|Registrant Organization:|Registrant State/Province:|Domain Status:)'
+Domain Name: visto.com
+Registry Expiry Date: 2027-06-12T00:00:00.000+00:00
+Creation Date: 1997-06-13T04:00:00.000+00:00
+Updated Date: 2026-05-11T09:16:50.000+00:00
+Registrant Organization: REDACTED FOR PRIVACY
+Registrant State/Province: US
+Registrar: Markmonitor Inc.
+Domain Status: clientUpdateProhibited
+Domain Status: clientTransferProhibited
+Domain Status: clientDeleteProhibited
+[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -o /tmp/s35_dom_http_visto_com.body -w 'HTTP %{http_code} remote_ip=%{remote_ip} redirect=%{redirect_url}\n' http://visto.com/
+HTTP 301 remote_ip=3.33.139.32 redirect=https://www.markmonitor.com/domain-inquiry/
+[exit 0]
+
+$ head -c 160 /tmp/s35_dom_http_visto_com.body
+Moved Permanently. Redirecting to https://www.markmonitor.com/domain-inquiry/[exit 0]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -o /tmp/s35_dom_https_visto_com.body -w 'HTTP %{http_code} remote_ip=%{remote_ip} redirect=%{redirect_url}\n' https://visto.com/
+curl: (28) Connection timed out after 5001 milliseconds
+HTTP 000 remote_ip= redirect=
+[exit 28]
+
+$ head -c 160 /tmp/s35_dom_https_visto_com.body
+head: cannot open '/tmp/s35_dom_https_visto_com.body' for reading: No such file or directory
+[exit 1]
+
+$ getent hosts visto.dev
+35.211.98.90    visto.dev
+[exit 0]
+
+$ timeout 8 whois visto.dev | grep -iE '^(Domain Name:|Registrar:|Creation Date:|Updated Date:|Registry Expiry Date:|Registrant Organization:|Registrant State/Province:|Domain Status:)'
+getaddrinfo(whois.nic.dev): Name or service not known
+[exit 1]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -o /tmp/s35_dom_http_visto_dev.body -w 'HTTP %{http_code} remote_ip=%{remote_ip} redirect=%{redirect_url}\n' http://visto.dev/
+curl: (28) Connection timed out after 5001 milliseconds
+HTTP 000 remote_ip= redirect=
+[exit 28]
+
+$ head -c 160 /tmp/s35_dom_http_visto_dev.body
+head: cannot open '/tmp/s35_dom_http_visto_dev.body' for reading: No such file or directory
+[exit 1]
+
+$ curl -sS --connect-timeout 5 --max-time 10 -o /tmp/s35_dom_https_visto_dev.body -w 'HTTP %{http_code} remote_ip=%{remote_ip} redirect=%{redirect_url}\n' https://visto.dev/
+curl: (28) Connection timed out after 5001 milliseconds
+HTTP 000 remote_ip= redirect=
+[exit 28]
+
+$ head -c 160 /tmp/s35_dom_https_visto_dev.body
+head: cannot open '/tmp/s35_dom_https_visto_dev.body' for reading: No such file or directory
+[exit 1]
+
+=== 6. Summary (as recorded above) ===
+See per-command HTTP codes, bodies, DNS/WHOIS status, and timeout exit codes above.
+
+=== 7. Observed summary from the outputs above (checked 2026-12-28) ===
+- crates.io: visto 404 (not found), vistora 404 (not found), playr 200 (existing crate, 27 versions listed).
+- GitHub API (unauthenticated): repos/SupremeGard/visto 404, repos/SupremeGard/vistora 404,
+  repos/SupremeGard/playr also 404 via unauthenticated API (the local git remote points at
+  https://github.com/SupremeGard/playr.git; a 404 can mean missing or private, so repo
+  availability is NOT confirmed free); users/visto 200 (taken, id 7001228),
+  users/vistora 200 (taken, login "Vistora", id 82969910); orgs/visto 404, orgs/vistora 404.
+- npm registry: visto 200 (taken, latest 0.0.0 "WIP"), vistora 200 (taken, latest 1.0.9).
+- PyPI: visto 404 (not found), vistora 404 (not found).
+- Domains:
+  * visto.io: DNS resolves; WHOIS creation 2022-03-15, expiry 2028-03-15, Network Solutions;
+    HTTP and HTTPS return 200 with a parked "lander" page.
+  * visto.app: DNS resolves (IPv6); HTTP 301 redirects to https://visto.app/ which returns 200
+    with a parking page; WHOIS failed (whois.nic.app not resolvable from this host).
+  * visto.com: DNS resolves; WHOIS creation 1997-06-13, Markmonitor Inc.; HTTP 301 redirects to
+    https://www.markmonitor.com/domain-inquiry/; HTTPS connection timed out (curl exit 28).
+  * visto.dev: DNS resolves; HTTP and HTTPS connections timed out (curl exit 28); WHOIS failed
+    (whois.nic.dev not resolvable from this host).
+- Trademark clearance: NOT CHECKED (owner responsibility).
+- Conclusion: visto is NOT confirmed free everywhere the project publishes or is referenced:
+  npm visto and vistora are taken, GitHub users visto/Vistora exist, all checked visto domains
+  are registered/parked or unreachable (none shown available), and unauthenticated GitHub repo
+  404s do not distinguish absent from private. Keep the playr name for Stage 3.5.

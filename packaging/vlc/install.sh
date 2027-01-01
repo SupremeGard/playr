@@ -1,6 +1,4 @@
 #!/bin/sh
-# Install the playr VLC Lua extension (playr.lua) into VLC's per-user
-# Lua extensions directory. POSIX sh; never uses sudo; never deletes.
 set -eu
 
 usage() {
@@ -57,7 +55,6 @@ for arg in "$@"; do
     esac
 done
 
-# --- Source ---------------------------------------------------------------
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
@@ -78,7 +75,6 @@ if [ ! -f "$src" ]; then
     exit 1
 fi
 
-# --- Destination ----------------------------------------------------------
 
 if [ -n "${VLC_LUA_EXT_DIR:-}" ]; then
     dest="$VLC_LUA_EXT_DIR"
@@ -111,15 +107,12 @@ else
     esac
 fi
 
-# Strip a single trailing slash for tidy display (doubled slashes would
-# be harmless in the actual commands, but keep the printed path clean).
 case "$dest" in
     */) dest=${dest%/} ;;
 esac
 
 target="$dest/playr.lua"
 
-# --- Install (or show the plan) -------------------------------------------
 
 if [ "$dry_run" -eq 1 ]; then
     printf '%s\n' 'Dry run: would run the following commands (changing nothing):'

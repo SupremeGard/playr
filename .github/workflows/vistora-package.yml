@@ -1,0 +1,442 @@
+name: vistora-package
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version label for artifact names (defaults to tag or Cargo.toml version)"
+        type: string
+        default: ""
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: package ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          - name: macos-aarch64
+            os: macos-latest
+          - name: windows-x86_64
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.name }}
+
+      - name: Install Linux build dependencies
+        if: matrix.name == 'linux-x86_64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan1
+
+      - name: Build release binary
+        run: cargo build --release -p vistora --locked
+
+      - name: Determine version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          version="$("$py" scripts/package-vistora.py version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Package Linux archive
+        if: matrix.name == 'linux-x86_64'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" scripts/package-vistora.py archive \
+            --platform linux \
+            --channel webview \
+            --version "$VERSION" \
+            --binary target/release/vistora \
+            --out-dir dist
+
+      - name: Package macOS archive
+        if: matrix.name == 'macos-aarch64'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" scripts/package-vistora.py archive \
+            --platform macos \
+            --channel webview \
+            --version "$VERSION" \
+            --binary target/release/vistora \
+            --out-dir dist
+
+      - name: Package Windows archive
+        if: matrix.name == 'windows-x86_64'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            $py = "python3"
+          } else {
+            $py = "python"
+          }
+          & $py "scripts/package-vistora.py" archive --platform windows --channel webview --version "$env:VERSION" --binary "target/release/vistora.exe" --out-dir "dist"
+          if ($LASTEXITCODE -ne 0) {
+            throw "archive packaging failed: $env:VERSION"
+          }
+
+      - name: Verify Linux archive
+        if: matrix.name == 'linux-x86_64'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="vistora-${VERSION}-linux-x86_64"
+          archive="dist/$name.tar.gz"
+          tar -tzf "$archive"
+          tar -tzf "$archive" | grep -qx "$name/vistora"
+          tar -tzf "$archive" | grep -qx "$name/THIRD_PARTY_NOTICES.md"
+          verify="$RUNNER_TEMP/verify-$name"
+          rm -rf "$verify"
+          mkdir -p "$verify"
+          tar -xzf "$archive" -C "$verify"
+          test -x "$verify/$name/vistora"
+          if command -v file >/dev/null 2>&1; then
+            file "$verify/$name/vistora"
+          fi
+          ldd "$verify/$name/vistora" > "$verify/ldd.txt"
+          if grep -q libmpv "$verify/ldd.txt"; then
+            echo "WebView archive must not link libmpv" >&2
+            grep libmpv "$verify/ldd.txt" >&2
+            exit 1
+          fi
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" scripts/verify-vistora-archive.py "$archive" --channel webview --platform linux --ldd-file "$verify/ldd.txt"
+
+      - name: Verify macOS archive
+        if: matrix.name == 'macos-aarch64'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="vistora-${VERSION}-macos-aarch64"
+          archive="dist/$name.tar.gz"
+          tar -tzf "$archive"
+          tar -tzf "$archive" | grep -qx "$name/vistora"
+          tar -tzf "$archive" | grep -qx "$name/THIRD_PARTY_NOTICES.md"
+          verify="$RUNNER_TEMP/verify-$name"
+          rm -rf "$verify"
+          mkdir -p "$verify"
+          tar -xzf "$archive" -C "$verify"
+          test -x "$verify/$name/vistora"
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" scripts/verify-vistora-archive.py "$archive" --channel webview --platform macos
+
+      - name: Verify Windows archive
+        if: matrix.name == 'windows-x86_64'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $name = "vistora-$env:VERSION-windows-x86_64"
+          $archive = "dist/$name.zip"
+          if (-not (Test-Path $archive)) {
+            throw "missing $archive"
+          }
+          if (Get-Command python3 -ErrorAction SilentlyContinue) {
+            $py = "python3"
+          } else {
+            $py = "python"
+          }
+          & $py "scripts/verify-vistora-archive.py" $archive --channel webview --platform windows
+          if ($LASTEXITCODE -ne 0) {
+            throw "archive verification failed: $archive"
+          }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vistora-${{ steps.version.outputs.version }}-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  native-linux-x86_64:
+    name: package native linux-x86_64
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: native-linux-x86_64
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libfontconfig-dev libwayland-dev libwebkit2gtk-4.1-dev libxkbcommon-x11-dev libx11-xcb-dev libvulkan1
+
+      - name: Build release binary (native-player)
+        run: cargo build --release -p vistora --features native-player --locked
+
+      - name: Determine version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          version="$("$py" scripts/package-vistora.py version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Package native Linux archive
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" scripts/package-vistora.py archive \
+            --platform linux \
+            --channel native \
+            --version "$VERSION" \
+            --binary target/release/vistora \
+            --out-dir dist
+
+      - name: Verify native Linux archive
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="vistora-native-${VERSION}-linux-x86_64"
+          archive="dist/$name.tar.gz"
+          tar -tzf "$archive"
+          tar -tzf "$archive" | grep -qx "$name/vistora"
+          tar -tzf "$archive" | grep -qx "$name/THIRD_PARTY_NOTICES.md"
+          verify="$RUNNER_TEMP/verify-$name"
+          rm -rf "$verify"
+          mkdir -p "$verify"
+          tar -xzf "$archive" -C "$verify"
+          test -x "$verify/$name/vistora"
+          ldd "$verify/$name/vistora" > "$verify/ldd.txt"
+          if grep -q libmpv "$verify/ldd.txt"; then
+            echo "native archive loads libmpv dynamically and must not link it" >&2
+            grep libmpv "$verify/ldd.txt" >&2
+            exit 1
+          fi
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" scripts/verify-vistora-archive.py "$archive" --channel native --platform linux --ldd-file "$verify/ldd.txt"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vistora-native-${{ steps.version.outputs.version }}-linux-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  native-macos-aarch64:
+    name: package native macos-aarch64
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: native-macos-aarch64
+
+      - name: Install libmpv runtime
+        run: brew install mpv
+
+      - name: Build release binary (native-player)
+        run: cargo build --release -p vistora --features native-player --locked
+
+      - name: Determine version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          version="$("$py" scripts/package-vistora.py version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Stage libmpv runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime="$RUNNER_TEMP/vistora-runtime"
+          rm -rf "$runtime"
+          mkdir -p "$runtime"
+          libmpv="$(find /opt/homebrew/lib /usr/local/lib -maxdepth 1 \( -name 'libmpv.dylib' -o -name 'libmpv.*.dylib' \) 2>/dev/null | sort | head -n 1)"
+          if [ -z "$libmpv" ]; then
+            echo "libmpv.dylib not found after brew install mpv" >&2
+            exit 1
+          fi
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" scripts/stage_macos_libmpv.py --libmpv "$libmpv" --out-dir "$runtime"
+          for lib in "$runtime"/*.dylib; do
+            codesign --force --sign - "$lib"
+          done
+
+      - name: Package native macOS archive
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          args=(archive --platform macos --channel native --version "$VERSION" --binary target/release/vistora --out-dir dist)
+          for lib in "$RUNNER_TEMP/vistora-runtime"/*.dylib; do
+            args+=(--runtime-lib "$lib")
+          done
+          "$py" scripts/package-vistora.py "${args[@]}"
+
+      - name: Verify native macOS archive
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="vistora-native-${VERSION}-macos-aarch64"
+          archive="dist/$name.tar.gz"
+          tar -tzf "$archive"
+          verify="$RUNNER_TEMP/verify-$name"
+          rm -rf "$verify"
+          mkdir -p "$verify"
+          tar -xzf "$archive" -C "$verify"
+          test -x "$verify/$name/vistora.app/Contents/MacOS/vistora"
+          test -f "$verify/$name/vistora.app/Contents/Info.plist"
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" scripts/verify-vistora-archive.py "$archive" --channel native --platform macos
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vistora-native-${{ steps.version.outputs.version }}-macos-aarch64
+          path: dist/*
+          if-no-files-found: error
+
+  native-windows-x86_64:
+    name: package native windows-x86_64
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: native-windows-x86_64
+
+      - name: Build release binary (native-player)
+        run: cargo build --release -p vistora --features native-player --locked
+
+      - name: Determine version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          version="$("$py" scripts/package-vistora.py version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Stage libmpv runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $release = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers @{ "User-Agent" = "vistora-ci" }
+          $asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-.*\.7z$' } | Select-Object -First 1
+          if (-not $asset) { throw "no mpv-dev-x86_64 asset found" }
+          $download = Join-Path $env:RUNNER_TEMP "mpv-dev.7z"
+          $extract = Join-Path $env:RUNNER_TEMP "vistora-mpv-extract"
+          $runtime = Join-Path $env:RUNNER_TEMP "vistora-runtime"
+          Remove-Item -Recurse -Force $extract, $runtime -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $extract, $runtime | Out-Null
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $download
+          & 7z x $download "-o$extract" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z extraction failed" }
+          $dlls = Get-ChildItem -Path $extract -Recurse -Filter "*.dll"
+          $libmpv = $dlls | Where-Object { $_.Name -match '^(mpv-2|libmpv-2|libmpv)\.dll$' } | Select-Object -First 1
+          if (-not $libmpv) { throw "no libmpv DLL found in mpv-dev archive" }
+          foreach ($dll in $dlls) {
+            Copy-Item -Path $dll.FullName -Destination (Join-Path $runtime $dll.Name) -Force
+          }
+
+      - name: Package native Windows archive
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (Get-Command python3 -ErrorAction SilentlyContinue) { $py = "python3" } else { $py = "python" }
+          $packageArgs = @("archive", "--platform", "windows", "--channel", "native", "--version", "$env:VERSION", "--binary", "target/release/vistora.exe", "--out-dir", "dist")
+          foreach ($lib in Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP "vistora-runtime") -Filter "*.dll") {
+            $packageArgs += @("--runtime-lib", $lib.FullName)
+          }
+          & $py "scripts/package-vistora.py" @packageArgs
+          if ($LASTEXITCODE -ne 0) { throw "native archive packaging failed" }
+
+      - name: Verify native Windows archive
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $name = "vistora-native-$env:VERSION-windows-x86_64"
+          $archive = "dist/$name.zip"
+          if (-not (Test-Path $archive)) { throw "missing $archive" }
+          if (Get-Command python3 -ErrorAction SilentlyContinue) { $py = "python3" } else { $py = "python" }
+          & $py "scripts/verify-vistora-archive.py" $archive --channel native --platform windows
+          if ($LASTEXITCODE -ne 0) { throw "archive verification failed: $archive" }
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vistora-native-${{ steps.version.outputs.version }}-windows-x86_64
+          path: dist/*
+          if-no-files-found: error

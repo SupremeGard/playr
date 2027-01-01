@@ -3,18 +3,19 @@
 - **Status:** Proposed (design only — no implementation in this round)
 - **Date:** 2026-12-14
 - **Scope:** playr (Rust core) + Vistora (GPUI front-end)
-- **Related:** backup envelope v1 (`src/backup.rs`), history format v1
-  (`src/history.rs`), roadmap issue #1, plan `tasks/vistora-2-plan.md`
+- **Related:** backup envelope v2 export (`crates/playr/src/backup.rs`, import accepts v1
+  and v2), history format v1 (`crates/playr/src/history.rs`), roadmap issue #1
 
 ## 1. Context
 
 All user state today lives in single-machine JSON files under the state
 home (`history.json`, `vistora-settings.json`, `vistora-watchlist.json`,
-`vistora-search-recents.json`, `vistora-collections.json`,
-`vistora-ratings.json`, per-profile `profile.json` metadata under
-`profiles/<slug>/`). The only transfer mechanism is the manual,
-versioned backup file (envelope v1: export/import replaces whole
-sections, no merge, no device identity, no tombstones).
+`vistora-search-recents.json`, `vistora-command-recents.json`,
+`vistora-collections.json`, `vistora-ratings.json`, per-profile `profile.json`
+metadata under `profiles/<slug>/`). The only transfer mechanism is the manual,
+versioned backup file (envelope v2 export accepting v1/v2 imports:
+export/import replaces whole sections, no merge, no device identity, no
+tombstones).
 
 Users with two machines (desktop + laptop) currently re-create state by
 hand or shuttle backup files. Any synchronization must preserve every
@@ -71,9 +72,10 @@ Three fields are credentials or credential-equivalent and are excluded
 by construction, reusing the backup strip rules:
 
 - `tmdb_api_key` in settings ( already stripped from backups).
-- `pin_phc` in profile metadata (Argon2id PHC string; stripped from
-  backups since #58). A PIN set on one device does **not** unlock the
-  profile on another; each device sets its own.
+- `pin_phc` in profile metadata (Argon2id PHC string; profile metadata
+  enters backups in envelope v2, with PIN material stripped). A PIN set on
+  one device does **not** unlock the profile on another; each device sets its
+  own.
 - Any future token minted for the sync endpoint itself (device
   credential — §5) never appears in synced payloads.
 
@@ -122,13 +124,13 @@ secret field would leak by default.
 
 ### 5.3 Envelope
 
-Sync reuses the backup v1 envelope shape
+Sync reuses the backup envelope shape
 (`{app, version, created_at, sections…}`) extended additively:
 
 ```json
 {
   "app": "playr",
-  "version": 2,
+  "version": 3,
   "created_at": 1765…,
   "device_id": "…",
   "profile": "alice",
@@ -138,8 +140,9 @@ Sync reuses the backup v1 envelope shape
 }
 ```
 
-`version: 2` distinguishes sync envelopes from backup files; the
-section validators and secret-stripping from `src/backup.rs` are
+`version: 3` distinguishes sync envelopes from backup files (backup
+exports v2 and imports v1/v2); the section validators and
+secret-stripping from `crates/playr/src/backup.rs` are
 shared. Profile slug travels in the envelope (enabling per-profile
 opt-in server-side) and is validated with the same strict slug rules
 as local paths — an envelope can never name a slug that escapes the
@@ -259,7 +262,7 @@ no-op), so crash-interrupted syncs converge on the next run.
 
 ## 9. Phasing (implementation issues filed only after this ADR is accepted)
 
-1. **MVP:** envelope v2 serializer + allowlist/secret tests; pure
+1. **MVP:** envelope v3 sync serializer + allowlist/secret tests; pure
    merge functions per entity; manual push/pull against a
    user-configured HTTPS endpoint; Settings UI (enable/disable,
    endpoint, token display/regenerate, last-synced).

@@ -2,8 +2,9 @@
 
 This directory ships `playr.lua`, a complete single-file VLC 3.0 Lua
 extension that adds search inside VLC itself, in VLC's own View menu
-and dialog widgets, instead of in a separate companion window. It is
-playr's primary GUI (see the main README, section 7).
+and dialog widgets. It is an optional in-VLC search extension for
+playr. See the main [README](../../docs/REFERENCE.md#cli-reference) for
+`playr --serve`, `playr find ... --serve-find`, and installation notes.
 
 The shipped extension is a single self-contained file: it embeds its
 JSON decoder inline. There is no separate `json.lua` to install
@@ -23,7 +24,7 @@ line 2) so the embedded torrent engine serves them over localhost.
 
 Every backend call shells out to the `playr` binary via
 `io.popen` (`find --list --json` for search, `history --json` for
-the history panel) — searches block the VLC UI thread while they
+the history panel). Searches block the VLC UI thread while they
 run, which is the accepted v1 behaviour. `install.sh` installs the
 shipped `playr.lua` next to it; it fails with a "not found" error
 only if that file is missing.

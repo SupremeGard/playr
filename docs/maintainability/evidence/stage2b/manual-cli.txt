@@ -1,0 +1,24 @@
+$ target/debug/playr backup export /tmp/opencode/stage2b/out/backup.json
+backup written to /tmp/opencode/stage2b/out/backup.json
+history: not included
+watchlist: not included
+settings: not included
+search_recents: not included
+collections: not included
+ratings: not included
+command_recents: not included
+profile: not included
+exit=0
+
+$ target/debug/playr --dry-run --download --to /tmp/opencode/stage2b/out/dry https://example.com/video.mp4
+yt-dlp -f 'bv*+ba/b' -o '/tmp/opencode/stage2b/out/dry/%(title)s [%(id)s].%(ext)s' --progress --newline --print after_move:filepath -- https://example.com/video.mp4
+exit=0
+destination not created by dry-run
+
+$ target/debug/playr history
+no watch history
+exit=0
+
+$ target/debug/playr --dry-run --serve http://127.0.0.1:9/nope
+serve http://127.0.0.1:9/nope (nothing to serve; would print URL + PID and exit)
+exit=0

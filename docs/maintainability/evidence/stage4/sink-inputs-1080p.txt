@@ -1,0 +1,1 @@
+476	57	475	PipeWire	float32le 1ch 44100Hz
