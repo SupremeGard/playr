@@ -9,6 +9,22 @@ use vistora::test_api::{Page, VistoraView};
 
 pub use crate::harness::common::set_process_env;
 
+pub const fn palette_shortcut() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    }
+}
+
+pub const fn select_all_shortcut() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    }
+}
+
 pub fn open_shell_window(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<VistoraView>) {
     open_shell_window_sized(cx, 1280., 800.)
 }

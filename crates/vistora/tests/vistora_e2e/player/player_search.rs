@@ -10,7 +10,7 @@ use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     assert_id_absent, assert_id_visible, click_id, element_bounds, element_label,
-    open_shell_window, scroll_until_visible,
+    open_shell_window, palette_shortcut, scroll_until_visible,
 };
 
 const FIRST_URL: &str = "https://example.com/player-before.mp4";
@@ -418,7 +418,7 @@ fn stale_focus_on_player_entry_flow(cx: &mut TestAppContext) {
 
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-k", cx);
+        window.press(palette_shortcut(), cx);
         window.render_frame(cx);
         click_id(window, cx, "palette-item-go-search");
         assert_eq!(view.read(cx).page(), Page::Search);

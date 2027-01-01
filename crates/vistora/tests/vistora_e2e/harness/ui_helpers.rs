@@ -2,6 +2,8 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{Entity, TestAppContext, WindowHandle, px};
 use vistora::test_api::{Page, VistoraView};
 
+use crate::harness::support::palette_shortcut;
+
 pub(crate) fn click_id(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, id: &'static str) {
     window.render_frame(cx);
     window.click(id, cx);
@@ -25,8 +27,12 @@ pub(crate) fn open_search_page_via_palette(
 ) {
     window.render_frame(cx);
     window.press("escape", cx);
-    window.press("ctrl-k", cx);
-    assert!(view.read(cx).palette_is_open(), "ctrl-k opens the palette");
+    let palette_key = palette_shortcut();
+    window.press(palette_key, cx);
+    assert!(
+        view.read(cx).palette_is_open(),
+        "{palette_key} opens the palette"
+    );
     window.render_frame(cx);
     window.click("palette-item-go-search", cx);
     assert!(
