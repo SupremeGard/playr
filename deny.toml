@@ -23,9 +23,9 @@ unsound = "workspace"
 # quick-xml via librqbit-upnp is fixed in librqbit =9.0.1 (quick-xml
 # 0.41.0) and url is 2.5.9 (RUSTSEC-2026-0592 fixed). One advisory remains
 # unavoidable with librqbit-utp 0.7.0: it pins ringbuf ^0.4.7, so fixed
-# ringbuf >=0.5.2 cannot be selected. The zbus 5.19.2 and 6.10.0 lines and
-# zvariant 5.15.2 satisfy RUSTSEC-2026-0724, RUSTSEC-2026-0740, and
-# RUSTSEC-2026-0741, so no zbus exception is needed.
+# ringbuf >=0.5.2 cannot be selected. The zbus 5.19.3 and 6.12.0 lines and
+# zvariant 5.15.2 satisfy RUSTSEC-2026-0724, RUSTSEC-2026-0740,
+# RUSTSEC-2026-0741, and RUSTSEC-2026-0752, so no zbus exception is needed.
 ignore = [
     { id = "RUSTSEC-2026-0293", reason = "ringbuf 0.4.8 via librqbit-utp 0.7.0 (pinned librqbit =9.0.1 for uTP); utp requires ^0.4.7 so fixed >=0.5.2 cannot be selected; panic-triggered Consumer Drop double free, upstream agerasev/ringbuf#60", expiry = "2027-06-16" },
 ]
