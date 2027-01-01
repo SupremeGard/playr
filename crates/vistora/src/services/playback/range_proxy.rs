@@ -11,6 +11,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
+#[cfg(feature = "vistora-tests")]
+use std::time::Instant;
 
 use crate::services::error::ServiceError;
 
@@ -80,35 +82,50 @@ fn note_session_ended() {
 const fn note_session_ended() {}
 
 #[cfg(feature = "vistora-tests")]
-pub(crate) fn wait_for_live_sessions_at_most(max_live: usize) {
+const LIVE_SESSION_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(feature = "vistora-tests")]
+fn wait_for_live_sessions(label: &str, mut ready: impl FnMut() -> bool) {
     let mut guard = LIVE_SESSIONS_CHANGED
         .0
         .lock()
         .expect("live session wait lock poisoned");
-    while LIVE_SESSIONS.load(Ordering::Acquire) > max_live
-        || REAPERS_IN_FLIGHT.load(Ordering::Acquire) > 0
-    {
-        guard = LIVE_SESSIONS_CHANGED
+    let deadline = Instant::now() + LIVE_SESSION_WAIT_TIMEOUT;
+    while !ready() {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        let (next_guard, wait) = LIVE_SESSIONS_CHANGED
             .1
-            .wait(guard)
+            .wait_timeout(guard, remaining)
             .expect("live session wait lock poisoned");
+        guard = next_guard;
+        if wait.timed_out() && !ready() {
+            break;
+        }
+    }
+    if !ready() {
+        let live = LIVE_SESSIONS.load(Ordering::Acquire);
+        let reapers = REAPERS_IN_FLIGHT.load(Ordering::Acquire);
+        panic!("timed out waiting for {label}: live sessions {live}, reapers in flight {reapers}");
     }
     drop(guard);
 }
 
 #[cfg(feature = "vistora-tests")]
+pub(crate) fn wait_for_live_sessions_at_most(max_live: usize) {
+    let label = format!("live sessions at most {max_live}");
+    wait_for_live_sessions(&label, || {
+        LIVE_SESSIONS.load(Ordering::Acquire) <= max_live
+            && REAPERS_IN_FLIGHT.load(Ordering::Acquire) == 0
+    });
+}
+
+#[cfg(feature = "vistora-tests")]
 pub(crate) fn wait_for_live_sessions_settled() -> usize {
-    let mut guard = LIVE_SESSIONS_CHANGED
-        .0
-        .lock()
-        .expect("live session wait lock poisoned");
-    while REAPERS_IN_FLIGHT.load(Ordering::Acquire) > 0 {
-        guard = LIVE_SESSIONS_CHANGED
-            .1
-            .wait(guard)
-            .expect("live session wait lock poisoned");
-    }
-    drop(guard);
+    wait_for_live_sessions("live sessions to settle", || {
+        REAPERS_IN_FLIGHT.load(Ordering::Acquire) == 0
+    });
     LIVE_SESSIONS.load(Ordering::Acquire)
 }
 
