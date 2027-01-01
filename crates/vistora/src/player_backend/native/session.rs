@@ -642,6 +642,8 @@ impl Drop for SessionHandle {
 }
 
 fn configure_mpv(mpv: &Mpv, decode_mode: DecodeMode) -> Result<(), String> {
+    #[cfg(test)]
+    mpv.set_option("ao", "null")?;
     for (name, value) in [
         ("config", "no"),
         ("terminal", "no"),
