@@ -273,6 +273,7 @@ jobs:
 
   native-macos-aarch64:
     name: package native macos-aarch64
+    needs: package
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
