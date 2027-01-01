@@ -47,6 +47,26 @@ const fn note_session_started() {}
 static LIVE_SESSIONS_CHANGED: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
 
 #[cfg(feature = "vistora-tests")]
+static REAPERS_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(feature = "vistora-tests")]
+fn note_reaper_started() {
+    REAPERS_IN_FLIGHT.fetch_add(1, Ordering::AcqRel);
+}
+
+#[cfg(not(feature = "vistora-tests"))]
+const fn note_reaper_started() {}
+
+#[cfg(feature = "vistora-tests")]
+fn note_reaper_finished() {
+    let _ = REAPERS_IN_FLIGHT.fetch_sub(1, Ordering::AcqRel);
+    note_session_ended();
+}
+
+#[cfg(not(feature = "vistora-tests"))]
+const fn note_reaper_finished() {}
+
+#[cfg(feature = "vistora-tests")]
 fn note_session_ended() {
     let _ = LIVE_SESSIONS.fetch_sub(1, Ordering::AcqRel);
     let _guard = LIVE_SESSIONS_CHANGED
@@ -60,23 +80,36 @@ fn note_session_ended() {
 const fn note_session_ended() {}
 
 #[cfg(feature = "vistora-tests")]
-pub(crate) fn live_session_count() -> usize {
-    LIVE_SESSIONS.load(Ordering::Acquire)
-}
-
-#[cfg(feature = "vistora-tests")]
 pub(crate) fn wait_for_live_sessions_at_most(max_live: usize) {
     let mut guard = LIVE_SESSIONS_CHANGED
         .0
         .lock()
         .expect("live session wait lock poisoned");
-    while LIVE_SESSIONS.load(Ordering::Acquire) > max_live {
+    while LIVE_SESSIONS.load(Ordering::Acquire) > max_live
+        || REAPERS_IN_FLIGHT.load(Ordering::Acquire) > 0
+    {
         guard = LIVE_SESSIONS_CHANGED
             .1
             .wait(guard)
             .expect("live session wait lock poisoned");
     }
     drop(guard);
+}
+
+#[cfg(feature = "vistora-tests")]
+pub(crate) fn wait_for_live_sessions_settled() -> usize {
+    let mut guard = LIVE_SESSIONS_CHANGED
+        .0
+        .lock()
+        .expect("live session wait lock poisoned");
+    while REAPERS_IN_FLIGHT.load(Ordering::Acquire) > 0 {
+        guard = LIVE_SESSIONS_CHANGED
+            .1
+            .wait(guard)
+            .expect("live session wait lock poisoned");
+    }
+    drop(guard);
+    LIVE_SESSIONS.load(Ordering::Acquire)
 }
 
 #[cfg(test)]
@@ -254,7 +287,8 @@ impl Drop for RangeProxySession {
         self.shared.shutdown_active_sockets();
         self.shared.clear_upstreams();
         if let Some(join) = self.accept_join.take() {
-            join.retire("vistora-media-proxy-reaper", |_| note_session_ended());
+            note_reaper_started();
+            join.retire("vistora-media-proxy-reaper", |_| note_reaper_finished());
         } else {
             note_session_ended();
         }

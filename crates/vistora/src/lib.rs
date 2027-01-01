@@ -101,10 +101,11 @@ pub mod test_api {
         super::services::metadata_service::api_key_disk_loads()
     }
 
-    /// Live loopback media proxy sessions owned by the current test process.
+    /// Live loopback media proxy sessions owned by the current test process
+    /// after pending session reapers settle.
     #[must_use]
     pub fn test_live_range_proxy_sessions() -> usize {
-        super::services::range_proxy::live_session_count()
+        super::services::range_proxy::wait_for_live_sessions_settled()
     }
 
     /// Wait until at most `max_live` loopback media proxy sessions remain live.
