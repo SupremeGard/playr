@@ -128,6 +128,27 @@ fn pump_download_runtime(harness: &ShellHarness, cx: &mut TestAppContext) {
     }
 }
 
+fn pump_until(
+    harness: &ShellHarness,
+    cx: &mut TestAppContext,
+    label: &str,
+    mut ready: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        cx.update(|cx| harness.view.read(cx).test_wake_download_waiters());
+        cx.run_until_parked();
+        if ready(cx) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{label}: not reached before deadline"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 const TEST_MAGNET_BAD: &str = "magnet:?xt=urn:btih:bad";
 
 fn magnet_test_entry(id: &str, status: DownloadStatus, folder: PathBuf) -> DownloadEntry {
@@ -627,8 +648,12 @@ fn quit_awaits_download_shutdown_and_saves_entries(cx: &mut TestAppContext) {
     probe.open_gate();
     probe.wait_for_completed(FakeOp::StopPreservingFiles, 1);
     cx.update(|cx| harness.view.read(cx).test_wait_for_download_shutdown());
-    cx.update(|cx| harness.view.read(cx).test_wake_download_waiters());
-    cx.run_until_parked();
+    pump_until(
+        &harness,
+        cx,
+        "quit runs after download shutdown completes",
+        |cx| cx.update(|cx| harness.view.read(cx).test_quit_requests.get()) >= 1,
+    );
     assert_no_ui_violations(&probe);
     assert_events_off_ui(&probe);
     assert_eq!(
@@ -699,14 +724,14 @@ fn profile_switch_awaits_download_shutdown_and_saves_before_restart(cx: &mut Tes
     probe.open_gate();
     probe.wait_for_completed(FakeOp::StopPreservingFiles, 1);
     cx.update(|cx| harness.view.read(cx).test_wait_for_download_shutdown());
-    cx.update(|cx| harness.view.read(cx).test_wake_download_waiters());
-    cx.run_until_parked();
+    pump_until(
+        &harness,
+        cx,
+        "profile switch restarts after download shutdown and save",
+        |_| matches!(restart.try_recv(), Ok(Some(_))),
+    );
     assert_no_ui_violations(&probe);
     assert_events_off_ui(&probe);
-    assert!(
-        matches!(restart.try_recv(), Ok(Some(_))),
-        "profile switch restarts after download shutdown and save"
-    );
     let loaded = downloads_service::load(&profile_ctx);
     assert_eq!(loaded.len(), 1, "old-profile downloads saved before switch");
     assert_eq!(loaded[0].id, id);
@@ -1199,6 +1224,12 @@ fn quit_during_completion_persists_completed_download_across_reload(cx: &mut Tes
     assert_blocking_events_off_ui(&verify, "completion verification");
 
     release_shutdown_blocker(&harness, cx, &blocker);
+    pump_until(
+        &harness,
+        cx,
+        "quit runs after download shutdown completes",
+        |cx| cx.update(|cx| harness.view.read(cx).test_quit_requests.get()) >= 1,
+    );
     assert!(
         matches!(
             &status_while_shutdown_parked,
@@ -1251,7 +1282,12 @@ fn profile_switch_during_completion_persists_completed_download_for_old_profile_
     assert_blocking_events_off_ui(&verify, "completion verification");
 
     release_shutdown_blocker(&harness, cx, &blocker);
-    let restart_after_shutdown = restart.try_recv();
+    pump_until(
+        &harness,
+        cx,
+        "profile switch restarts after download shutdown and save",
+        |_| matches!(restart.try_recv(), Ok(Some(_))),
+    );
 
     assert!(
         matches!(&early_restart, Ok(None)),
@@ -1264,10 +1300,6 @@ fn profile_switch_during_completion_persists_completed_download_for_old_profile_
     assert!(
         matches!(&status_while_shutdown_parked, Some(DownloadStatus::Completed { path }) if path == &video),
         "completion callback must apply the verified file while shutdown is parked: {status_while_shutdown_parked:?}"
-    );
-    assert!(
-        matches!(&restart_after_shutdown, Ok(Some(_))),
-        "profile switch restarts after download shutdown and save: {restart_after_shutdown:?}"
     );
     assert_handles_off_ui(&completion, &blocker);
     drop(verify);
@@ -1727,11 +1759,11 @@ fn profile_switch_stops_unprotected_handles_and_isolates_opt_in(cx: &mut TestApp
     share_probe.open_gate();
     share_probe.wait_for_completed(FakeOp::Stop, 1);
     cx.update(|cx| harness.view.read(cx).test_wait_for_download_shutdown());
-    cx.update(|cx| harness.view.read(cx).test_wake_download_waiters());
-    cx.run_until_parked();
-    assert!(
-        matches!(restart.try_recv(), Ok(Some(_))),
-        "profile switch restarts after stopping handles"
+    pump_until(
+        &harness,
+        cx,
+        "profile switch restarts after stopping handles",
+        |_| matches!(restart.try_recv(), Ok(Some(_))),
     );
     assert!(runtime.is_shutting_down(), "old runtime shut down");
     assert_eq!(runtime.active_ids(), Vec::<String>::new());
@@ -1780,12 +1812,9 @@ fn profile_switch_stops_unprotected_handles_and_isolates_opt_in(cx: &mut TestApp
     })
     .expect("switch back to default");
     cx.run_until_parked();
-    cx.update(|cx| bob.view.read(cx).test_wake_download_waiters());
-    cx.run_until_parked();
-    assert!(
-        matches!(back_restart.try_recv(), Ok(Some(_))),
-        "switch back to default restarts"
-    );
+    pump_until(&bob, cx, "switch back to default restarts", |_| {
+        matches!(back_restart.try_recv(), Ok(Some(_)))
+    });
     let closed_bob = bob.close_view(cx);
     let default_again = closed_bob.reopen(cx);
     cx.run_until_parked();
@@ -2120,6 +2149,12 @@ fn quit_during_cancellation_persists_no_entry_across_reload(cx: &mut TestAppCont
     let quit_while_shutdown_parked = cx.update(|cx| harness.view.read(cx).test_quit_requests.get());
 
     release_shutdown_blocker(&harness, cx, &blocker);
+    pump_until(
+        &harness,
+        cx,
+        "quit runs after download shutdown completes",
+        |cx| cx.update(|cx| harness.view.read(cx).test_quit_requests.get()) >= 1,
+    );
     assert!(
         entry_removed_while_shutdown_parked,
         "cancellation callback must remove the entry while shutdown is parked"
@@ -2168,7 +2203,12 @@ fn profile_switch_during_cancellation_persists_no_entry_for_old_profile_across_r
     let restart_while_shutdown_parked = restart.try_recv();
 
     release_shutdown_blocker(&harness, cx, &blocker);
-    let restart_after_shutdown = restart.try_recv();
+    pump_until(
+        &harness,
+        cx,
+        "profile switch restarts after download shutdown and save",
+        |_| matches!(restart.try_recv(), Ok(Some(_))),
+    );
 
     assert!(
         matches!(&early_restart, Ok(None)),
@@ -2181,10 +2221,6 @@ fn profile_switch_during_cancellation_persists_no_entry_for_old_profile_across_r
     assert!(
         entry_removed_while_shutdown_parked,
         "cancellation callback must remove the entry while shutdown is parked"
-    );
-    assert!(
-        matches!(&restart_after_shutdown, Ok(Some(_))),
-        "profile switch restarts after download shutdown and save: {restart_after_shutdown:?}"
     );
     assert_handles_off_ui(&cancel, &blocker);
     assert_cancelled_download_removed(&folder, &video, &stored);
