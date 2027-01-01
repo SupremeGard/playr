@@ -249,7 +249,7 @@ mod tests {
 
     fn doctor_report() -> DoctorReport {
         DoctorReport {
-            playr_version: "1.9.0",
+            playr_version: "2.0.0",
             player: DoctorPlayer {
                 bin: "vlc".to_string(),
                 found: true,
@@ -288,7 +288,7 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_str(&doctor_json(&report)).expect("doctor_json emits valid JSON");
 
-        assert_eq!(value["playr_version"], "1.9.0");
+        assert_eq!(value["playr_version"], "2.0.0");
         assert_eq!(value["player"]["bin"], "vlc");
         assert_eq!(value["player"]["found"], true);
         assert!(value["player"]["version"].is_null());

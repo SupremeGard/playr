@@ -71,7 +71,7 @@ cargo build --release -p vistora --features native-player --locked
 
 ```bash
 python3 scripts/package-vistora.py archive \
-  --platform macos --channel native --version 1.9.0 \
+  --platform macos --channel native --version 2.0.0 \
   --binary target/release/vistora \
   --runtime-lib /path/to/libmpv.dylib \
   --runtime-lib /path/to/libavcodec.dylib \
@@ -99,19 +99,19 @@ python3 scripts/generate_third_party_notices.py --check
 
 ```bash
 python3 scripts/verify-vistora-archive.py \
-  dist/vistora-1.9.0-linux-x86_64.tar.gz \
+  dist/vistora-2.0.0-linux-x86_64.tar.gz \
   --channel webview --platform linux
 
 python3 scripts/verify-vistora-archive.py \
-  dist/vistora-native-1.9.0-linux-x86_64.tar.gz \
+  dist/vistora-native-2.0.0-linux-x86_64.tar.gz \
   --channel native --platform linux
 
 python3 scripts/verify-vistora-archive.py \
-  dist/vistora-native-1.9.0-macos-aarch64.tar.gz \
+  dist/vistora-native-2.0.0-macos-aarch64.tar.gz \
   --channel native --platform macos
 
 python3 scripts/verify-vistora-archive.py \
-  dist/vistora-native-1.9.0-windows-x86_64.zip \
+  dist/vistora-native-2.0.0-windows-x86_64.zip \
   --channel native --platform windows
 ```
 
@@ -134,14 +134,14 @@ Linux archive check:
 
 ```bash
 tmp="$(mktemp -d)"
-tar -xzf dist/vistora-native-1.9.0-linux-x86_64.tar.gz -C "$tmp"
-ldd "$tmp/vistora-native-1.9.0-linux-x86_64/vistora" > "$tmp/ldd.txt"
+tar -xzf dist/vistora-native-2.0.0-linux-x86_64.tar.gz -C "$tmp"
+ldd "$tmp/vistora-native-2.0.0-linux-x86_64/vistora" > "$tmp/ldd.txt"
 if grep -q libmpv "$tmp/ldd.txt"; then
   echo "archive must load libmpv dynamically and not link it" >&2
   exit 1
 fi
 python3 scripts/verify-vistora-archive.py \
-  dist/vistora-native-1.9.0-linux-x86_64.tar.gz \
+  dist/vistora-native-2.0.0-linux-x86_64.tar.gz \
   --channel native --platform linux --ldd-file "$tmp/ldd.txt"
 ```
 
@@ -164,7 +164,7 @@ This section records what each archive contains and what it links. It is not leg
 ### Project and direct components
 
 - The playr workspace and VISTORA use the MIT license. See `LICENSE`, Copyright (c) 2026 playr contributors.
-- `THIRD_PARTY_NOTICES.md` lists direct Rust dependencies for `playr` 1.9.0 and `vistora` 1.9.0 with resolved versions and SPDX license identifiers from `cargo metadata --locked --all-features --format-version 1`. The table records MIT, Apache-2.0, and combinations such as `MIT OR Apache-2.0`, `Apache-2.0 OR MIT`, and `Apache-2.0 OR ISC OR MIT`. `librqbit` 9.0.1 and `gpui-fast-wgpu` 0.1.22 are Apache-2.0. `gpui-kit` 0.13.0 and `gpui-webview` 0.13.0 are Apache-2.0.
+- `THIRD_PARTY_NOTICES.md` lists direct Rust dependencies for `playr` 2.0.0 and `vistora` 2.0.0 with resolved versions and SPDX license identifiers from `cargo metadata --locked --all-features --format-version 1`. The table records MIT, Apache-2.0, and combinations such as `MIT OR Apache-2.0`, `Apache-2.0 OR MIT`, and `Apache-2.0 OR ISC OR MIT`. `librqbit` 9.0.1 and `gpui-fast-wgpu` 0.1.22 are Apache-2.0. `gpui-kit` 0.13.0 and `gpui-webview` 0.13.0 are Apache-2.0.
 - `THIRD_PARTY_NOTICES.md` also includes a generated table of every non-workspace crate in the resolved `Cargo.lock` graph, with crate name, version, and license identifier from `cargo metadata --locked --all-features --format-version 1`. `scripts/generate_third_party_notices.py` writes the table, and CI runs `python3 scripts/generate_third_party_notices.py --check` to detect drift. The table covers optional and platform-specific packages in the lock graph, so it is not a per-archive inventory.
 - Vendored hls.js 1.5.13 is Apache-2.0. The asset is `crates/vistora/assets/vendor/hls/hls.min.js`. Its repository license text is `crates/vistora/assets/vendor/hls/LICENSE`. Release archives ship it as `licenses/hls.js-LICENSE.txt` and ship the full Apache-2.0 text at `licenses/Apache-2.0.txt`. Provenance and checksums are in `crates/vistora/assets/vendor/hls/PROVENANCE.md`. hls.js is embedded in the VISTORA binary as an asset.
 - Bundled fonts `crates/vistora/assets/fonts/Fraunces.ttf` and `Manrope.ttf` use the SIL Open Font License 1.1 (`SIL OFL 1.1`). Their license texts are repository `licenses/Fraunces-OFL.txt` and `licenses/Manrope-OFL.txt`. Release archives ship both files under `licenses/`. They are embedded in the binary with `include_bytes!`.

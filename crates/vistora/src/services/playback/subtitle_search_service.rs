@@ -15,7 +15,7 @@ pub(crate) const OPENSUBTITLES_URL_ENV: &str = "PLAYR_VISTORA_OPENSUBTITLES_URL"
 pub(crate) const OPENSUBTITLES_KEY_ENV: &str = "PLAYR_VISTORA_OPENSUBTITLES_KEY";
 pub(crate) const DEFAULT_OPENSUBTITLES_BASE_URL: &str = "https://api.opensubtitles.com";
 
-const USER_AGENT: &str = "Vistora/1.9.0 (https://github.com/SupremeGard/playr)";
+const USER_AGENT: &str = "Vistora/2.0.0 (https://github.com/SupremeGard/playr)";
 const HASH_CHUNK_BYTES: u64 = 64 * 1024;
 const HASH_CHUNK_LEN: usize = 64 * 1024;
 const MIN_HASH_FILE_BYTES: u64 = HASH_CHUNK_BYTES * 2;

@@ -539,7 +539,7 @@ Steps:
    `cargo install --path crates/playr --locked --root "$VISTORA_VERIFY_ROOT/install"`
    then `"$VISTORA_VERIFY_ROOT/install/bin/playr" --version` (Windows `playr.exe`).
 3. VISTORA archive check (where an archive is built):
-   `python3 scripts/package-vistora.py archive --platform <linux|macos|windows> --channel <webview|native> --version 1.9.0 --binary <path> --out-dir <dir>` (native macOS/Windows require `--runtime-lib` per docs/PACKAGING.md), then
+   `python3 scripts/package-vistora.py archive --platform <linux|macos|windows> --channel <webview|native> --version 2.0.0 --binary <path> --out-dir <dir>` (native macOS/Windows require `--runtime-lib` per docs/PACKAGING.md), then
    `python3 scripts/verify-vistora-archive.py <archive> --channel <channel> --platform <platform>`.
    On Linux extract and confirm `ldd <binary>` has no `libmpv` line; verify the `.sha256`
    sidecar with the platform hash command.

@@ -24,7 +24,7 @@ use download::resolve_redirect;
 use download::test_fetch_hook;
 use download::{can_fetch, download, moderation_blocks};
 
-const ARTWORK_USER_AGENT: &str = "Vistora/1.9.0 (https://github.com/SupremeGard/playr)";
+const ARTWORK_USER_AGENT: &str = "Vistora/2.0.0 (https://github.com/SupremeGard/playr)";
 
 const MAX_ARTWORK_BYTES: u64 = 25 * 1024 * 1024;
 

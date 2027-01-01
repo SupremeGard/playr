@@ -46,7 +46,7 @@ required-features = ["vistora-tests"]
 workspace = true
 
 [dependencies]
-playr = { version = "1.9.0", path = "../playr", features = ["frontend-api"] }
+playr = { version = "2.0.0", path = "../playr", features = ["frontend-api"] }
 gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-fast", "component", "assets", "x11", "web-threads"] }
 gpui-webview = { version = "=0.13.0", default-features = false, features = ["gpui-fast"] }
 gpui-fast-wgpu = { version = "=0.1.22", optional = true }

@@ -87,7 +87,7 @@ fn parse_wikipedia_image(value: &Value) -> Option<String> {
 }
 
 fn get_wikipedia_json(url: &str) -> Option<Value> {
-    const WIKIPEDIA_USER_AGENT: &str = "Vistora/1.9.0 (https://github.com/SupremeGard/playr)";
+    const WIKIPEDIA_USER_AGENT: &str = "Vistora/2.0.0 (https://github.com/SupremeGard/playr)";
     let mut response = match shared_agent()
         .get(url)
         .header("User-Agent", WIKIPEDIA_USER_AGENT)

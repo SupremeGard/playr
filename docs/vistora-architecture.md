@@ -1099,7 +1099,7 @@ independent CI timing and failure signals for the focused traces.
   `gpui-pre` engine in the resolved graph; `gpui-pre-*` utility and macro
   crates remain through the `gpui-kit` facade and shared crates. It
   depends on the core crate as
-  `playr = { version = "1.9.0", path = "../playr", features = ["frontend-api"] }`;
+  `playr = { version = "2.0.0", path = "../playr", features = ["frontend-api"] }`;
   the `crates/playr` manifest has no GPUI/WebView/PIN dependencies.
   `[patch.crates-io]` maps `zed-xim 0.4.0-zed` (MIT, the XIM client used by
   GPUI Fast) to `vendor/zed-xim`, which differs by masking the XCB

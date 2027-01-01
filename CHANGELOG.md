@@ -7,6 +7,8 @@ API breaks explicitly.
 
 ## [Unreleased]
 
+## [2.0.0] - 2027-01-01
+
 ### Changed
 
 - Updated direct Linux `zbus` 5.19.2 -> 5.19.3 and transitive `zbus`

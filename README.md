@@ -4,7 +4,7 @@ playr turns a web page, stream URL, magnet link, local media file, or film title
 into something your player can open. It ships as a small CLI and Rust library in
 `crates/playr`. VISTORA is the GPUI desktop media center in `crates/vistora`.
 
-Version 1.9.0 · Rust 2024 (MSRV 1.100) · MIT licensed
+Version 2.0.0 · Rust 2024 (MSRV 1.100) · MIT licensed
 
 ```console
 $ playr "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
@@ -240,7 +240,7 @@ builds prefer Wayland when available.
 ```bash
 cargo install --path crates/playr --locked
 # verified with --root /tmp/opencode/stage5/install-root:
-#   /tmp/.../bin/playr --version -> playr 1.9.0
+#   /tmp/.../bin/playr --version -> playr 2.0.0
 ```
 
 **VISTORA from source:**

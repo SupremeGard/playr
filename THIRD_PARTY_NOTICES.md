@@ -6,7 +6,7 @@ This file records the project license, direct and transitive Rust dependencies, 
 
 ## Direct Rust dependencies
 
-### vistora 1.9.0
+### vistora 2.0.0
 
 | Component | Version | License | Notes |
 | --- | --- | --- | --- |
@@ -29,9 +29,9 @@ This file records the project license, direct and transitive Rust dependencies, 
 | wayland-protocols | 0.32.12 | MIT | optional, enabled by `native-player` |
 | wry | 0.57.4 | Apache-2.0 OR MIT | |
 
-The `vistora` crate also depends on the workspace crate `playr` 1.9.0 under MIT.
+The `vistora` crate also depends on the workspace crate `playr` 2.0.0 under MIT.
 
-### playr 1.9.0
+### playr 2.0.0
 
 | Component | Version | License | Notes |
 | --- | --- | --- | --- |
