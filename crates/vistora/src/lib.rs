@@ -6,6 +6,13 @@
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
+#![cfg_attr(
+    all(test, target_os = "macos"),
+    allow(
+        linker_messages,
+        reason = "ld64 warns when the vistora-tests __eh_frame exceeds its 16MB compact-unwind offset limit; DWARF unwinding still works and -no_compact_unwind breaks panics"
+    )
+)]
 #![expect(
     clippy::needless_pass_by_value,
     reason = "vistora handlers are Rc<dyn Fn(..)> values cloned into GPUI element closures (e.g. the on_click move closures in sidebar/filter_bar), so they are taken by value into 'static captures; a borrowed &Rc would tie those closures to the shell's lifetime"

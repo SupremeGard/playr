@@ -2,6 +2,13 @@
     clippy::significant_drop_tightening,
     reason = "each Fixture owns the serialization guard, temp dirs, and env snapshot until the test body ends"
 )]
+#![cfg_attr(
+    all(test, target_os = "macos"),
+    allow(
+        linker_messages,
+        reason = "ld64 warns when the vistora-tests __eh_frame exceeds its 16MB compact-unwind offset limit; DWARF unwinding still works and -no_compact_unwind breaks panics"
+    )
+)]
 
 //! Isolated headless VISTORA UI integration coverage grouped by feature.
 //!
