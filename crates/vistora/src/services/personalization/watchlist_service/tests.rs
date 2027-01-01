@@ -1,5 +1,6 @@
 use std::fs;
 
+#[cfg(unix)]
 use super::super::super::error::ServiceError;
 use super::super::super::{StateHomeGuard, corrupt_backups};
 use super::*;

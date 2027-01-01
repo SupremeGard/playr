@@ -71,7 +71,7 @@ pub(super) fn run_child_with_cancel(
     run_spawned_with_cancel(child, policy, stderr_mode, is_cancelled)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn run_spawned(
     child: Child,
     policy: WaitPolicy,

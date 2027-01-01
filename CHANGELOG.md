@@ -9,6 +9,11 @@ API breaks explicitly.
 
 ### Changed
 
+- Updated direct Linux `zbus` 5.19.2 -> 5.19.3 and transitive `zbus`
+  6.10.0 -> 6.12.0, with matching `zbus_macros` 5.19.3 and 6.12.0 and
+  supporting crates `zbus_utils` 6.2.1 -> 6.3.0, `zocket` 0.2.1 -> 0.3.0,
+  and `zruntime` 0.3.0 -> 0.3.1, covering RUSTSEC-2026-0752 (zbus service
+  object-tree deadlock).
 - Split the workspace into `crates/playr` (CLI and core library) and
   `crates/vistora` (desktop crate and `vistora` binary); the root manifest
   is now workspace-only. Behavior, binary name, app identity, state paths,

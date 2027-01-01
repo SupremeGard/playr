@@ -99,10 +99,11 @@ mod platform {
     }
 
     impl PlatformAwake {
-        pub(crate) fn new() -> Self {
+        pub(crate) const fn new() -> Self {
             Self {
+                connection: None,
+                service: None,
                 disabled: !OS_INTEGRATION_ENABLED,
-                ..Self::default()
             }
         }
 
@@ -212,9 +213,9 @@ mod platform {
     const UTF8_ENCODING: u32 = 0x0800_0100;
     const ASSERTION_LEVEL_ON: u32 = 255;
 
+    #[expect(unsafe_code, reason = "IOKit display-sleep assertion FFI")]
     #[link(name = "IOKit", kind = "framework")]
     unsafe extern "C" {
-        static kIOPMAssertionTypeNoDisplaySleep: *const c_void;
         fn IOPMAssertionCreateWithName(
             assertion_type: *const c_void,
             assertion_level: u32,
@@ -224,6 +225,7 @@ mod platform {
         fn IOPMAssertionRelease(assertion_id: u32) -> i32;
     }
 
+    #[expect(unsafe_code, reason = "CoreFoundation string FFI")]
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFStringCreateWithCString(
@@ -240,7 +242,7 @@ mod platform {
     }
 
     impl PlatformAwake {
-        pub(crate) fn new() -> Self {
+        pub(crate) const fn new() -> Self {
             Self {
                 disabled: !OS_INTEGRATION_ENABLED,
             }
@@ -252,28 +254,47 @@ mod platform {
         let Ok(text) = std::ffi::CString::new(reason) else {
             return None;
         };
+        // SAFETY: `c"NoDisplaySleepAssertion"` is a live NUL-terminated C string for this
+        // call; a null allocator selects CoreFoundation's default, and the result is
+        // null-checked.
+        let assertion_type = unsafe {
+            CFStringCreateWithCString(
+                std::ptr::null(),
+                c"NoDisplaySleepAssertion".as_ptr(),
+                UTF8_ENCODING,
+            )
+        };
+        if assertion_type.is_null() {
+            return None;
+        }
         // SAFETY: `text` is a live NUL-terminated CString for this call; a null
         // allocator selects CoreFoundation's default, and the result is null-checked.
         let name =
             unsafe { CFStringCreateWithCString(std::ptr::null(), text.as_ptr(), UTF8_ENCODING) };
         if name.is_null() {
+            // SAFETY: `assertion_type` is a non-null CFString from CFStringCreateWithCString
+            // (Create rule) and is released here because the assertion is not created.
+            unsafe { CFRelease(assertion_type) };
             return None;
         }
         let mut assertion_id = 0_u32;
-        // SAFETY: `name` is a non-null CFString returned by CFStringCreateWithCString and
-        // not yet released; `assertion_id` is a valid out-pointer; the IOKit assertion
-        // type is a static CFStringRef provided by the linked framework.
+        // SAFETY: `name` and `assertion_type` are non-null CFString refs returned by
+        // CFStringCreateWithCString and not yet released; `assertion_id` is a valid
+        // out-pointer.
         let status = unsafe {
             IOPMAssertionCreateWithName(
-                kIOPMAssertionTypeNoDisplaySleep,
+                assertion_type,
                 ASSERTION_LEVEL_ON,
                 name,
-                &mut assertion_id,
+                &raw mut assertion_id,
             )
         };
         // SAFETY: `name` is an owned non-null CFString from CFStringCreateWithCString
         // (Create rule) and this is its single CFRelease.
         unsafe { CFRelease(name) };
+        // SAFETY: `assertion_type` is an owned non-null CFString from
+        // CFStringCreateWithCString (Create rule) and this is its single CFRelease.
+        unsafe { CFRelease(assertion_type) };
         (status == 0).then_some(assertion_id)
     }
 
@@ -308,6 +329,7 @@ mod platform {
     const ES_DISPLAY_REQUIRED: u32 = 0x0000_0002;
     const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
 
+    #[expect(unsafe_code, reason = "SetThreadExecutionState display-awake FFI")]
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn SetThreadExecutionState(flags: u32) -> u32;
@@ -319,7 +341,7 @@ mod platform {
     }
 
     impl PlatformAwake {
-        pub(crate) fn new() -> Self {
+        pub(crate) const fn new() -> Self {
             Self {
                 disabled: !OS_INTEGRATION_ENABLED,
             }
@@ -371,7 +393,7 @@ mod platform {
 
 pub(crate) use platform::PlatformAwake;
 
-pub(crate) fn new_platform_controller() -> PlatformPlaybackAwake {
+pub(crate) const fn new_platform_controller() -> PlatformPlaybackAwake {
     PlaybackAwakeController::new(PlatformAwake::new())
 }
 

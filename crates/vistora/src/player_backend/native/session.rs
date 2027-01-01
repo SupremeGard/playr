@@ -41,6 +41,7 @@ const MPV_END_FILE_REASON_EOF: i32 = 0;
 const MPV_END_FILE_REASON_ERROR: i32 = 4;
 const DEFAULT_SUBTITLE_MARGIN_Y: i64 = 34;
 const MAX_CONTROLS_INSET_PX: f32 = 600.0;
+pub(crate) const SECONDARY_SUB_SCALE_PROPERTY: &str = "secondary-sub-scale";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NativeFailure {
@@ -342,9 +343,25 @@ pub(crate) fn subtitle_style_properties(style: &SubtitleStyle) -> Vec<(&'static 
         ("sub-ass-override", ass_override.to_string()),
         ("sub-codepage", codepage),
         ("embeddedfonts", embedded_fonts.to_string()),
-        ("secondary-sub-scale", scale.to_string()),
+        (SECONDARY_SUB_SCALE_PROPERTY, scale.to_string()),
         ("secondary-sub-ass-override", ass_override.to_string()),
     ]
+}
+
+pub(crate) fn supports_secondary_sub_scale(mpv: &Mpv) -> bool {
+    mpv.get_property_string(SECONDARY_SUB_SCALE_PROPERTY)
+        .is_some()
+}
+
+pub(crate) fn subtitle_style_properties_for_mpv(
+    mpv: &Mpv,
+    style: &SubtitleStyle,
+) -> Vec<(&'static str, String)> {
+    let mut properties = subtitle_style_properties(style);
+    if !supports_secondary_sub_scale(mpv) {
+        properties.retain(|(name, _)| *name != SECONDARY_SUB_SCALE_PROPERTY);
+    }
+    properties
 }
 
 #[expect(
@@ -528,6 +545,13 @@ pub(crate) struct SessionHandle {
     capture_cancel: Arc<AtomicBool>,
     fatal: Arc<FatalSlot>,
     worker: Option<JoinHandle<()>>,
+    #[cfg_attr(
+        all(not(target_os = "linux"), not(test)),
+        expect(
+            dead_code,
+            reason = "Wayland GPU startup waits for the native session to report ready"
+        )
+    )]
     startup: Option<Receiver<Result<(), String>>>,
 }
 
@@ -562,6 +586,13 @@ impl SessionHandle {
         })
     }
 
+    #[cfg_attr(
+        all(not(target_os = "linux"), not(test)),
+        expect(
+            dead_code,
+            reason = "Wayland GPU startup waits for the native session to report ready"
+        )
+    )]
     pub(crate) fn wait_started(&mut self, timeout: Duration) -> Result<(), String> {
         let startup = self
             .startup
@@ -611,6 +642,8 @@ impl Drop for SessionHandle {
 }
 
 fn configure_mpv(mpv: &Mpv, decode_mode: DecodeMode) -> Result<(), String> {
+    #[cfg(test)]
+    mpv.set_option("ao", "null")?;
     for (name, value) in [
         ("config", "no"),
         ("terminal", "no"),

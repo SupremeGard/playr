@@ -1,3 +1,4 @@
+#[cfg(any(target_os = "linux", test))]
 use std::path::Path;
 
 use crate::error::{Error, Result};
@@ -64,6 +65,7 @@ pub struct VpnGateStatus {
 }
 
 impl VpnGateStatus {
+    #[cfg(any(target_os = "linux", target_os = "windows", test))]
     fn disconnected(failure: String, interface_up: bool, egress_interfaces: Vec<String>) -> Self {
         Self::disconnected_with(failure, interface_up, egress_interfaces, false)
     }
@@ -511,11 +513,13 @@ mod test_override {
     }
 
     /// Thread-scoped handle that installs a test gate override on another thread.
+    #[cfg(unix)]
     #[derive(Clone)]
     pub(crate) struct TestVpnThread {
         status: Arc<Mutex<VpnGateStatus>>,
     }
 
+    #[cfg(unix)]
     impl TestVpnThread {
         pub(crate) fn enter(&self) {
             ACTIVE.with(|active| {
@@ -537,6 +541,7 @@ mod test_override {
             }
         }
 
+        #[cfg(unix)]
         pub(crate) fn thread(&self) -> TestVpnThread {
             TestVpnThread {
                 status: Arc::clone(&self.status),

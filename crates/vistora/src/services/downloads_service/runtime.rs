@@ -92,6 +92,26 @@ struct RuntimeShared {
     deferred: Arc<DeferredWakers>,
 }
 
+impl RuntimeShared {
+    fn lock_running(&self) -> Option<MutexGuard<'_, RuntimeState>> {
+        let state = self.state.lock().expect("download runtime lock poisoned");
+        if state.shutting_down {
+            return None;
+        }
+        Some(state)
+    }
+
+    fn active_torrent_bytes(&self, id: &str) -> Option<Vec<u8>> {
+        let state = self.state.lock().expect("download runtime lock poisoned");
+        state.active.get(id)?.torrent_bytes()
+    }
+
+    fn share_torrent_bytes(&self, id: &str) -> Option<Vec<u8>> {
+        let state = self.state.lock().expect("download runtime lock poisoned");
+        state.shares.get(id).map(ShareHandle::torrent_bytes)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PendingStart {
     token: u64,
@@ -131,26 +151,6 @@ impl RuntimeState {
     }
 }
 
-impl RuntimeShared {
-    fn lock_running(&self) -> Option<MutexGuard<'_, RuntimeState>> {
-        let state = self.state.lock().expect("download runtime lock poisoned");
-        if state.shutting_down {
-            return None;
-        }
-        Some(state)
-    }
-
-    fn active_torrent_bytes(&self, id: &str) -> Option<Vec<u8>> {
-        let state = self.state.lock().expect("download runtime lock poisoned");
-        state.active.get(id)?.torrent_bytes()
-    }
-
-    fn share_torrent_bytes(&self, id: &str) -> Option<Vec<u8>> {
-        let state = self.state.lock().expect("download runtime lock poisoned");
-        state.shares.get(id).map(ShareHandle::torrent_bytes)
-    }
-}
-
 struct RuntimeInner {
     shared: Arc<RuntimeShared>,
     #[cfg(not(all(test, feature = "vistora-tests")))]
@@ -158,23 +158,18 @@ struct RuntimeInner {
     #[cfg(all(test, feature = "vistora-tests"))]
     sender: Option<Sender<WorkerCommand>>,
     #[cfg(all(test, feature = "vistora-tests"))]
-    worker: Option<thread::JoinHandle<()>>,
-    #[cfg(all(test, feature = "vistora-tests"))]
-    fallback_threads: Mutex<Vec<thread::JoinHandle<()>>>,
+    threads: Mutex<Vec<thread::JoinHandle<()>>>,
 }
 
 impl RuntimeInner {
     const fn sender(&self) -> &Sender<WorkerCommand> {
         #[cfg(all(test, feature = "vistora-tests"))]
-        {
-            match &self.sender {
-                Some(sender) => sender,
-                None => panic!("download runtime sender present"),
-            }
-        }
+        let sender = self.sender.as_ref();
         #[cfg(not(all(test, feature = "vistora-tests")))]
-        {
-            &self.sender
+        let sender = Some(&self.sender);
+        match sender {
+            Some(sender) => sender,
+            None => panic!("download runtime sender present"),
         }
     }
 }
@@ -183,22 +178,16 @@ impl RuntimeInner {
 impl Drop for RuntimeInner {
     fn drop(&mut self) {
         drop(self.sender.take());
-        let current = thread::current().id();
-        if let Some(worker) = self.worker.take()
-            && worker.thread().id() != current
-        {
-            let _ = worker.join();
-        }
-        let fallback_threads = {
+        let threads = {
             let mut threads = self
-                .fallback_threads
+                .threads
                 .lock()
-                .expect("download runtime fallback thread lock poisoned");
+                .expect("download runtime thread handles lock poisoned");
             std::mem::take(&mut *threads)
         };
-        for fallback in fallback_threads {
-            if fallback.thread().id() != current {
-                let _ = fallback.join();
+        for handle in threads {
+            if handle.thread().id() != thread::current().id() {
+                let _ = handle.join();
             }
         }
         self.shared.deferred.wake_all();
@@ -420,7 +409,7 @@ impl DownloadRuntime {
         #[cfg(not(all(test, feature = "vistora-tests")))]
         drop(worker);
         #[cfg(all(test, feature = "vistora-tests"))]
-        let worker = Some(worker);
+        let threads = Mutex::new(vec![worker]);
         Self {
             inner: Arc::new(RuntimeInner {
                 shared,
@@ -429,9 +418,7 @@ impl DownloadRuntime {
                 #[cfg(all(test, feature = "vistora-tests"))]
                 sender: Some(sender),
                 #[cfg(all(test, feature = "vistora-tests"))]
-                worker,
-                #[cfg(all(test, feature = "vistora-tests"))]
-                fallback_threads: Mutex::new(Vec::new()),
+                threads,
             }),
         }
     }
@@ -465,9 +452,9 @@ impl DownloadRuntime {
             .is_ok_and(|handle| {
                 #[cfg(all(test, feature = "vistora-tests"))]
                 self.inner
-                    .fallback_threads
+                    .threads
                     .lock()
-                    .expect("download runtime fallback thread lock poisoned")
+                    .expect("download runtime thread handles lock poisoned")
                     .push(handle);
                 #[cfg(not(all(test, feature = "vistora-tests")))]
                 drop(handle);

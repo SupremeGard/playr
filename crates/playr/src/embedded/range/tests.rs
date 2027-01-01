@@ -194,27 +194,52 @@ fn constant_time_eq_matches_equality() {
 }
 
 #[cfg(feature = "embedded-torrent")]
-fn wait_for(mut condition: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+fn wait_for(label: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
     while !condition() {
-        assert!(
-            Instant::now() < deadline,
-            "condition not met before deadline"
-        );
+        assert!(Instant::now() < deadline, "{label} not met before deadline");
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(feature = "embedded-torrent")]
+fn wait_for_client_close(stream: &mut TcpStream, shutdown: &AtomicBool) {
+    use std::io::Read as _;
+
+    stream
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .expect("set test stream read timeout");
+    let mut byte = [0u8; 1];
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        match stream.read(&mut byte) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return,
+        }
     }
 }
 
 #[cfg(feature = "embedded-torrent")]
 fn spawn_test_server<F>(handler: F) -> (RangeServer, SocketAddr, Arc<AtomicBool>)
 where
-    F: Fn(TcpStream) + Send + Sync + 'static,
+    F: Fn(TcpStream, Arc<AtomicBool>) + Send + Sync + 'static,
 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
     let addr = listener.local_addr().expect("test listener addr");
     let shutdown = Arc::new(AtomicBool::new(false));
-    let server = RangeServer::spawn_with_handler(listener, Arc::clone(&shutdown), handler)
-        .expect("spawn test range server");
+    let handler_shutdown = Arc::clone(&shutdown);
+    let server = RangeServer::spawn_with_handler(listener, Arc::clone(&shutdown), move |stream| {
+        handler(stream, Arc::clone(&handler_shutdown));
+    })
+    .expect("spawn test range server");
     (server, addr, shutdown)
 }
 
@@ -227,16 +252,17 @@ fn range_server_caps_connections_and_rejects_excess_without_spawning_workers() {
     let exited = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let handler_entered = Arc::clone(&entered);
     let handler_exited = Arc::clone(&exited);
-    let (mut server, addr, _shutdown) = spawn_test_server(move |mut stream| {
+    let (mut server, addr, _shutdown) = spawn_test_server(move |mut stream, shutdown| {
         handler_entered.fetch_add(1, Ordering::AcqRel);
-        let mut byte = [0u8; 1];
-        let _ = stream.read(&mut byte);
+        wait_for_client_close(&mut stream, &shutdown);
         handler_exited.fetch_add(1, Ordering::AcqRel);
     });
     let mut clients: Vec<TcpStream> = (0..MAX_CONCURRENT_CONNECTIONS)
         .map(|_| TcpStream::connect(addr).expect("connect within cap"))
         .collect();
-    wait_for(|| entered.load(Ordering::Acquire) == MAX_CONCURRENT_CONNECTIONS);
+    wait_for("initial range workers enter", || {
+        entered.load(Ordering::Acquire) == MAX_CONCURRENT_CONNECTIONS
+    });
 
     let mut excess = TcpStream::connect(addr).expect("connect excess");
     excess
@@ -258,9 +284,16 @@ fn range_server_caps_connections_and_rejects_excess_without_spawning_workers() {
     assert_eq!(entered.load(Ordering::Acquire), MAX_CONCURRENT_CONNECTIONS);
 
     clients.pop();
-    wait_for(|| exited.load(Ordering::Acquire) >= 1);
+    wait_for("range worker exits after client close", || {
+        exited.load(Ordering::Acquire) >= 1
+    });
+    wait_for("range worker releases its slot", || {
+        server.active_connections() < MAX_CONCURRENT_CONNECTIONS
+    });
     let _replacement = TcpStream::connect(addr).expect("connect replacement");
-    wait_for(|| entered.load(Ordering::Acquire) == MAX_CONCURRENT_CONNECTIONS + 1);
+    wait_for("replacement range worker enters", || {
+        entered.load(Ordering::Acquire) == MAX_CONCURRENT_CONNECTIONS + 1
+    });
     assert_eq!(
         entered.load(Ordering::Acquire),
         MAX_CONCURRENT_CONNECTIONS + 1
@@ -362,20 +395,19 @@ fn non_reading_client_cannot_pin_blocked_socket_writes() {
 #[cfg(feature = "embedded-torrent")]
 #[test]
 fn range_server_stop_wakes_accept_and_cancels_active_worker() {
-    use std::io::Read as _;
-
     let entered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let finished = Arc::new(AtomicBool::new(false));
     let handler_entered = Arc::clone(&entered);
     let handler_finished = Arc::clone(&finished);
-    let (mut server, addr, _shutdown) = spawn_test_server(move |mut stream| {
+    let (mut server, addr, _shutdown) = spawn_test_server(move |mut stream, shutdown| {
         handler_entered.fetch_add(1, Ordering::AcqRel);
-        let mut byte = [0u8; 1];
-        let _ = stream.read(&mut byte);
+        wait_for_client_close(&mut stream, &shutdown);
         handler_finished.store(true, Ordering::Release);
     });
     let _client = TcpStream::connect(addr).expect("connect active client");
-    wait_for(|| entered.load(Ordering::Acquire) == 1);
+    wait_for("active range worker enters", || {
+        entered.load(Ordering::Acquire) == 1
+    });
     assert!(!server.listener_closed());
     let started = Instant::now();
     server.stop();
@@ -397,7 +429,7 @@ fn range_server_stop_reports_listener_drop_with_unrelated_listener_live() {
     let unrelated_addr = unrelated.local_addr().expect("unrelated addr");
     let unrelated_client = TcpStream::connect(unrelated_addr).expect("connect unrelated client");
     let (unrelated_stream, _) = unrelated.accept().expect("accept unrelated client");
-    let (mut server, addr, _shutdown) = spawn_test_server(move |_stream| {});
+    let (mut server, addr, _shutdown) = spawn_test_server(move |_stream, _shutdown| {});
     let _client = TcpStream::connect(addr).expect("connect server client");
     server.stop();
     assert!(

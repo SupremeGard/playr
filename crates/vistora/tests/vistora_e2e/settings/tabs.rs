@@ -4,7 +4,7 @@ use gpui_kit::{AppContext as _, ElementId, Role, TestAppContext, Window};
 use crate::harness::fixture::Fixture;
 use crate::harness::support::{
     input_value, open_settings_from_menu, open_shell_window, scroll_until_visible_loose,
-    text_input_with_value,
+    select_all_shortcut, text_input_with_value,
 };
 
 use super::click_settings_tab;
@@ -199,7 +199,7 @@ fn settings_tabs_preserve_unsaved_edits_and_save_across_tabs(cx: &mut TestAppCon
         let player_id = text_input_with_value(window, "vlc");
         scroll_until_visible_loose(window, cx, &player_id);
         window.click(player_id.clone(), cx);
-        window.press("ctrl-a", cx);
+        window.press(select_all_shortcut(), cx);
         window.input("mpv", cx);
         window.render_frame(cx);
         assert_eq!(input_value(window, &player_id).as_deref(), Some("mpv"));

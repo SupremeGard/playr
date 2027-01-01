@@ -6,6 +6,13 @@
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
+#![cfg_attr(
+    all(test, target_os = "macos"),
+    allow(
+        linker_messages,
+        reason = "ld64 warns when the vistora-tests __eh_frame exceeds its 16MB compact-unwind offset limit; DWARF unwinding still works and -no_compact_unwind breaks panics"
+    )
+)]
 #![expect(
     clippy::needless_pass_by_value,
     reason = "vistora handlers are Rc<dyn Fn(..)> values cloned into GPUI element closures (e.g. the on_click move closures in sidebar/filter_bar), so they are taken by value into 'static captures; a borrowed &Rc would tie those closures to the shell's lifetime"
@@ -94,10 +101,11 @@ pub mod test_api {
         super::services::metadata_service::api_key_disk_loads()
     }
 
-    /// Live loopback media proxy sessions owned by the current test process.
+    /// Live loopback media proxy sessions owned by the current test process
+    /// after pending session reapers settle.
     #[must_use]
     pub fn test_live_range_proxy_sessions() -> usize {
-        super::services::range_proxy::live_session_count()
+        super::services::range_proxy::wait_for_live_sessions_settled()
     }
 
     /// Wait until at most `max_live` loopback media proxy sessions remain live.
@@ -254,9 +262,12 @@ fn main_window_options() -> WindowOptions {
 }
 
 /// Launch the VISTORA window. Blocks until the app quits (the GPUI event loop).
-#[expect(
-    unsafe_code,
-    reason = "edition 2024 makes env::set_var unsafe; it is set once on the main thread before launch, before any other thread exists"
+#[cfg_attr(
+    any(target_os = "linux", target_os = "freebsd"),
+    expect(
+        unsafe_code,
+        reason = "edition 2024 makes env::set_var unsafe; it is set once on the main thread before launch, before any other thread exists"
+    )
 )]
 pub fn run() {
     init_logging();

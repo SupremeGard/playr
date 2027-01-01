@@ -4,6 +4,13 @@
 //! background worker, surfacing remux failures or the local-MP4 open path
 //! rather than the old `(mkv)` container fallback.
 #![cfg(feature = "vistora-tests")]
+#![cfg_attr(
+    all(test, target_os = "macos"),
+    allow(
+        linker_messages,
+        reason = "ld64 warns when the vistora-tests __eh_frame exceeds its 16MB compact-unwind offset limit; DWARF unwinding still works and -no_compact_unwind breaks panics"
+    )
+)]
 
 use std::path::Path;
 

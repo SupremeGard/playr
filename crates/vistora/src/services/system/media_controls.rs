@@ -1,12 +1,19 @@
 use std::fmt;
 
-use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use futures_channel::mpsc::UnboundedReceiver;
+#[cfg(target_os = "linux")]
+use futures_channel::mpsc::UnboundedSender;
 
+#[cfg(target_os = "linux")]
 use super::playback_awake::OS_INTEGRATION_ENABLED;
 
+#[cfg(target_os = "linux")]
 pub(crate) const MPRIS_BUS_NAME: &str = "org.mpris.MediaPlayer2.vistora";
+#[cfg(target_os = "linux")]
 pub(crate) const MPRIS_OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
+#[cfg(target_os = "linux")]
 pub(crate) const MPRIS_PLAYER_INTERFACE: &str = "org.mpris.MediaPlayer2.Player";
+#[cfg(any(target_os = "linux", test))]
 pub(crate) const MPRIS_TRACK_ID: &str = "/com/vistora/MediaPlayer2/Track/1";
 
 const MIN_RATE: f64 = 0.25;
@@ -23,6 +30,7 @@ pub(crate) enum MediaPlaybackStatus {
 }
 
 impl MediaPlaybackStatus {
+    #[cfg(any(target_os = "linux", test))]
     pub(crate) const fn as_mpris_str(self) -> &'static str {
         match self {
             Self::Stopped => "Stopped",
@@ -158,6 +166,7 @@ impl MediaControlSnapshot {
         }
     }
 
+    #[cfg(any(target_os = "linux", test))]
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
@@ -186,6 +195,7 @@ impl MediaControlSnapshot {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum MprisValue {
     String(String),
@@ -196,6 +206,7 @@ pub(crate) enum MprisValue {
     StringList(Vec<String>),
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn metadata_entries(snapshot: &MediaControlSnapshot) -> Vec<(&'static str, MprisValue)> {
     if !snapshot.active || snapshot.metadata.is_empty() {
         return Vec::new();
@@ -228,6 +239,7 @@ pub(crate) fn metadata_entries(snapshot: &MediaControlSnapshot) -> Vec<(&'static
     entries
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn mpris_property(snapshot: &MediaControlSnapshot, name: &str) -> Option<MprisValue> {
     let value = match name {
         "PlaybackStatus" => MprisValue::String(snapshot.status.as_mpris_str().to_string()),
@@ -284,6 +296,13 @@ pub(crate) fn changed_properties(
     changed
 }
 
+#[cfg_attr(
+    all(not(target_os = "linux"), not(test)),
+    expect(
+        dead_code,
+        reason = "MPRIS service is the only production constructor of remote commands"
+    )
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MediaRemoteCommand {
     PlayPause,

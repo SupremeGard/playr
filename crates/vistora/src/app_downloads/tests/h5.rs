@@ -1,6 +1,9 @@
+#[cfg(unix)]
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+#[cfg(unix)]
+use std::sync::MutexGuard;
+use std::sync::{Arc, Condvar, Mutex};
 
 use gpui_kit::AppContext as _;
 use gpui_kit::TestAppContext;
@@ -15,9 +18,12 @@ use crate::services::downloads_service::test_support::{
     fake_share_handle_with_protection,
 };
 use crate::services::downloads_service::{
-    self, DownloadKind, DownloadOrigin, DownloadRuntime, DownloadStatus, EngineDownloadState,
-    ShareProgress, ShareState, TorrentSessionMeta, VpnProtection,
+    self, DownloadRuntime, DownloadStatus, ShareProgress, ShareState, TorrentSessionMeta,
+    VpnProtection,
 };
+#[cfg(unix)]
+use crate::services::downloads_service::{DownloadKind, DownloadOrigin, EngineDownloadState};
+#[cfg(unix)]
 use crate::services::visibility_service::{Visibility, VisibilityPolicy};
 use crate::services::{MediaKind, MediaRef};
 use crate::state::downloads_state::{ExportDialog, ExportTarget, RemoveConfirm};
@@ -30,13 +36,16 @@ use super::{
 
 const MAGNET_BAD: &str = "magnet:?xt=urn:btih:bad";
 
+#[cfg(unix)]
 static LINK_ADMIN_ENV_LOCK: Mutex<()> = Mutex::new(());
 
+#[cfg(unix)]
 struct LinkAdminEnvGuard {
     _lock: MutexGuard<'static, ()>,
     previous: Option<OsString>,
 }
 
+#[cfg(unix)]
 impl LinkAdminEnvGuard {
     #[expect(
         unsafe_code,
@@ -58,6 +67,7 @@ impl LinkAdminEnvGuard {
     }
 }
 
+#[cfg(unix)]
 impl Drop for LinkAdminEnvGuard {
     #[expect(
         unsafe_code,

@@ -26,6 +26,7 @@ use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use std::sync::atomic::AtomicU64;
 use std::sync::mpsc;
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use gpui_kit::{AnyElement, App, AppContext as _, Entity, IntoElement as _, Window};
@@ -42,10 +43,10 @@ use super::{
     PresentationMode, ProgressiveSourceLoad, ProgressiveState, SurfaceKind, SurfaceOpenOutcome,
     SurfaceOpenRequest, TrackSelection, plan_gpu_presentation,
 };
+#[cfg(target_os = "linux")]
+use render::gpu_decode_mode;
 pub(crate) use render::init_decode_override;
-use render::{
-    FrameMailbox, RenderBackend, frame_signal_channel, gpu_decode_mode, platform_decode_mode,
-};
+use render::{FrameMailbox, RenderBackend, frame_signal_channel, platform_decode_mode};
 #[cfg(target_os = "linux")]
 use render::{GpuFrameGate, RenderTarget, SourceFence};
 use session::{
@@ -58,6 +59,7 @@ use surface::{NativeSurface, NativeTexture};
 #[cfg(target_os = "linux")]
 use wayland_video::WaylandVideoSurface;
 
+#[cfg(target_os = "linux")]
 const RENDER_STARTUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn initial_render_target(window: &Window) -> RenderTargetSize {

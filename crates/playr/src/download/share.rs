@@ -683,7 +683,13 @@ mod tests {
         let relative: Vec<String> = plan
             .files()
             .iter()
-            .map(|file| file.relative_path().to_string_lossy().into_owned())
+            .map(|file| {
+                file.relative_path()
+                    .components()
+                    .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            })
             .collect();
         assert_eq!(
             relative,
@@ -938,7 +944,10 @@ mod tests {
             Err(ExportError::NotAbsolute(_))
         ));
         assert!(matches!(
-            export_torrent_bytes(Path::new("/tmp/../escape.torrent"), plan.torrent_bytes()),
+            export_torrent_bytes(
+                &root.path().join("..").join("escape.torrent"),
+                plan.torrent_bytes()
+            ),
             Err(ExportError::UnsafePath(_))
         ));
         assert!(matches!(

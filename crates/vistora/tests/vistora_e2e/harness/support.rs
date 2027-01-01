@@ -9,6 +9,22 @@ use vistora::test_api::{Page, VistoraView};
 
 pub use crate::harness::common::set_process_env;
 
+pub const fn palette_shortcut() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    }
+}
+
+pub const fn select_all_shortcut() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    }
+}
+
 pub fn open_shell_window(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<VistoraView>) {
     open_shell_window_sized(cx, 1280., 800.)
 }
@@ -51,8 +67,12 @@ pub fn click_expect_page(
 pub fn open_search_page_via_palette(window: &mut Window, view: &Entity<VistoraView>, cx: &mut App) {
     window.render_frame(cx);
     window.press("escape", cx);
-    window.press("ctrl-k", cx);
-    assert!(view.read(cx).palette_is_open(), "ctrl-k opens the palette");
+    let palette_key = palette_shortcut();
+    window.press(palette_key, cx);
+    assert!(
+        view.read(cx).palette_is_open(),
+        "{palette_key} opens the palette"
+    );
     window.render_frame(cx);
     window.click("palette-item-go-search", cx);
     assert!(

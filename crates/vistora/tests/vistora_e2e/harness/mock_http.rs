@@ -96,6 +96,7 @@ impl MockServer {
             while !thread_stop.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
                         let shared = Arc::clone(&thread_shared);
                         std::thread::spawn(move || handle_request(&mut stream, &shared));
                     }

@@ -5,7 +5,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, Entity, TestAppContext, Window};
 use vistora::test_api::{SearchState, VistoraView};
 
-use crate::harness::support::{click_id, open_shell_window, set_process_env};
+use crate::harness::support::{click_id, open_shell_window, palette_shortcut, set_process_env};
 
 pub(super) fn poll_state<F>(
     cx: &mut TestAppContext,
@@ -83,7 +83,7 @@ pub(super) fn open_and_type(
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-k", cx);
+        window.press(palette_shortcut(), cx);
         window.render_frame(cx);
         click_id(window, cx, "palette-item-go-search");
         window.render_frame(cx);

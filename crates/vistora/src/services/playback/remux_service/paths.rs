@@ -24,12 +24,15 @@ pub(crate) fn create_remux_dir() -> Result<PathBuf> {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos());
         let dir = std::env::temp_dir().join(remux_dir_name(std::process::id(), nanos, seq));
+        #[cfg(unix)]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt as _;
             builder.mode(0o700);
         }
+        #[cfg(not(unix))]
+        let builder = std::fs::DirBuilder::new();
         match builder.create(&dir) {
             Ok(()) => {
                 tracked_remux_dirs()

@@ -9,7 +9,7 @@ use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
     advance_clock, assert_id_absent, assert_id_visible, click_id, element_bounds, element_label,
-    open_shell_window, open_shell_window_sized,
+    open_shell_window, open_shell_window_sized, palette_shortcut,
 };
 
 const DIRECT_QUERY: &str = "https://example.com/inline-search.mp4";
@@ -233,7 +233,7 @@ fn search_via_palette_flow(cx: &mut TestAppContext) {
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-k", cx);
+        window.press(palette_shortcut(), cx);
         assert!(view.read(cx).palette_is_open());
         window.render_frame(cx);
         click_id(window, cx, "palette-item-go-search");

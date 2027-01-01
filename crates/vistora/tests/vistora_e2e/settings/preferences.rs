@@ -4,7 +4,7 @@ use gpui_kit::{AppContext as _, TestAppContext};
 use crate::harness::fixture::Fixture;
 use crate::harness::support::{
     input_value, open_settings_from_menu, open_shell_window, scroll_until_visible_loose,
-    text_input_with_value,
+    select_all_shortcut, text_input_with_value,
 };
 
 use super::click_settings_tab;
@@ -26,7 +26,7 @@ fn settings_save_flow(cx: &mut TestAppContext) {
             Some(true),
             "clicking the player field should focus it"
         );
-        window.press("ctrl-a", cx);
+        window.press(select_all_shortcut(), cx);
         window.input("mpv", cx);
         window.render_frame(cx);
         assert_eq!(
@@ -183,7 +183,7 @@ fn settings_capture_flow(cx: &mut TestAppContext) {
             scroll_until_visible_loose(window, cx, &input_id);
             window.click(id, cx);
             assert_eq!(window.find(input_id.clone()).focused(), Some(true));
-            window.press("ctrl-a", cx);
+            window.press(select_all_shortcut(), cx);
             window.input(value, cx);
             window.render_frame(cx);
             assert_eq!(input_value(window, &input_id).as_deref(), Some(value));

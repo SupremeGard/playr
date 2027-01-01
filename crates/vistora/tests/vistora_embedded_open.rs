@@ -3,6 +3,13 @@
 //! and a slow/failed HTML write must leave a clean pending/error session so
 //! stale polls, close, and Retry cannot corrupt state or record bogus history.
 #![cfg(feature = "vistora-tests")]
+#![cfg_attr(
+    all(test, target_os = "macos"),
+    allow(
+        linker_messages,
+        reason = "ld64 warns when the vistora-tests __eh_frame exceeds its 16MB compact-unwind offset limit; DWARF unwinding still works and -no_compact_unwind breaks panics"
+    )
+)]
 
 use std::path::Path;
 

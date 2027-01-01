@@ -99,7 +99,7 @@ pub(super) fn find_tool_binary(root: &Path, tool: Tool) -> Option<PathBuf> {
     candidates.into_iter().next()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn install_from_archive(archive_path: &Path, tool: Tool, dir: &Path) -> Result<PathBuf> {
     let platform = Platform::current();
     let spec = spec(tool, platform).ok_or_else(|| no_pinned_build_error(tool, platform))?;

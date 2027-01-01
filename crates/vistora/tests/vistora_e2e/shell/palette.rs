@@ -3,7 +3,9 @@ use gpui_kit::{AppContext as _, TestAppContext, px};
 use vistora::test_api::Page;
 
 use crate::harness::fixture::Fixture;
-use crate::harness::support::{element_bounds, open_shell_window, open_shell_window_sized};
+use crate::harness::support::{
+    element_bounds, open_shell_window, open_shell_window_sized, palette_shortcut,
+};
 
 #[gpui_kit::test]
 fn palette_open_filter_enter(cx: &mut TestAppContext) {
@@ -11,10 +13,10 @@ fn palette_open_filter_enter(cx: &mut TestAppContext) {
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-k", cx);
+        window.press(palette_shortcut(), cx);
         assert!(
             view.read(cx).palette_is_open(),
-            "ctrl-k should open the command palette"
+            "the palette shortcut should open the command palette"
         );
         assert_eq!(
             view.read(cx).page(),
@@ -84,10 +86,10 @@ fn narrow_tiled_palette_keeps_player_video_height(cx: &mut TestAppContext) {
             cx.notify();
         });
         window.render_frame(cx);
-        window.press("ctrl-k", cx);
+        window.press(palette_shortcut(), cx);
         assert!(
             view.read(cx).palette_is_open(),
-            "ctrl-k should open the command palette"
+            "the palette shortcut should open the command palette"
         );
         window.render_frame(cx);
         assert!(
@@ -143,7 +145,7 @@ fn palette_escape_and_click(cx: &mut TestAppContext) {
     let (handle, view) = open_shell_window(cx);
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.press("ctrl-k", cx);
+        window.press(palette_shortcut(), cx);
         window.input("sett", cx);
         window.press("enter", cx);
     })
@@ -160,7 +162,7 @@ fn palette_escape_and_click(cx: &mut TestAppContext) {
             "palette panel should be gone after running a command"
         );
 
-        window.press("ctrl-k", cx);
+        window.press(palette_shortcut(), cx);
         assert!(view.read(cx).palette_is_open());
         window.input("sett", cx);
     })
@@ -194,7 +196,7 @@ fn palette_escape_and_click(cx: &mut TestAppContext) {
             "escape from the palette must not navigate"
         );
 
-        window.press("ctrl-k", cx);
+        window.press(palette_shortcut(), cx);
         assert!(view.read(cx).palette_is_open());
         window.render_frame(cx);
         window.click("palette-item-go-home", cx);

@@ -108,7 +108,7 @@ pub(crate) fn platform_decode_mode() -> DecodeMode {
     decode_mode_from_stored_override(platform_decode_mode_default())
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 pub(crate) fn gpu_decode_mode() -> DecodeMode {
     decode_mode_from_stored_override(gpu_decode_mode_default())
 }
@@ -133,6 +133,7 @@ impl SourceFence {
             .wrapping_add(1)
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn is_current(&self, generation: u64) -> bool {
         self.current() == generation
     }
