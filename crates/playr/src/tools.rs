@@ -15,8 +15,10 @@ pub use paths::{default_tools_dir, probe_version, resolve_ytdlp_bin};
 pub(crate) use provision::{provision, provision_force};
 pub(crate) use types::Tool;
 
+#[cfg(all(test, unix))]
+pub(crate) use archive::install_from_archive;
 #[cfg(test)]
-pub(crate) use archive::{install_from_archive, install_from_file};
+pub(crate) use archive::install_from_file;
 #[cfg(test)]
 pub(crate) use checksum::sha256_file;
 #[cfg(test)]
@@ -25,19 +27,18 @@ pub(crate) use paths::{parse_version_output, provisioned_path_in, tools_dir};
 pub(crate) use provision::provision_in;
 #[cfg(test)]
 pub(crate) use spec::spec;
+#[cfg(all(test, unix))]
+pub(crate) use types::ToolSpec;
 #[cfg(test)]
-pub(crate) use types::{
-    InstallKind, Platform, ToolSpec, asset_file_name, installed_file_name, pinned_asset,
-};
+pub(crate) use types::{InstallKind, Platform, asset_file_name, installed_file_name, pinned_asset};
 
+#[cfg(all(test, unix))]
+use archive::install_from_archive_with_spec;
 #[cfg(test)]
-use archive::{
-    ExtractLimits, enforce_extract_limits, find_tool_binary, install_from_archive_with_spec,
-    tar_extract_args,
-};
+use archive::{ExtractLimits, enforce_extract_limits, find_tool_binary, tar_extract_args};
 #[cfg(test)]
 use checksum::install_verified_file;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use paths::probe_version_with_timeout;
 #[cfg(test)]
 use provision::download_agent;

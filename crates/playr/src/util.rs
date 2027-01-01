@@ -119,6 +119,14 @@ pub fn atomic_write_unique(target: &Path, contents: &[u8], mode: FileMode) -> st
     }))
 }
 
+#[cfg_attr(
+    not(unix),
+    expect(
+        clippy::missing_const_for_fn,
+        clippy::unnecessary_wraps,
+        reason = "non-Unix parent sync keeps the Unix fallible signature as a no-op for shared callers"
+    )
+)]
 pub(crate) fn sync_parent_dir(target: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {

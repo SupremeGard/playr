@@ -31,6 +31,7 @@ impl TestUpstream {
             while !accept_shutdown.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
                         let handler = Arc::clone(&handler);
                         let requests = Arc::clone(&accept_requests);
                         thread::spawn(move || {

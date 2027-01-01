@@ -1855,7 +1855,19 @@ mod link_tests {
         path
     }
 
+    fn canonical_output_dir(dir: &Path) -> PathBuf {
+        if let Ok(canonical) = std::fs::canonicalize(dir) {
+            return canonical;
+        }
+        match (dir.parent(), dir.file_name()) {
+            (Some(parent), Some(name)) => std::fs::canonicalize(parent)
+                .map_or_else(|_| dir.to_path_buf(), |parent| parent.join(name)),
+            _ => dir.to_path_buf(),
+        }
+    }
+
     fn link_script_with_probe(dir: &Path, probe: &str, tail: &str) -> String {
+        let canonical_dir = canonical_output_dir(dir);
         let args = format!(
             r#"#!/bin/sh
 template=""
@@ -1880,7 +1892,7 @@ if [ "$saw_newline" != 1 ]; then echo "ERROR: missing --newline" >&2; exit 3; fi
 dir="${{template%/*}}"
 if [ "$dir" != "{}" ]; then echo "ERROR: output dir mismatch: $dir" >&2; exit 4; fi
 "#,
-            dir.display()
+            canonical_dir.display()
         );
         format!("{args}{tail}")
     }
@@ -2476,7 +2488,9 @@ printf '%s\n' "$out"
             },
         );
         assert_eq!(completed.state, DownloadState::Completed, "{completed:?}");
-        let expected = output_dir.join("Movie.mp4");
+        let expected = std::fs::canonicalize(&output_dir)
+            .expect("canonical output dir")
+            .join("Movie.mp4");
         assert_eq!(completed.file_path.as_deref(), Some(expected.as_path()));
         assert_eq!(
             std::fs::read(&expected).expect("read output"),
@@ -2529,7 +2543,9 @@ printf '%s\n' "$out"
             },
         );
         assert_eq!(completed.state, DownloadState::Completed, "{completed:?}");
-        let expected = output_dir.join("Song.m4a");
+        let expected = std::fs::canonicalize(&output_dir)
+            .expect("canonical output dir")
+            .join("Song.m4a");
         assert_eq!(completed.file_path.as_deref(), Some(expected.as_path()));
         assert_eq!(std::fs::read(&expected).expect("read audio"), b"audio");
     }

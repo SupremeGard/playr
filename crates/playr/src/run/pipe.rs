@@ -242,13 +242,12 @@ fn pipe_attempt(ytdlp: &YtDlp, input: &PlayTarget<'_>) -> PipeAttempt {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::process::Command;
 
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn wait_child_with_grace_kills_a_hung_producer_and_collects_exited_status() {
         let mut exited = Command::new("sh")

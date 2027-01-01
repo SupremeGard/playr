@@ -38,6 +38,7 @@ impl MockTvMaze {
             while !thread_stop.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
                         handle_request(&mut stream, &thread_queries);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {

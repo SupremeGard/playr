@@ -31,13 +31,14 @@ policy in `deny.toml`:
   librqbit-utp 0.7.0, which requires ^0.4.7 so fixed >=0.5.2 cannot be
   selected; upstream agerasev/ringbuf#60; expiry 2027-06-16).
   RUSTSEC-2026-0724 (malformed D-Bus header field or unknown flag DoS),
-  RUSTSEC-2026-0740 (zbus message memory and handshake DoS plus panic), and
-  RUSTSEC-2026-0741 (zvariant signature memory use plus panic) are fixed
-  with zbus 5.19.2, zbus 6.10.0, and zvariant 5.15.2. VISTORA pins the
-  direct Linux dependency `zbus = "=5.19.2"` (which also satisfies the
-  pinned `gpui-kit =0.13.0` transitive crates requiring zbus ^5.5:
-  accesskit_unix, ashpd, atspi, oo7), and the `notify-rust` zbus 6.x path
-  is at 6.10.0; both resolve the shared zvariant 5.15.2. The
+  RUSTSEC-2026-0740 (zbus message memory and handshake DoS plus panic),
+  RUSTSEC-2026-0741 (zvariant signature memory use plus panic), and
+  RUSTSEC-2026-0752 (zbus service object-tree deadlock) are fixed with
+  zbus 5.19.3, zbus 6.12.0, and zvariant 5.15.2. VISTORA pins the direct
+  Linux dependency `zbus = "=5.19.3"` (which also satisfies the pinned
+  `gpui-kit =0.13.0` transitive crates requiring zbus ^5.5: accesskit_unix,
+  ashpd, atspi, oo7), and the `notify-rust` zbus 6.x path is at 6.12.0;
+  both resolve the shared zvariant 5.15.2. The
   RUSTSEC-2026-0724 exception was removed; no blanket ignores.
 - **Licenses**: allow-list only, everything else denied by default.
   The list is the set actually present in the baseline lockfile

@@ -234,7 +234,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         fs::create_dir_all(root.join(STATE_SUBDIR)).expect("state dir");
-        let expected = root.join(STATE_SUBDIR).join(LOCK_FILE_NAME);
+        let expected = lock_path(root);
         let held = open_raw(&expected);
         held.try_lock().expect("hold raw OS lock");
 
@@ -294,7 +294,7 @@ mod tests {
         let error = StateLockGuard::try_acquire(Some(root)).expect_err("symlinked lock refused");
         match error {
             StateLockError::Io { path, source } => {
-                assert_eq!(path, lock);
+                assert_eq!(path, lock_path(root));
                 assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
                 assert!(source.to_string().contains("symlink"), "{source}");
             }

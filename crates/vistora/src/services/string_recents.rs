@@ -115,7 +115,9 @@ pub(crate) fn save_to(path: &Path, recents: &[String], policy: RecentsPolicy) ->
 mod tests {
     use std::fs;
 
-    use super::super::{StateHomeGuard, corrupt_backups};
+    #[cfg(unix)]
+    use super::super::StateHomeGuard;
+    use super::super::corrupt_backups;
     use super::*;
 
     const SEARCH: RecentsPolicy = RecentsPolicy {

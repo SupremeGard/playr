@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -6,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tracing::debug;
 
 use super::mpv::IPC_POSITION_NONE;
+#[cfg(unix)]
 use super::parse_rc_time;
 #[cfg(unix)]
 use super::path::{connect_unix_socket, remove_stale_socket};

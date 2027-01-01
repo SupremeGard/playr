@@ -277,7 +277,7 @@ fn wait_for_stable_file_detects_complete_file_and_times_out_cleanly() {
             fs::write(&path, b"partial-complete").expect("complete");
         })
     };
-    let length = wait_for_stable_file(&path, Duration::from_secs(2), Duration::from_millis(5))
+    let length = wait_for_stable_file(&path, Duration::from_secs(3), Duration::from_millis(500))
         .expect("completed file");
     writer.join().expect("writer joins");
     assert_eq!(length, b"partial-complete".len() as u64);

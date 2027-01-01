@@ -2,7 +2,7 @@ use super::super::observed::parse_tracks;
 use super::{
     NativeSession, TrackPropertyChange, external_audio_add_args, frame_step_command,
     log_command_error, loop_file_value, loop_properties, seek_command_args, speed_to_mpv,
-    subtitle_delay_value, subtitle_margin_for_inset, subtitle_style_properties,
+    subtitle_delay_value, subtitle_margin_for_inset, subtitle_style_properties_for_mpv,
     track_selection_change, volume_to_mpv_with_ceiling,
 };
 use crate::player_backend::{PlayerLoopAction, TrackSelection};
@@ -29,7 +29,7 @@ impl NativeSession {
         let Some(style) = &self.subtitle_style else {
             return;
         };
-        for (property, value) in subtitle_style_properties(style) {
+        for (property, value) in subtitle_style_properties_for_mpv(&self.mpv, style) {
             if let Err(error) = self.mpv.set_property_string(property, &value) {
                 tracing::warn!("native player subtitle style {property}={value} failed: {error}");
             }

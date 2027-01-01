@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+#[cfg(unix)]
 use super::super::super::super::error::ServiceError;
 use super::{
     CachedMedia, INDEX_FILE_NAME, INDEX_FORMAT_VERSION, IndexEntry, LibraryIndex, ProfileContext,

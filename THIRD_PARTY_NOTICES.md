@@ -1116,14 +1116,14 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | yoke | 0.8.4 | Unicode-3.0 |
 | yoke-derive | 0.7.5 | Unicode-3.0 |
 | yoke-derive | 0.8.4 | Unicode-3.0 |
-| zbus | 5.19.2 | MIT |
-| zbus | 6.10.0 | MIT |
+| zbus | 5.19.3 | MIT |
+| zbus | 6.12.0 | MIT |
 | zbus-lockstep | 0.5.2 | MIT |
 | zbus-lockstep-macros | 0.5.2 | MIT |
-| zbus_macros | 5.19.2 | MIT |
-| zbus_macros | 6.10.0 | MIT |
+| zbus_macros | 5.19.3 | MIT |
+| zbus_macros | 6.12.0 | MIT |
 | zbus_names | 4.3.5 | MIT |
-| zbus_utils | 6.2.1 | MIT |
+| zbus_utils | 6.3.0 | MIT |
 | zbus_xml | 5.2.1 | MIT |
 | zcheapstr | 1.4.0 | MIT |
 | zed-font-kit | 0.14.1-zed | MIT OR Apache-2.0 |
@@ -1143,8 +1143,8 @@ Full license text files for every transitive SPDX family are not bundled yet. Re
 | zerovec-derive | 0.11.7 | Unicode-3.0 |
 | zlib-rs | 0.6.9 | Zlib |
 | zmij | 1.0.23 | MIT |
-| zocket | 0.2.1 | MIT |
-| zruntime | 0.3.0 | MIT |
+| zocket | 0.3.0 | MIT |
+| zruntime | 0.3.1 | MIT |
 | zune-core | 0.4.12 | MIT OR Apache-2.0 OR Zlib |
 | zune-core | 0.5.4 | MIT OR Apache-2.0 OR Zlib |
 | zune-inflate | 0.2.54 | MIT OR Apache-2.0 OR Zlib |

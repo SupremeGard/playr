@@ -28,16 +28,18 @@ use super::render::{
 };
 use super::rotation::{Rotation, RotationMechanism, RotationPlan};
 use super::session::{
-    FatalSlot, NativeCommand, NativeFailure, NativeObservations, NativeSource, SessionConfig,
-    SessionHandle, TrackPropertyChange, ass_override_value, buffered_value, capture_frame_command,
-    create_mpv, error_code_for_mpv, external_audio_add_args, failure_payload_json,
-    finalize_screenshot_file, frame_step_command, loop_file_value, loop_properties,
-    mpv_log_level_is_warn, mpv_volume_to_fraction, mpv_volume_to_fraction_with_ceiling,
-    recording_failure_log, rgba_to_mpv_color, seek_command_args, seek_target_secs, speed_to_mpv,
-    start_stream_recording, stop_stream_recording, subtitle_add_args, subtitle_delay_value,
-    subtitle_margin_for_inset, subtitle_position_value, subtitle_scale_for_percent,
-    subtitle_source_path, subtitle_style_properties, summarize_track_list, track_selection_change,
-    volume_to_mpv, volume_to_mpv_with_ceiling,
+    FatalSlot, NativeCommand, NativeFailure, NativeObservations, NativeSource,
+    SECONDARY_SUB_SCALE_PROPERTY, SessionConfig, SessionHandle, TrackPropertyChange,
+    ass_override_value, buffered_value, capture_frame_command, create_mpv, error_code_for_mpv,
+    external_audio_add_args, failure_payload_json, finalize_screenshot_file, frame_step_command,
+    loop_file_value, loop_properties, mpv_log_level_is_warn, mpv_volume_to_fraction,
+    mpv_volume_to_fraction_with_ceiling, recording_failure_log, rgba_to_mpv_color,
+    seek_command_args, seek_target_secs, speed_to_mpv, start_stream_recording,
+    stop_stream_recording, subtitle_add_args, subtitle_delay_value, subtitle_margin_for_inset,
+    subtitle_position_value, subtitle_scale_for_percent, subtitle_source_path,
+    subtitle_style_properties, subtitle_style_properties_for_mpv, summarize_track_list,
+    supports_secondary_sub_scale, track_selection_change, volume_to_mpv,
+    volume_to_mpv_with_ceiling,
 };
 use super::sizing::{FrameLayout, RenderTargetSize, TargetSizeError};
 use super::video_adjust::{
@@ -1997,7 +1999,26 @@ fn native_mpv_accepts_subtitle_style_properties() {
         return;
     }
     let mpv = create_mpv(DecodeMode::Software).expect("native mpv initializes without display");
-    for (name, value) in subtitle_style_properties(&SubtitleStyle::default()) {
+    let style = SubtitleStyle::default();
+    let all_properties = subtitle_style_properties(&style);
+    let supported = subtitle_style_properties_for_mpv(&mpv, &style);
+    if supports_secondary_sub_scale(&mpv) {
+        assert_eq!(supported, all_properties);
+    } else {
+        assert!(
+            all_properties
+                .iter()
+                .any(|(name, _)| *name == SECONDARY_SUB_SCALE_PROPERTY)
+        );
+        assert_eq!(supported.len(), all_properties.len() - 1);
+        assert!(
+            supported
+                .iter()
+                .all(|(name, _)| *name != SECONDARY_SUB_SCALE_PROPERTY)
+        );
+        assert_eq!(mpv.get_property_string(SECONDARY_SUB_SCALE_PROPERTY), None);
+    }
+    for (name, value) in supported {
         mpv.set_property_string(name, &value)
             .unwrap_or_else(|error| panic!("{name}={value} rejected: {error}"));
     }
@@ -3301,8 +3322,7 @@ fn native_mpv_accepts_repeat_speed_frame_step_and_exact_seek_commands() {
     if super::library::MpvLibrary::availability().is_err() {
         return;
     }
-    let mpv = create_mpv(DecodeMode::Software)
-        .expect("native mpv initializes without devices or display");
+    let mpv = create_headless_mpv();
     for speed in [0.25, 0.5, 1.0, 8.0, 16.0] {
         mpv.set_property_f64("speed", speed)
             .unwrap_or_else(|error| panic!("speed {speed} rejected: {error}"));
@@ -3347,6 +3367,10 @@ fn native_mpv_accepts_repeat_speed_frame_step_and_exact_seek_commands() {
         while mpv.next_event(0.0).is_some() {}
         std::thread::sleep(Duration::from_millis(10));
     }
+    assert!(
+        playback_time_secs(&mpv).is_some(),
+        "transport fixture must report playback time before seeking"
+    );
     mpv.set_property_flag("pause", true)
         .expect("pause fixture for frame stepping");
     let exact = seek_command_args(0.2, SeekMode::Exact).expect("exact seek args");
@@ -3503,6 +3527,13 @@ fn playback_time_secs(mpv: &Mpv) -> Option<f64> {
         .and_then(|value| value.parse::<f64>().ok())
 }
 
+fn create_headless_mpv() -> Mpv {
+    let mpv = create_mpv(DecodeMode::Software).expect("native mpv initializes without display");
+    mpv.set_property_string("ao", "null")
+        .expect("null audio output accepts");
+    mpv
+}
+
 #[test]
 fn native_mpv_screenshot_saves_source_resolution_with_and_without_subtitles() {
     if super::library::MpvLibrary::availability().is_err() {
@@ -3586,7 +3617,7 @@ fn native_mpv_stream_record_start_stop_produces_playable_mkv() {
         return;
     };
     let fixture_path = fixture.to_str().expect("fixture path utf-8");
-    let mpv = create_mpv(DecodeMode::Software).expect("native mpv");
+    let mpv = create_headless_mpv();
     let (render, mut buffer) = sw_capture_renderer(&mpv);
     mpv.command(&["loadfile", fixture_path, "replace"])
         .expect("load fixture");

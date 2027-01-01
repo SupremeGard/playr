@@ -429,6 +429,7 @@ fn caption_button(
         .accessibility_label(label);
     #[cfg(target_os = "windows")]
     {
+        let _ = action;
         let area = match label {
             "Minimize" => gpui_kit::WindowControlArea::Min,
             "Zoom" => gpui_kit::WindowControlArea::Max,

@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(unix)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(unix)]
 use tracing::debug;
@@ -61,6 +63,7 @@ fn random_hex() -> String {
     hex
 }
 
+#[cfg(not(windows))]
 fn ipc_token() -> String {
     let seq = IPC_ENDPOINT_COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
@@ -76,6 +79,7 @@ fn ipc_token() -> String {
 fn unix_ipc_socket_path() -> PathBuf {
     let runtime = xdg_runtime_dir();
     let temp = std::env::temp_dir();
+    let fallback = Path::new("/tmp");
     let mut last = temp.clone();
     for attempt in 0..IPC_PATH_ATTEMPTS {
         let token = ipc_token();
@@ -85,12 +89,18 @@ fn unix_ipc_socket_path() -> PathBuf {
         {
             return socket;
         }
-        let dir = temp.join(format!("{IPC_SESSION_DIR_PREFIX}{token}"));
-        let socket = dir.join(format!("{MPV_SOCKET_PREFIX}{token}.sock"));
-        if unix_socket_path_fits(&socket) && create_private_dir_exclusive(&dir).is_ok() {
-            return socket;
+        let bases: [Option<&Path>; 2] = [
+            Some(temp.as_path()),
+            (temp.as_path() != fallback).then_some(fallback),
+        ];
+        for base in bases.into_iter().flatten() {
+            let dir = base.join(format!("{IPC_SESSION_DIR_PREFIX}{token}"));
+            let socket = dir.join(format!("{MPV_SOCKET_PREFIX}{token}.sock"));
+            if unix_socket_path_fits(&socket) && create_private_dir_exclusive(&dir).is_ok() {
+                return socket;
+            }
+            last = socket;
         }
-        last = socket;
     }
     last
 }
@@ -172,53 +182,49 @@ fn current_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+#[cfg(unix)]
 pub(crate) fn cleanup_ipc_socket(path: &Path) {
     remove_stale_socket(path);
-    #[cfg(unix)]
     remove_empty_session_dir(path);
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
+#[cfg(not(unix))]
+pub(crate) const fn cleanup_ipc_socket(_path: &Path) {}
+
+#[cfg(unix)]
 pub(crate) fn cleanup_ipc_session_dir(path: &Path) {
-    #[cfg(unix)]
     remove_empty_session_dir(path);
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
+#[cfg(not(unix))]
+pub(crate) const fn cleanup_ipc_session_dir(_path: &Path) {}
+
+#[cfg(unix)]
 pub(super) fn remove_stale_socket(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
-        match std::fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                debug!(path = %path.display(), "ipc: refusing to remove socket symlink");
+    use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            debug!(path = %path.display(), "ipc: refusing to remove socket symlink");
+        }
+        Ok(metadata) if metadata.file_type().is_socket() => {
+            if metadata.uid() != current_uid() {
+                debug!(
+                    path = %path.display(),
+                    "ipc: refusing to remove socket owned by another user"
+                );
+                return;
             }
-            Ok(metadata) if metadata.file_type().is_socket() => {
-                if metadata.uid() != current_uid() {
-                    debug!(
-                        path = %path.display(),
-                        "ipc: refusing to remove socket owned by another user"
-                    );
-                    return;
-                }
-                if let Err(error) = std::fs::remove_file(path) {
-                    debug!(path = %path.display(), %error, "ipc: could not remove stale socket");
-                }
-            }
-            Ok(_) => {
-                debug!(path = %path.display(), "ipc: refusing to remove non-socket path");
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                debug!(path = %path.display(), %error, "ipc: could not inspect stale socket");
+            if let Err(error) = std::fs::remove_file(path) {
+                debug!(path = %path.display(), %error, "ipc: could not remove stale socket");
             }
         }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
+        Ok(_) => {
+            debug!(path = %path.display(), "ipc: refusing to remove non-socket path");
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            debug!(path = %path.display(), %error, "ipc: could not inspect stale socket");
+        }
     }
 }
 
@@ -238,6 +244,7 @@ fn remove_empty_session_dir(path: &Path) {
         return;
     };
     let allowed_base = base == std::env::temp_dir().as_path()
+        || base == Path::new("/tmp")
         || xdg_runtime_dir().is_some_and(|runtime| runtime.as_path() == base);
     if !allowed_base {
         return;

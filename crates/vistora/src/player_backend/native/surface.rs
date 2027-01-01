@@ -16,9 +16,10 @@ use super::gpu_texture::GpuVideoTexture;
 #[cfg(target_os = "linux")]
 use super::render::INITIAL_REQUIRED_GENERATION;
 use super::render::{
-    FrameFreshness, FrameMailbox, FrameSignalReceiver, FrameUploadOutcome, SourceFence,
-    force_opaque_alpha, next_required_generation,
+    FrameFreshness, FrameMailbox, FrameSignalReceiver, FrameUploadOutcome, force_opaque_alpha,
 };
+#[cfg(target_os = "linux")]
+use super::render::{SourceFence, next_required_generation};
 use super::session::{FatalSlot, NativeFailure};
 use super::sizing::FrameLayout;
 #[cfg(target_os = "linux")]
@@ -254,6 +255,7 @@ impl NativeSurface {
     }
 
     fn upload_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "linux")]
         let SurfaceContent::Texture {
             texture,
             mailbox,
@@ -264,6 +266,14 @@ impl NativeSurface {
         else {
             return;
         };
+        #[cfg(not(target_os = "linux"))]
+        let SurfaceContent::Texture {
+            texture,
+            mailbox,
+            uploaded_seq,
+            freshness,
+            ..
+        } = &mut self.content;
         let Some(mut snapshot) = mailbox.take_latest_after(*uploaded_seq) else {
             return;
         };
@@ -320,8 +330,10 @@ impl NativeSurface {
 
 impl Drop for NativeSurface {
     fn drop(&mut self) {
-        if let SurfaceContent::Texture { texture, .. } = &self.content {
-            texture.release();
+        match &self.content {
+            SurfaceContent::Texture { texture, .. } => texture.release(),
+            #[cfg(target_os = "linux")]
+            SurfaceContent::WaylandGpu { .. } => {}
         }
     }
 }

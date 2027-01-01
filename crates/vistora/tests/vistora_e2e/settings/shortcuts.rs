@@ -169,12 +169,9 @@ fn assert_accessible_hit_target(window: &Window, id: &'static str) {
     );
 }
 
-fn assert_responsive_header_geometry(window: &Window, label: &str) {
+fn assert_responsive_header_geometry(window: &Window, label: &str, captions_allowed: bool) {
     let viewport = window.viewport_size();
-    for id in [
-        "window-minimize",
-        "window-zoom",
-        "window-close",
+    let mut ids = vec![
         "header-profile-menu",
         "header-logo",
         "header-nav-home",
@@ -184,7 +181,11 @@ fn assert_responsive_header_geometry(window: &Window, label: &str) {
         "header-nav-downloads",
         "search-input",
         "page-scroll",
-    ] {
+    ];
+    if captions_allowed {
+        ids.extend(["window-minimize", "window-zoom", "window-close"]);
+    }
+    for id in ids {
         let bounds = element_bounds(window, id);
         assert!(
             bounds.left() >= px(-0.5)
@@ -194,12 +195,14 @@ fn assert_responsive_header_geometry(window: &Window, label: &str) {
             "{label}: {id} bounds {bounds:?} overflow viewport {viewport:?}"
         );
     }
-    assert_accessible_hit_target(window, "window-close");
-    assert_ne!(
-        window.find("window-close").disabled(),
-        Some(true),
-        "{label}: close control must stay enabled"
-    );
+    if captions_allowed {
+        assert_accessible_hit_target(window, "window-close");
+        assert_ne!(
+            window.find("window-close").disabled(),
+            Some(true),
+            "{label}: close control must stay enabled"
+        );
+    }
 }
 
 #[gpui_kit::test]
@@ -232,6 +235,7 @@ fn settings_accessibility_controls(
     view: &Entity<VistoraView>,
     cx: &mut gpui_kit::App,
 ) {
+    let captions_allowed = !cx.platform_info().is_mac();
     scroll_click(window, cx, "settings-text-scale");
     assert_eq!(
         view.read(cx).test_text_scale_percent(),
@@ -255,7 +259,7 @@ fn settings_accessibility_controls(
         cx.theme().font_size
     );
     window.render_frame(cx);
-    assert_responsive_header_geometry(window, "130% text scale");
+    assert_responsive_header_geometry(window, "130% text scale", captions_allowed);
     scroll_click(window, cx, "settings-text-scale");
     assert_eq!(
         view.read(cx).test_text_scale_percent(),
@@ -268,7 +272,7 @@ fn settings_accessibility_controls(
         cx.theme().font_size
     );
     window.render_frame(cx);
-    assert_responsive_header_geometry(window, "150% text scale");
+    assert_responsive_header_geometry(window, "150% text scale", captions_allowed);
     scroll_click(window, cx, "settings-text-scale");
     assert_eq!(
         view.read(cx).test_text_scale_percent(),

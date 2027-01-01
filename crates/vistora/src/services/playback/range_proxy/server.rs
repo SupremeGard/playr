@@ -26,6 +26,7 @@ pub(super) fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
 }
 
 fn reject_connection(mut stream: TcpStream, status: u16) {
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
     let _ = http::write_simple(&mut stream, status, &[], b"");
 }

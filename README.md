@@ -462,7 +462,7 @@ python3 scripts/generate_third_party_notices.py --check
 
 ## License
 
-MIT licensed. See [LICENSE](LICENSE),
+MIT licensed. See [LICENSE](./LICENSE),
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and `licenses/` for
 third-party notices. Native-player builds load libmpv dynamically at runtime
 and may carry GPL or LGPL obligations depending on the libmpv and FFmpeg build;

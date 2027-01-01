@@ -9,10 +9,11 @@ use super::super::render::RenderThread;
 use super::super::rotation::RotationMechanism;
 use super::{
     MPV_END_FILE_REASON_EOF, MPV_END_FILE_REASON_ERROR, NativeCommand, NativeFailure,
-    NativeSession, NativeSource, POLL_INTERVAL, RENDER_READY_TIMEOUT, SUBTITLE_REMOVE_ARGS,
-    ScalerBaseline, SessionConfig, create_mpv, log_command_error, loop_file_value,
-    mpv_log_level_is_warn, recording_failure_log, render_failure, send_reply, speed_to_mpv,
-    subtitle_add_args, subtitle_delay_value, subtitle_scale_for_percent, subtitle_source_path,
+    NativeSession, NativeSource, POLL_INTERVAL, RENDER_READY_TIMEOUT, SECONDARY_SUB_SCALE_PROPERTY,
+    SUBTITLE_REMOVE_ARGS, ScalerBaseline, SessionConfig, create_mpv, log_command_error,
+    loop_file_value, mpv_log_level_is_warn, recording_failure_log, render_failure, send_reply,
+    speed_to_mpv, subtitle_add_args, subtitle_delay_value, subtitle_scale_for_percent,
+    subtitle_source_path, supports_secondary_sub_scale,
 };
 use crate::player_backend::PlayerPrefsApply;
 use crate::services::stream_format_service::mpv_source_path;
@@ -402,10 +403,13 @@ impl NativeSession {
                     "set subtitle size",
                     self.mpv.set_property_f64("sub-scale", scale),
                 );
-                log_command_error(
-                    "set secondary subtitle size",
-                    self.mpv.set_property_f64("secondary-sub-scale", scale),
-                );
+                if supports_secondary_sub_scale(&self.mpv) {
+                    log_command_error(
+                        "set secondary subtitle size",
+                        self.mpv
+                            .set_property_f64(SECONDARY_SUB_SCALE_PROPERTY, scale),
+                    );
+                }
             }
             NativeCommand::SetSubtitleStyle(style) => self.apply_subtitle_style(&style),
             NativeCommand::SetVideoAdjustments(adjustments) => {

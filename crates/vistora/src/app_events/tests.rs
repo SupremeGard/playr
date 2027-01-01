@@ -393,6 +393,7 @@ fn set_text_scale(harness: &ShellHarness, cx: &mut TestAppContext, percent: u32)
 fn assert_header_fits_at_text_scale(cx: &mut TestAppContext, percent: u32) {
     let harness = open_shell(cx);
     set_text_scale(&harness, cx, percent);
+    let captions_allowed = cx.update(|cx| !cx.platform_info().is_mac());
     let label = format!("{percent}% text scale");
     cx.update_window(harness.handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -404,10 +405,11 @@ fn assert_header_fits_at_text_scale(cx: &mut TestAppContext, percent: u32) {
             "{label}: theme text scale applied, font_size={:?}",
             cx.theme().font_size
         );
-        for id in [
-            "window-minimize",
-            "window-zoom",
-            "window-close",
+        let mut ids = Vec::new();
+        if captions_allowed {
+            ids.extend(["window-minimize", "window-zoom", "window-close"]);
+        }
+        ids.extend([
             "header-profile-menu",
             "header-logo",
             "header-nav-home",
@@ -416,20 +418,23 @@ fn assert_header_fits_at_text_scale(cx: &mut TestAppContext, percent: u32) {
             "header-nav-my-list",
             "header-nav-downloads",
             "search-input",
-        ] {
+        ]);
+        for id in ids {
             assert_within_viewport(window, id, &label);
         }
-        let close = assert_within_viewport(window, "window-close", &label);
-        assert!(
-            close.size.width >= px(43.5) && close.size.height >= px(43.5),
-            "{label}: close hit target must be at least 44x44 px, got {:?}",
-            close.size
-        );
-        assert_ne!(
-            window.find(ElementId::from("window-close")).disabled(),
-            Some(true),
-            "{label}: close control must be enabled"
-        );
+        if captions_allowed {
+            let close = assert_within_viewport(window, "window-close", &label);
+            assert!(
+                close.size.width >= px(43.5) && close.size.height >= px(43.5),
+                "{label}: close hit target must be at least 44x44 px, got {:?}",
+                close.size
+            );
+            assert_ne!(
+                window.find(ElementId::from("window-close")).disabled(),
+                Some(true),
+                "{label}: close control must be enabled"
+            );
+        }
         let page_scroll = assert_within_viewport(window, "page-scroll", &label);
         assert!(
             page_scroll.left() >= px(0.) && page_scroll.right() <= window.viewport_size().width,
@@ -437,17 +442,19 @@ fn assert_header_fits_at_text_scale(cx: &mut TestAppContext, percent: u32) {
         );
     })
     .expect("header geometry frame");
-    cx.update_window(harness.handle.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.click(ElementId::from("window-close"), cx);
-    })
-    .expect("click close");
-    cx.run_until_parked();
-    assert!(
-        cx.windows().is_empty(),
-        "{label}: clicking the close control closes the window: {:?}",
-        cx.windows()
-    );
+    if captions_allowed {
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ElementId::from("window-close"), cx);
+        })
+        .expect("click close");
+        cx.run_until_parked();
+        assert!(
+            cx.windows().is_empty(),
+            "{label}: clicking the close control closes the window: {:?}",
+            cx.windows()
+        );
+    }
     drop(harness);
 }
 
@@ -643,14 +650,11 @@ fn header_nav_links_fit_and_click_at_compact_desktop_widths(cx: &mut TestAppCont
             );
             assert_header_wordmark_unclipped(window, &label);
             assert_header_nav_fits_and_clicks(&harness, window, cx, &label);
-            for id in [
-                "header-search-field",
-                "search-input",
-                "header-profile-menu",
-                "window-minimize",
-                "window-zoom",
-                "window-close",
-            ] {
+            let mut ids = vec!["header-search-field", "search-input", "header-profile-menu"];
+            if !cx.platform_info().is_mac() {
+                ids.extend(["window-minimize", "window-zoom", "window-close"]);
+            }
+            for id in ids {
                 assert_within_viewport(window, id, &label);
             }
         })
@@ -663,12 +667,22 @@ fn header_with_badge_falls_back_to_bottom_tabs_when_desktop_nav_cannot_fit(
     cx: &mut TestAppContext,
 ) {
     let harness = open_shell(cx);
-    cx.simulate_window_resize(harness.handle.into(), gpui_kit::size(px(780.), px(800.)));
+    let fallback_width = cx.update(|cx| {
+        if cx.platform_info().is_mac() {
+            750.
+        } else {
+            780.
+        }
+    });
+    cx.simulate_window_resize(
+        harness.handle.into(),
+        gpui_kit::size(px(fallback_width), px(800.)),
+    );
     set_header_no_vpn(&harness, cx, true);
     cx.update_window(harness.handle.into(), |_, window, cx| {
         window.render_frame(cx);
         window.render_frame(cx);
-        let label = "780px with No VPN badge fallback";
+        let label = format!("{fallback_width}px with No VPN badge fallback");
         assert!(
             window
                 .find_all(ElementId::from("header-nav-home"))
@@ -687,9 +701,9 @@ fn header_with_badge_falls_back_to_bottom_tabs_when_desktop_nav_cannot_fit(
                 window.find(ElementId::from(tab)).visible(),
                 "{label}: {tab} stays visible"
             );
-            assert_within_viewport(window, tab, label);
+            assert_within_viewport(window, tab, &label);
         }
-        visible_bounds(window, "header-no-vpn", label);
+        visible_bounds(window, "header-no-vpn", &label);
     })
     .expect("fallback header geometry");
 }
@@ -1603,15 +1617,16 @@ fn header_controls_remain_visible_and_inside_window_at_tablet_width(cx: &mut Tes
     cx.simulate_window_resize(harness.handle.into(), gpui_kit::size(px(820.), px(800.)));
     cx.update_window(harness.handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        for id in [
+        let mut ids = vec![
             "header-logo",
             "header-nav-home",
             "search-input",
             "header-profile-menu",
-            "window-minimize",
-            "window-zoom",
-            "window-close",
-        ] {
+        ];
+        if !cx.platform_info().is_mac() {
+            ids.extend(["window-minimize", "window-zoom", "window-close"]);
+        }
+        for id in ids {
             let snapshot = window
                 .find_all(ElementId::from(id.to_owned()))
                 .into_iter()

@@ -354,6 +354,7 @@ impl LoopbackRangeServer {
                     std::thread::sleep(std::time::Duration::from_millis(2));
                     continue;
                 };
+                let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
                 let mut head = Vec::new();
                 let mut chunk = [0u8; 1024];
