@@ -15,6 +15,7 @@ use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
 use crate::services::MediaRef;
 use crate::services::collections_service::MoveDirection;
+use crate::services::text::plural;
 use crate::theme::FONT_DISPLAY;
 
 pub(crate) use crate::state::collections_state::CollectionSummary;
@@ -40,11 +41,7 @@ pub(crate) enum CollectionAction {
 pub(crate) type CollectionActionHandler = Rc<dyn Fn(CollectionAction, &mut Window, &mut App)>;
 
 pub(crate) fn member_count_label(count: usize) -> String {
-    if count == 1 {
-        "1 title".to_string()
-    } else {
-        format!("{count} titles")
-    }
+    format!("{count} {}", plural(count == 1, "title", "titles"))
 }
 
 fn render_artwork(summary: &CollectionSummary, cx: &mut App) -> impl IntoElement {

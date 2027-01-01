@@ -29,7 +29,10 @@ use crate::services::{MediaKind, MediaRef};
 use crate::state::downloads_state::{ExportDialog, ExportTarget, RemoveConfirm};
 use crate::state::ui_copy::STOPPED_TORRENTS_WITHOUT_VPN;
 
-use super::{create_download_folder, open_window_action, test_entry, write_stored_torrent};
+use super::{
+    assert_blocking_events_off_ui, create_download_folder, finish_download_jobs,
+    open_window_action, test_entry, write_stored_torrent, write_valid_stored_torrent,
+};
 
 const MAGNET_BAD: &str = "magnet:?xt=urn:btih:bad";
 
@@ -116,34 +119,6 @@ printf '%s\n' "$out"
     path
 }
 
-fn assert_no_violations(probe: &BlockingProbe, context: &str) {
-    let violations = probe.violations();
-    assert!(
-        violations.is_empty(),
-        "{context} ran blocking work on the UI thread: {violations:?}"
-    );
-}
-
-fn assert_off_ui_events(probe: &BlockingProbe, context: &str) {
-    let ui = probe.ui_thread_id();
-    let on_ui: Vec<_> = probe
-        .events()
-        .into_iter()
-        .filter(|event| event.thread == ui)
-        .map(|event| format!("{:?}@{}@{:?}", event.op, event.key, event.thread))
-        .collect();
-    assert!(
-        on_ui.is_empty(),
-        "{context} recorded blocking events on the UI thread: {on_ui:?}"
-    );
-}
-
-fn finish_one_job(cx: &mut TestAppContext, harness: &ShellHarness) {
-    cx.update(|cx| harness.view.read(cx).test_wait_for_download_jobs());
-    cx.update(|cx| harness.view.read(cx).test_wake_download_waiters());
-    cx.run_until_parked();
-}
-
 fn submit_download(harness: &ShellHarness, root: &Path, input: &str, cx: &mut TestAppContext) {
     cx.update_window(harness.handle.into(), |_, window, cx| {
         harness.view.update(cx, |view, cx| {
@@ -189,27 +164,6 @@ fn write_seed_probe_state(root: &Path) {
     .expect("write downloads json");
 }
 
-fn write_valid_stored_torrent(
-    ctx: &crate::services::ProfileContext,
-    id: &str,
-    video: &Path,
-) -> (std::path::PathBuf, Vec<u8>) {
-    let plan = playr::backend::download::build_share_plan(
-        video,
-        &playr::backend::download::ShareOptions {
-            piece_length: Some(16 * 1024),
-            trackers: Vec::new(),
-        },
-    )
-    .expect("build share plan");
-    let bytes = plan.torrent_bytes().to_vec();
-    let state_dir = ctx.state_dir();
-    std::fs::create_dir_all(&state_dir).expect("create state dir");
-    let stored = state_dir.join(format!("vistora-torrent-{id}.torrent"));
-    std::fs::write(&stored, &bytes).expect("write stored torrent");
-    (stored, bytes)
-}
-
 #[gpui_kit::test]
 fn details_render_does_not_probe_existing_path_for_download_action(cx: &mut TestAppContext) {
     let harness = open_shell(cx);
@@ -235,7 +189,7 @@ fn details_render_does_not_probe_existing_path_for_download_action(cx: &mut Test
         window.render_frame(cx);
     })
     .expect("update_window failed");
-    assert_no_violations(&probe, "details download action render");
+    assert_blocking_events_off_ui(&probe, "details download action render");
     let events = probe.events();
     assert!(
         events.is_empty(),
@@ -254,10 +208,10 @@ fn add_download_creates_folder_and_starts_off_ui(cx: &mut TestAppContext) {
     start_probe.close_gate();
 
     submit_download(&harness, root.path(), MAGNET_BAD, cx);
-    assert_no_violations(&folder_probe, "folder creation");
-    assert_no_violations(&start_probe, "engine start");
+    assert_blocking_events_off_ui(&folder_probe, "folder creation");
+    assert_blocking_events_off_ui(&start_probe, "engine start");
 
-    finish_one_job(cx, &harness);
+    finish_download_jobs(&harness, cx);
     folder_probe.wait_for_entered(BlockingOp::CreateFolder, 1);
     cx.update(|cx| {
         let view = harness.view.read(cx);
@@ -271,17 +225,15 @@ fn add_download_creates_folder_and_starts_off_ui(cx: &mut TestAppContext) {
     });
     folder_probe.open_gate();
     folder_probe.wait_for_completed(BlockingOp::CreateFolder, 1);
-    finish_one_job(cx, &harness);
+    finish_download_jobs(&harness, cx);
 
     start_probe.wait_for_entered(BlockingOp::StartTorrent, 1);
     start_probe.open_gate();
     start_probe.wait_for_completed(BlockingOp::StartTorrent, 1);
-    finish_one_job(cx, &harness);
+    finish_download_jobs(&harness, cx);
 
-    assert_no_violations(&folder_probe, "folder creation");
-    assert_no_violations(&start_probe, "engine start");
-    assert_off_ui_events(&folder_probe, "folder creation");
-    assert_off_ui_events(&start_probe, "engine start");
+    assert_blocking_events_off_ui(&folder_probe, "folder creation");
+    assert_blocking_events_off_ui(&start_probe, "engine start");
     cx.update(|cx| {
         let entry = harness
             .view
@@ -305,13 +257,12 @@ fn load_downloads_seed_inspection_off_ui(cx: &mut TestAppContext) {
     let probe = BlockingProbe::new("seed", BlockingOp::CanSeedFromStored, "h5seed01");
     probe.close_gate();
     let harness = open_shell_with(cx, write_seed_probe_state);
-    assert_no_violations(&probe, "stored seed inspection");
+    assert_blocking_events_off_ui(&probe, "stored seed inspection");
     probe.wait_for_entered(BlockingOp::CanSeedFromStored, 1);
     probe.open_gate();
     probe.wait_for_completed(BlockingOp::CanSeedFromStored, 1);
-    finish_one_job(cx, &harness);
-    assert_no_violations(&probe, "stored seed inspection");
-    assert_off_ui_events(&probe, "stored seed inspection");
+    finish_download_jobs(&harness, cx);
+    assert_blocking_events_off_ui(&probe, "stored seed inspection");
     cx.update(|cx| {
         assert!(
             harness
@@ -364,12 +315,10 @@ fn request_remove_plans_deletion_off_ui(cx: &mut TestAppContext) {
     plan_probe.wait_for_entered(BlockingOp::PlanEntryDeletion, 1);
     plan_probe.open_gate();
     plan_probe.wait_for_completed(BlockingOp::PlanEntryDeletion, 1);
-    finish_one_job(cx, &harness);
+    finish_download_jobs(&harness, cx);
 
-    assert_no_violations(&plan_probe, "remove planning");
-    assert_no_violations(&candidates_probe, "deletion candidates");
-    assert_off_ui_events(&plan_probe, "remove planning");
-    assert_off_ui_events(&candidates_probe, "deletion candidates");
+    assert_blocking_events_off_ui(&plan_probe, "remove planning");
+    assert_blocking_events_off_ui(&candidates_probe, "deletion candidates");
     cx.update(|cx| {
         let confirm = harness
             .view
@@ -407,7 +356,7 @@ fn request_remove_ignores_stale_status_while_planning(cx: &mut TestAppContext) {
     plan_probe.close_gate();
 
     open_window_action(&harness, cx, DownloadAction::RequestRemove(id.to_string()));
-    assert_no_violations(&plan_probe, "remove planning");
+    assert_blocking_events_off_ui(&plan_probe, "remove planning");
     plan_probe.wait_for_entered(BlockingOp::PlanEntryDeletion, 1);
     cx.update(|cx| {
         harness.view.update(cx, |view, _| {
@@ -421,8 +370,8 @@ fn request_remove_ignores_stale_status_while_planning(cx: &mut TestAppContext) {
     });
     plan_probe.open_gate();
     plan_probe.wait_for_completed(BlockingOp::PlanEntryDeletion, 1);
-    finish_one_job(cx, &harness);
-    assert_no_violations(&plan_probe, "remove planning");
+    finish_download_jobs(&harness, cx);
+    assert_blocking_events_off_ui(&plan_probe, "remove planning");
     cx.update(|cx| {
         assert!(
             harness.view.read(cx).downloads_ctl.remove_confirm.is_none(),
@@ -474,15 +423,12 @@ fn confirm_remove_delete_plans_and_executes_off_ui(cx: &mut TestAppContext) {
     plan_probe.wait_for_entered(BlockingOp::PlanListedDeletion, 1);
     plan_probe.open_gate();
     plan_probe.wait_for_completed(BlockingOp::PlanListedDeletion, 1);
-    finish_one_job(cx, &harness);
-    finish_one_job(cx, &harness);
+    finish_download_jobs(&harness, cx);
+    finish_download_jobs(&harness, cx);
 
-    assert_no_violations(&plan_probe, "listed deletion plan");
-    assert_no_violations(&execute_probe, "deletion execution");
-    assert_no_violations(&cleanup_probe, "torrent state cleanup");
-    assert_off_ui_events(&plan_probe, "listed deletion plan");
-    assert_off_ui_events(&execute_probe, "deletion execution");
-    assert_off_ui_events(&cleanup_probe, "torrent state cleanup");
+    assert_blocking_events_off_ui(&plan_probe, "listed deletion plan");
+    assert_blocking_events_off_ui(&execute_probe, "deletion execution");
+    assert_blocking_events_off_ui(&cleanup_probe, "torrent state cleanup");
     assert!(!video.exists(), "listed file is deleted");
     cx.update(|cx| {
         assert!(
@@ -515,14 +461,13 @@ fn export_dialog_default_path_off_ui(cx: &mut TestAppContext) {
     probe.close_gate();
 
     open_window_action(&harness, cx, DownloadAction::ExportTorrent(id.to_string()));
-    assert_no_violations(&probe, "default export path");
+    assert_blocking_events_off_ui(&probe, "default export path");
     probe.wait_for_entered(BlockingOp::DefaultExportPath, 1);
     probe.open_gate();
     probe.wait_for_completed(BlockingOp::DefaultExportPath, 1);
-    finish_one_job(cx, &harness);
+    finish_download_jobs(&harness, cx);
 
-    assert_no_violations(&probe, "default export path");
-    assert_off_ui_events(&probe, "default export path");
+    assert_blocking_events_off_ui(&probe, "default export path");
     cx.update(|cx| {
         let view = harness.view.read(cx);
         let dialog = view
@@ -598,12 +543,10 @@ fn confirm_export_reads_and_writes_off_ui(cx: &mut TestAppContext) {
     write_probe.wait_for_entered(BlockingOp::ExportTorrentFile, 1);
     write_probe.open_gate();
     write_probe.wait_for_completed(BlockingOp::ExportTorrentFile, 1);
-    finish_one_job(cx, &harness);
+    finish_download_jobs(&harness, cx);
 
-    assert_no_violations(&read_probe, "entry torrent bytes");
-    assert_no_violations(&write_probe, "export write");
-    assert_off_ui_events(&read_probe, "entry torrent bytes");
-    assert_off_ui_events(&write_probe, "export write");
+    assert_blocking_events_off_ui(&read_probe, "entry torrent bytes");
+    assert_blocking_events_off_ui(&write_probe, "export write");
     assert_eq!(std::fs::read(&destination).expect("exported bytes"), bytes);
     cx.update(|cx| {
         let view = harness.view.read(cx);
@@ -638,7 +581,7 @@ fn persist_downloads_queues_latest_snapshot_off_ui(cx: &mut TestAppContext) {
             view.persist_downloads(cx);
         });
     });
-    assert_no_violations(&probe, "downloads persistence");
+    assert_blocking_events_off_ui(&probe, "downloads persistence");
     let events = probe.events();
     assert!(
         events.is_empty(),
@@ -652,7 +595,7 @@ fn persist_downloads_queues_latest_snapshot_off_ui(cx: &mut TestAppContext) {
             view.persist_downloads(cx);
         });
     });
-    assert_no_violations(&probe, "downloads persistence");
+    assert_blocking_events_off_ui(&probe, "downloads persistence");
     drop(probe);
     cx.run_until_parked();
     cx.run_until_parked();
@@ -679,11 +622,10 @@ fn stop_share_removes_stored_torrent_off_ui(cx: &mut TestAppContext) {
     let probe = BlockingProbe::new("share-remove", BlockingOp::RemoveStoredTorrentForId, id);
 
     open_window_action(&harness, cx, DownloadAction::StopShare(id.to_string()));
-    assert_no_violations(&probe, "share stored torrent removal");
-    finish_one_job(cx, &harness);
+    assert_blocking_events_off_ui(&probe, "share stored torrent removal");
+    finish_download_jobs(&harness, cx);
 
-    assert_no_violations(&probe, "share stored torrent removal");
-    assert_off_ui_events(&probe, "share stored torrent removal");
+    assert_blocking_events_off_ui(&probe, "share stored torrent removal");
     assert!(!stored.exists(), "share stored torrent state is removed");
 }
 
@@ -714,7 +656,7 @@ fn start_engine_runs_once_and_cancel_discards_late_handle_off_ui(cx: &mut TestAp
     probe.close_gate();
 
     open_window_action(&harness, cx, DownloadAction::Retry(id.to_string()));
-    assert_no_violations(&probe, "engine start");
+    assert_blocking_events_off_ui(&probe, "engine start");
     probe.wait_for_entered(BlockingOp::StartTorrent, 1);
     cx.update(|cx| {
         harness.view.update(cx, |view, cx| {
@@ -725,14 +667,13 @@ fn start_engine_runs_once_and_cancel_discards_late_handle_off_ui(cx: &mut TestAp
         });
     });
     open_window_action(&harness, cx, DownloadAction::Cancel(id.to_string()));
-    assert_no_violations(&probe, "engine start");
+    assert_blocking_events_off_ui(&probe, "engine start");
     probe.open_gate();
     probe.wait_for_completed(BlockingOp::StartTorrent, 1);
-    finish_one_job(cx, &harness);
-    finish_one_job(cx, &harness);
+    finish_download_jobs(&harness, cx);
+    finish_download_jobs(&harness, cx);
 
-    assert_no_violations(&probe, "engine start");
-    assert_off_ui_events(&probe, "engine start");
+    assert_blocking_events_off_ui(&probe, "engine start");
     let events = probe.events();
     assert_eq!(
         events.len(),
@@ -1081,9 +1022,7 @@ fn open_view_share_start_populates_row_and_stored_torrent(cx: &mut TestAppContex
     });
 
     submit_share_source(&harness, &source, cx);
-    cx.update(|cx| harness.view.read(cx).test_wait_for_download_jobs());
-    cx.update(|cx| harness.view.read(cx).test_wake_download_waiters());
-    cx.run_until_parked();
+    finish_download_jobs(&harness, cx);
 
     assert!(
         probe.violations().is_empty(),
@@ -1181,7 +1120,7 @@ fn pending_unprotected_share_completing_after_opt_out_is_stopped(cx: &mut TestAp
     });
     gate.release();
     for _ in 0..4 {
-        finish_one_job(cx, &harness);
+        finish_download_jobs(&harness, cx);
     }
     assert!(
         probe.violations().is_empty(),
@@ -1211,6 +1150,111 @@ fn pending_unprotected_share_completing_after_opt_out_is_stopped(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn unprotected_share_start_is_stopped_when_opt_out_is_off(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let (_source_dir, source) = write_share_source("Stopped Share.mkv");
+    let probe = HandleProbe::new("share-start-unprotected-off");
+    probe.set_share_progress(test_share_progress());
+    let hook_probe = probe.clone();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            assert!(!view.settings_ctl.settings.allow_torrents_without_vpn);
+            view.test_set_share_start(Box::new(move || {
+                fake_share_handle_with_protection(hook_probe, VpnProtection::Unprotected)
+            }));
+        });
+    });
+
+    submit_share_source(&harness, &source, cx);
+    finish_download_jobs(&harness, cx);
+
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.downloads_ctl.share_busy);
+        assert_eq!(
+            view.downloads_ctl.share_error.as_deref(),
+            Some(STOPPED_TORRENTS_WITHOUT_VPN)
+        );
+        assert!(view.downloads_ctl.shares.is_empty());
+        assert!(view.downloads_ctl.unprotected_shares.is_empty());
+        assert_eq!(view.downloads_runtime.share_ids(), Vec::<String>::new());
+    });
+    let ctx = cx.update(|cx| harness.view.read(cx).profile_ctx().cloned());
+    assert!(
+        stored_share_torrents(&ctx.expect("profile ctx")).is_empty(),
+        "stopped share start must not leave stored torrent state"
+    );
+}
+
+#[gpui_kit::test]
+fn unprotected_share_start_is_allowed_and_tracked_when_opt_out_is_on(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let (_source_dir, source) = write_share_source("Allowed Share.mkv");
+    let probe = HandleProbe::new("share-start-unprotected-on");
+    probe.set_share_progress(test_share_progress());
+    let hook_probe = probe.clone();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, cx| {
+            view.set_allow_torrents_without_vpn(true, cx);
+            view.test_set_share_start(Box::new(move || {
+                fake_share_handle_with_protection(hook_probe, VpnProtection::Unprotected)
+            }));
+        });
+    });
+
+    submit_share_source(&harness, &source, cx);
+    finish_download_jobs(&harness, cx);
+
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.downloads_ctl.share_busy);
+        assert_eq!(view.downloads_ctl.share_error, None);
+        assert_eq!(view.downloads_ctl.shares.len(), 1);
+        let id = view.downloads_ctl.shares[0].id.clone();
+        assert!(view.downloads_ctl.unprotected_shares.contains(&id));
+        assert_eq!(view.downloads_runtime.share_ids(), vec![id]);
+    });
+}
+
+#[gpui_kit::test]
+fn protected_share_start_is_allowed_without_opt_in_and_not_tracked_as_unprotected(
+    cx: &mut TestAppContext,
+) {
+    let harness = open_shell(cx);
+    let (_source_dir, source) = write_share_source("Protected Share.mkv");
+    let probe = HandleProbe::new("share-start-protected");
+    probe.set_share_progress(test_share_progress());
+    let hook_probe = probe.clone();
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            assert!(!view.settings_ctl.settings.allow_torrents_without_vpn);
+            view.test_set_share_start(Box::new(move || {
+                fake_share_handle_with_protection(
+                    hook_probe,
+                    VpnProtection::Protected {
+                        interface: "tun0".to_string(),
+                    },
+                )
+            }));
+        });
+    });
+
+    submit_share_source(&harness, &source, cx);
+    finish_download_jobs(&harness, cx);
+
+    cx.update(|cx| {
+        let view = harness.view.read(cx);
+        assert!(!view.downloads_ctl.share_busy);
+        assert_eq!(view.downloads_ctl.share_error, None);
+        assert_eq!(view.downloads_ctl.shares.len(), 1);
+        let id = view.downloads_ctl.shares[0].id.clone();
+        assert!(!view.downloads_ctl.unprotected_shares.contains(&id));
+        assert!(view.downloads_ctl.unprotected_shares.is_empty());
+        assert_eq!(view.downloads_runtime.share_ids(), vec![id]);
+    });
+}
+
+#[gpui_kit::test]
 fn play_download_verifies_completion_off_ui(cx: &mut TestAppContext) {
     let harness = open_shell(cx);
     let root = tempfile::tempdir().expect("download root");
@@ -1234,14 +1278,13 @@ fn play_download_verifies_completion_off_ui(cx: &mut TestAppContext) {
     probe.close_gate();
 
     open_window_action(&harness, cx, DownloadAction::Play(id.to_string()));
-    assert_no_violations(&probe, "play completion verification");
+    assert_blocking_events_off_ui(&probe, "play completion verification");
     probe.wait_for_entered(BlockingOp::VerifiedCompletionStatus, 1);
     probe.open_gate();
     probe.wait_for_completed(BlockingOp::VerifiedCompletionStatus, 1);
-    finish_one_job(cx, &harness);
+    finish_download_jobs(&harness, cx);
 
-    assert_no_violations(&probe, "play completion verification");
-    assert_off_ui_events(&probe, "play completion verification");
+    assert_blocking_events_off_ui(&probe, "play completion verification");
     cx.update(|cx| {
         let status = harness
             .view

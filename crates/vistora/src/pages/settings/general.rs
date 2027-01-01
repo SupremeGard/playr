@@ -14,7 +14,7 @@ use crate::services::settings_service::UserSettings;
 
 use super::SettingsHandler;
 use super::playback::on_off_label;
-use super::section;
+use super::section::{self, SettingsSection};
 
 pub(super) const LIBRARY_HELP: &str = "Library folders are separated by “;” and override PLAYR_LIBRARY while set. Content hashing for duplicate candidates is off by default; when turned on, the Library duplicates view can hash same-size candidate files by SHA-256 in the background (never during playback) to verify exact duplicates. Hashing is grouping only \u{2014} no file is ever deleted, moved, or changed.";
 pub(super) const DISCOVERY_HELP: &str = "The TMDB API key (free at themoviedb.org) enables trending rows, ratings, cast and poster enrichment; it is stored in plaintext in vistora-settings.json — the TMDB_API_KEY environment variable works too, and a saved key here wins over it.";
@@ -106,7 +106,7 @@ pub(super) fn library_panel(
 ) -> impl IntoElement {
     section::retained_panel(cx)
         .child(section::section_header(
-            section::SECTION_TITLES[3],
+            SettingsSection::Library,
             LIBRARY_HELP,
             cx,
         ))
@@ -131,7 +131,7 @@ pub(super) fn discovery_panel(
 ) -> impl IntoElement {
     section::retained_panel(cx)
         .child(section::section_header(
-            section::SECTION_TITLES[4],
+            SettingsSection::Discovery,
             DISCOVERY_HELP,
             cx,
         ))
@@ -173,19 +173,11 @@ fn allow_no_vpn_row(
     } else {
         "Off (default). Manual torrent starts need a detected VPN."
     };
-    let mut row = h_flex()
+    let mut row = section::row_shell(cx)
         .id("settings-allow-torrents-without-vpn-row")
         .role(Role::Group)
         .aria_label("Allow torrents without VPN")
         .test_support()
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             v_flex()
                 .flex_1()
@@ -248,7 +240,7 @@ pub(super) fn network_panel(inputs: NetworkPanelInputs<'_>, cx: &mut App) -> imp
     } = inputs;
     section::retained_panel(cx)
         .child(section::section_header(
-            section::SECTION_TITLES[5],
+            SettingsSection::Network,
             NETWORK_HELP,
             cx,
         ))
@@ -313,24 +305,8 @@ fn limit_row(inputs: LimitRowInputs, cx: &mut App) -> impl IntoElement {
         on_up,
     } = inputs;
     let value = crate::pages::downloads::format_rate_limit(bps);
-    h_flex()
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .w(rems(10.0))
-                .flex_shrink_0()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(label.to_string()),
-        )
+    section::row_shell(cx)
+        .child(section::row_label(label, cx))
         .child(
             h_flex()
                 .flex_1()
@@ -374,7 +350,7 @@ pub(super) fn save_button(on_save: SettingsHandler) -> impl IntoElement {
 }
 
 pub(super) fn security_header(cx: &mut App) -> impl IntoElement {
-    section::section_header(section::SECTION_TITLES[6], SECURITY_HELP, cx)
+    section::section_header(SettingsSection::Security, SECURITY_HELP, cx)
 }
 
 pub(super) fn adult_blocking_row(cx: &mut App) -> impl IntoElement {
@@ -403,7 +379,7 @@ pub(super) fn diagnostics_panel(
         .id("settings-diagnostics-panel")
         .test_support()
         .child(section::section_header(
-            section::SECTION_TITLES[8],
+            SettingsSection::Diagnostics,
             DIAGNOSTICS_HELP,
             cx,
         ))

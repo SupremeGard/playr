@@ -14,6 +14,7 @@ use gpui_kit::{
 
 use crate::components::controls::{chip, pill, popover_panel, primary_button, secondary_button};
 use crate::components::poster_card::{OpenHandler, PlayHandler};
+use crate::services::text::truncate_chars;
 use crate::services::{MediaKind, MediaRef};
 use crate::state::search_state::{SearchState, SearchSubmitPlan, plan_search_submit};
 use crate::theme::{SEARCH_THUMB_HEIGHT_REMS, SEARCH_THUMB_WIDTH_REMS};
@@ -186,7 +187,7 @@ fn append_direct_link_prompt(
             .text_size(rems(0.75))
             .text_color(cx.theme().muted_foreground)
             .text_ellipsis()
-            .child(truncate_display(query, 64)),
+            .child(truncate_chars(query, 64)),
     )
 }
 
@@ -441,20 +442,10 @@ pub(crate) fn result_meta(media: &MediaRef) -> String {
     parts.join(" · ")
 }
 
-#[must_use]
-pub(crate) fn truncate_display(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        return text.to_string();
-    }
-    let keep = max_chars.saturating_sub(1);
-    let mut out: String = text.chars().take(keep).collect();
-    out.push('…');
-    out
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{result_meta, truncate_display, type_label};
+    use super::{result_meta, type_label};
+    use crate::services::text::truncate_chars;
     use crate::services::{MediaKind, MediaRef};
 
     #[test]
@@ -488,8 +479,8 @@ mod tests {
 
     #[test]
     fn truncate_display_respects_character_budget() {
-        assert_eq!(truncate_display("short", 10), "short");
-        assert_eq!(truncate_display("0123456789abcdef", 8), "0123456…");
-        assert_eq!(truncate_display("magnet:?xt=abcdef", 12), "magnet:?xt=…");
+        assert_eq!(truncate_chars("short", 10), "short");
+        assert_eq!(truncate_chars("0123456789abcdef", 8), "0123456…");
+        assert_eq!(truncate_chars("magnet:?xt=abcdef", 12), "magnet:?xt=…");
     }
 }

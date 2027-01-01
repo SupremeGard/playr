@@ -12,6 +12,12 @@ use super::super::state::details_state::EpisodesState;
 use super::super::state::home_state::{
     HomeDerivationInputs, HomeDerivations, HomeKey, derive_home,
 };
+use super::PageGrid;
+
+struct HistoryPageRequest {
+    continue_only: bool,
+    viewport_width: f32,
+}
 
 impl VistoraView {
     fn enrichment_refs(&self) -> Vec<&MediaRef> {
@@ -51,6 +57,7 @@ impl VistoraView {
     pub(super) fn render_collection_page(
         &self,
         handlers: &PageHandlers,
+        viewport_width: f32,
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
@@ -82,6 +89,7 @@ impl VistoraView {
                 delete_target: self.collections_ctl.collection_delete_target.as_deref(),
                 rename_input: &self.collections_ctl.collection_rename_input,
                 watchlisted,
+                viewport_width,
                 on_open: handlers.open.clone(),
                 on_toggle_watchlist: handlers.watch.clone(),
                 on_action: &handlers.collection_action,
@@ -182,7 +190,7 @@ impl VistoraView {
     pub(super) fn render_watchlist_page(
         &self,
         handlers: &PageHandlers,
-        columns: usize,
+        grid: PageGrid,
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
@@ -197,7 +205,8 @@ impl VistoraView {
                 items: &enriched,
                 tab: self.watchlist_ctl.watchlist_tab,
                 on_set_tab: &handlers.set_watchlist_tab,
-                columns,
+                columns: grid.columns,
+                viewport_width: grid.viewport_width,
                 watchlisted,
                 on_open: handlers.open.clone(),
                 on_toggle_watchlist: handlers.watch.clone(),
@@ -211,30 +220,42 @@ impl VistoraView {
     pub(super) fn render_continue_watching_page(
         &self,
         handlers: &PageHandlers,
+        viewport_width: f32,
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let pool = self.enrichment_refs();
-        let stats = self.history_ctl.stats_now();
-        pages::history::render(
-            &pages::history::HistoryRenderInputs {
-                items: &self.history_ctl.history,
-                state: &self.history_ctl.history_state,
+        self.render_history_with(
+            HistoryPageRequest {
                 continue_only: true,
-                pool: &pool,
-                snapshot: &stats,
-                watchlisted,
-                on_open: handlers.open.clone(),
-                on_toggle_watchlist: handlers.watch.clone(),
-                on_play: handlers.play.clone(),
+                viewport_width,
             },
+            handlers,
+            watchlisted,
             cx,
         )
-        .into_any_element()
     }
 
     pub(super) fn render_history_page(
         &self,
+        handlers: &PageHandlers,
+        viewport_width: f32,
+        watchlisted: &dyn Fn(&str) -> bool,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
+        self.render_history_with(
+            HistoryPageRequest {
+                continue_only: false,
+                viewport_width,
+            },
+            handlers,
+            watchlisted,
+            cx,
+        )
+    }
+
+    fn render_history_with(
+        &self,
+        page: HistoryPageRequest,
         handlers: &PageHandlers,
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
@@ -245,9 +266,10 @@ impl VistoraView {
             &pages::history::HistoryRenderInputs {
                 items: &self.history_ctl.history,
                 state: &self.history_ctl.history_state,
-                continue_only: false,
+                continue_only: page.continue_only,
                 pool: &pool,
                 snapshot: &stats,
+                viewport_width: page.viewport_width,
                 watchlisted,
                 on_open: handlers.open.clone(),
                 on_toggle_watchlist: handlers.watch.clone(),
@@ -261,7 +283,7 @@ impl VistoraView {
     pub(super) fn render_library_page(
         &self,
         handlers: &PageHandlers,
-        columns: usize,
+        grid: PageGrid,
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
@@ -293,7 +315,8 @@ impl VistoraView {
                 on_set_filters: &handlers.set_filters,
                 on_save_preset: &handlers.save_filter_preset,
                 on_delete_preset: &handlers.delete_filter_preset,
-                columns,
+                columns: grid.columns,
+                viewport_width: grid.viewport_width,
                 watchlisted,
                 collection_summaries: &collection_summaries,
                 collection_new_name_input: &self.collections_ctl.collection_new_name_input,
@@ -322,15 +345,20 @@ impl VistoraView {
         .into_any_element()
     }
 
-    pub(super) fn render_statistics_page(&self, cx: &mut App) -> gpui_kit::AnyElement {
+    pub(super) fn render_statistics_page(
+        &self,
+        viewport_width: f32,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
         let stats = self.history_ctl.stats_now();
-        pages::statistics::render(&stats, &self.history_ctl.history_state, cx).into_any_element()
+        pages::statistics::render(&stats, &self.history_ctl.history_state, viewport_width, cx)
+            .into_any_element()
     }
 
     pub(super) fn render_downloads_page(
         &self,
         handlers: &PageHandlers,
-        columns: usize,
+        grid: PageGrid,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
         pages::downloads::render(
@@ -354,7 +382,8 @@ impl VistoraView {
                 seeding_policy: self.settings_ctl.settings.seeding_policy,
                 download_limit_bps: self.settings_ctl.settings.download_limit_bps,
                 upload_limit_bps: self.settings_ctl.settings.upload_limit_bps,
-                columns,
+                columns: grid.columns,
+                viewport_width: grid.viewport_width,
                 on_action: handlers.downloads_action.clone(),
             },
             cx,

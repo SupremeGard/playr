@@ -184,6 +184,66 @@ fn tracks_payload_subtitle_track_labels_fall_back_and_dedupe_language() {
 }
 
 #[test]
+fn tracks_payload_subtitle_track_labels_trim_blank_fields_and_keep_order() {
+    let mut state = PlayerUiState {
+        subtitle_available: true,
+        selected_subtitle_track: Some(TrackId(1)),
+        tracks: vec![
+            PlayerTrack {
+                id: TrackId(1),
+                kind: TrackKind::Subtitle,
+                language: Some("  eng ".to_string()),
+                title: Some(" ENG ".to_string()),
+                codec: Some("  ass  ".to_string()),
+                ..PlayerTrack::default()
+            },
+            PlayerTrack {
+                id: TrackId(2),
+                kind: TrackKind::Subtitle,
+                language: Some("   ".to_string()),
+                title: Some("  Commentary ".to_string()),
+                codec: None,
+                external_path: Some("/tmp/commentary.srt".to_string()),
+                ..PlayerTrack::default()
+            },
+            PlayerTrack {
+                id: TrackId(3),
+                kind: TrackKind::Subtitle,
+                title: Some(String::new()),
+                codec: Some(" \t ".to_string()),
+                ..PlayerTrack::default()
+            },
+        ],
+        ..PlayerUiState::new("Sintel")
+    };
+    state.toggle_menu(PlayerMenu::Tracks);
+    let model = state.active_menu_model().expect("tracks model");
+    assert_eq!(
+        model.subtitle_tracks,
+        vec![
+            PlayerMenuSubtitleTrack {
+                id: TrackId(1),
+                label: "eng".to_string(),
+                detail: "ass · Embedded".to_string(),
+                selected: true,
+            },
+            PlayerMenuSubtitleTrack {
+                id: TrackId(2),
+                label: "Commentary".to_string(),
+                detail: "External".to_string(),
+                selected: false,
+            },
+            PlayerMenuSubtitleTrack {
+                id: TrackId(3),
+                label: "Subtitle 3".to_string(),
+                detail: "Embedded".to_string(),
+                selected: false,
+            },
+        ]
+    );
+}
+
+#[test]
 fn tracks_payload_uses_rich_audio_track_descriptor_when_present() {
     let mut state = PlayerUiState {
         audio_track_count: 2,

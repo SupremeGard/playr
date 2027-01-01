@@ -6,6 +6,9 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{App, AppContext as _, ElementId, Entity, TestAppContext, Window, WindowHandle};
 use vistora::test_api::{Page, VistoraView};
 
+use crate::harness::core::{
+    deliver_serve, deliver_stream_remux, queue_serve, queue_stream_remux, reset_serve,
+};
 use crate::harness::fixture::Fixture;
 use crate::harness::seed;
 use crate::harness::support::{
@@ -252,12 +255,6 @@ fn open_metadata_movie_details(
     .expect("open metadata details failed");
 }
 
-fn queue_serve(cx: &mut TestAppContext, view: &Entity<VistoraView>, kind: &str, payload: &str) {
-    cx.update(|cx| {
-        view.update(cx, |view, _| view.test_queue_serve_outcome(kind, payload));
-    });
-}
-
 fn click_details_play_loading(
     cx: &mut TestAppContext,
     handle: ShellWindow,
@@ -311,14 +308,12 @@ fn pending_and_failed_serve_slash_flow(
     .expect("pending serve slash failed");
     cx.run_until_parked();
 
-    cx.update(|cx| {
-        view.update(cx, |view, _| {
-            view.test_deliver_pending_serve_outcome(
-                "failed_no_match",
-                "no match for \"Drama Candidate\"",
-            );
-        });
-    });
+    deliver_serve(
+        cx,
+        view,
+        "failed_no_match",
+        "no match for \"Drama Candidate\"",
+    );
     advance_clock(cx, Duration::from_millis(60));
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
@@ -364,11 +359,7 @@ fn remux_preparing_and_failure_slash_flow(
     view: &Entity<VistoraView>,
 ) {
     queue_serve(cx, view, "serving", SERVED_MKV_URL);
-    cx.update(|cx| {
-        view.update(cx, |view, _| {
-            view.test_queue_stream_remux_result("pending", "");
-        });
-    });
+    queue_stream_remux(cx, view, "pending", "");
     click_details_play_loading(cx, handle, view, "Looking for a playable source");
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
@@ -394,11 +385,7 @@ fn remux_preparing_and_failure_slash_flow(
     })
     .expect("remux preparing slash failed");
 
-    cx.update(|cx| {
-        view.update(cx, |view, _| {
-            view.test_deliver_pending_stream_remux_outcome("error", "fixture remux failed");
-        });
-    });
+    deliver_stream_remux(cx, view, "error", "fixture remux failed");
     advance_clock(cx, Duration::from_millis(60));
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
@@ -422,8 +409,8 @@ fn remux_preparing_and_failure_slash_flow(
         clear_search_value(window, view, cx);
         slash_focuses_search_and_opens_panel(window, cx, "remux failure fallback Player");
         escape_closes_search_stays_player(window, view, cx, "remux failure fallback Player");
-        view.update(cx, |view, _| view.test_reset_serve_outcomes());
     })
     .expect("remux failure slash failed");
+    reset_serve(cx, view);
     cx.run_until_parked();
 }

@@ -9,6 +9,7 @@ use thiserror::Error;
 
 use super::player_subtitle;
 use super::subtitle_service;
+use crate::services::text::sanitize_control_text;
 
 pub(crate) const OPENSUBTITLES_URL_ENV: &str = "PLAYR_VISTORA_OPENSUBTITLES_URL";
 pub(crate) const OPENSUBTITLES_KEY_ENV: &str = "PLAYR_VISTORA_OPENSUBTITLES_KEY";
@@ -398,15 +399,6 @@ fn parse_bool(value: Option<&Value>) -> bool {
     value.and_then(Value::as_bool).unwrap_or(false)
 }
 
-fn clean_display_text(raw: &str, max_chars: usize) -> String {
-    raw.chars()
-        .filter(|ch| !ch.is_control())
-        .take(max_chars)
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
 fn format_from_file_name(file_name: &str) -> String {
     file_name
         .rsplit_once('.')
@@ -448,7 +440,7 @@ pub(crate) fn parse_search_response(
         let Some(file_name) = file
             .get("file_name")
             .and_then(Value::as_str)
-            .map(|name| clean_display_text(name, MAX_FILE_NAME_CHARS))
+            .map(|name| sanitize_control_text(name, MAX_FILE_NAME_CHARS))
             .filter(|name| !name.is_empty())
         else {
             continue;
@@ -456,7 +448,7 @@ pub(crate) fn parse_search_response(
         let language = attributes
             .get("language")
             .and_then(Value::as_str)
-            .map(|language| clean_display_text(language, 16).to_ascii_lowercase())
+            .map(|language| sanitize_control_text(language, 16).to_ascii_lowercase())
             .filter(|language| !language.is_empty())
             .unwrap_or_else(|| "und".to_string());
         results.push(SubtitleSearchResult {
@@ -528,7 +520,7 @@ fn parse_download_response(
     let file_name = value
         .get("file_name")
         .and_then(Value::as_str)
-        .map(|name| clean_display_text(name, MAX_FILE_NAME_CHARS))
+        .map(|name| sanitize_control_text(name, MAX_FILE_NAME_CHARS))
         .filter(|name| !name.is_empty());
     Ok(SubtitleDownloadTicket { link, file_name })
 }

@@ -5,7 +5,7 @@ use gpui_kit::Context;
 use crate::services::ProfileContext;
 use crate::services::downloads_service::{
     self, SeedStartFailure, SeedStartOutcome, SeedStartRequest, SeedStartSubmission,
-    SeedingDecision, SeedingPolicy, ShareHandle, ShareState, VpnProtection,
+    SeedingDecision, SeedingPolicy, ShareHandle, ShareState,
 };
 use crate::services::settings_service::{self, TorrentStartIntent};
 use crate::state::downloads_state::{
@@ -160,13 +160,13 @@ impl VistoraView {
 
     fn finish_seed_started_checked(&mut self, id: &str, cx: &mut Context<Self>) {
         let protection = self.downloads_runtime.seed_vpn_protection(id);
-        let unprotected = matches!(protection, Some(VpnProtection::Unprotected));
-        if super::policy::must_stop_unprotected(
+        let unprotected = settings_service::is_unprotected(protection.as_ref());
+        if settings_service::must_stop_unprotected(
             protection.as_ref(),
             self.settings_ctl.settings.allow_torrents_without_vpn,
         ) {
             let _ = self.downloads_runtime.stop_seed(id);
-            self.downloads_ctl.unprotected_entries.remove(id);
+            self.downloads_ctl.set_entry_unprotected(id, false);
             if let Some(entry) = self.downloads_ctl.entry_mut(id) {
                 entry.session.was_seeding = false;
                 if let Some(path) = entry.session.completed_path.clone() {
@@ -183,18 +183,16 @@ impl VistoraView {
         }
         self.finish_seed_started(id, cx);
         if self.downloads_runtime.has_seed(id) && unprotected {
-            self.downloads_ctl
-                .unprotected_entries
-                .insert(id.to_string());
+            self.downloads_ctl.set_entry_unprotected(id, true);
         } else {
-            self.downloads_ctl.unprotected_entries.remove(id);
+            self.downloads_ctl.set_entry_unprotected(id, false);
         }
     }
 
     fn finish_seed_started(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.downloads_ctl.entry(id).is_none() || !self.downloads_runtime.has_seed(id) {
             let _ = self.downloads_runtime.stop_seed(id);
-            self.downloads_ctl.unprotected_entries.remove(id);
+            self.downloads_ctl.set_entry_unprotected(id, false);
             return;
         }
         if let Some(entry) = self.downloads_ctl.entry_mut(id) {
@@ -395,12 +393,8 @@ impl VistoraView {
     }
 
     pub(super) fn cycle_seeding_policy(&mut self, cx: &mut Context<Self>) {
-        let next = match self.settings_ctl.settings.seeding_policy {
-            SeedingPolicy::Ask => SeedingPolicy::Seed,
-            SeedingPolicy::Seed => SeedingPolicy::Stop,
-            SeedingPolicy::Stop => SeedingPolicy::Ask,
-        };
-        self.settings_ctl.settings.seeding_policy = next;
+        self.settings_ctl.settings.seeding_policy =
+            settings_service::next_seeding_policy(self.settings_ctl.settings.seeding_policy);
         self.apply_seeding_policy(cx);
         self.persist_settings_quiet(cx);
         cx.notify();
@@ -486,7 +480,7 @@ impl VistoraView {
         let seed_ids = self.downloads_runtime.seed_ids();
         for id in seed_ids {
             self.downloads_runtime.stop_seed(&id);
-            self.downloads_ctl.unprotected_entries.remove(&id);
+            self.downloads_ctl.set_entry_unprotected(&id, false);
             if let Some(entry) = self.downloads_ctl.entry_mut(&id)
                 && let Some(path) = entry.session.completed_path.clone()
             {

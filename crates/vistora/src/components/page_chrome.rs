@@ -5,39 +5,40 @@ use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement as _, Styled as _, StyledImage as _, div, rems,
 };
 
+use crate::components::controls::panel_surface;
 use crate::services::MediaRef;
+use crate::services::text::plural;
+
+pub(crate) fn eyebrow(label: &str, cx: &App) -> gpui_kit::Div {
+    div()
+        .text_xs()
+        .font_semibold()
+        .text_color(cx.theme().primary)
+        .child(label.to_string())
+}
 
 pub(crate) fn heading_block(
-    eyebrow: &str,
+    eyebrow_label: &str,
     title: &str,
     subtitle: &str,
     cx: &mut App,
 ) -> impl IntoElement {
-    heading_with_optional_subtitle(eyebrow, title, Some(subtitle), cx)
+    heading_with_optional_subtitle(eyebrow_label, title, Some(subtitle), cx)
 }
 
 pub(crate) fn heading_with_optional_subtitle(
-    eyebrow: &str,
+    eyebrow_label: &str,
     title: &str,
     subtitle: Option<&str>,
     cx: &mut App,
 ) -> impl IntoElement {
-    let mut block = v_flex()
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().primary)
-                .child(eyebrow.to_string()),
-        )
-        .child(
-            div()
-                .text_size(rems(1.875))
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(title.to_string()),
-        );
+    let mut block = v_flex().gap_2().child(eyebrow(eyebrow_label, cx)).child(
+        div()
+            .text_size(rems(1.875))
+            .font_semibold()
+            .text_color(cx.theme().foreground)
+            .child(title.to_string()),
+    );
     if let Some(subtitle) = subtitle {
         block = block.child(
             div()
@@ -50,12 +51,7 @@ pub(crate) fn heading_with_optional_subtitle(
 }
 
 pub(crate) fn stat_panel(cx: &App) -> gpui_kit::Div {
-    v_flex()
-        .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
+    panel_surface(cx).v_flex().p_4()
 }
 
 pub(crate) fn stat_card(label: &str, value: String, sub: String, cx: &mut App) -> impl IntoElement {
@@ -88,7 +84,7 @@ pub(crate) fn stat_card(label: &str, value: String, sub: String, cx: &mut App) -
 pub(crate) fn tracked_entries_sub(tracked: usize) -> String {
     format!(
         "Across {tracked} tracked entr{}",
-        if tracked == 1 { "y" } else { "ies" }
+        plural(tracked == 1, "y", "ies")
     )
 }
 
@@ -136,16 +132,12 @@ pub(crate) fn media_cover_layer(media: &MediaRef, line_clamp: usize, cx: &mut Ap
 }
 
 pub(crate) fn portrait_artwork(media: &MediaRef, cx: &mut App) -> AnyElement {
-    div()
+    panel_surface(cx)
         .relative()
         .w(rems(10.))
         .h(rems(15.))
         .flex_shrink_0()
-        .rounded_lg()
         .overflow_hidden()
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().secondary)
         .child(media_cover_layer(media, 3, cx))
         .into_any_element()
 }
@@ -166,6 +158,9 @@ mod tests {
     fn page_chrome_helpers_construct_with_theme(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|app| {
             gpui_kit::init(app);
+            {
+                let _eyebrow = eyebrow("BROWSE", app);
+            }
             {
                 let _heading = heading_block("EYEBROW", "Title", "Subtitle", app);
             }
@@ -192,5 +187,72 @@ mod tests {
                 let _portrait_fallback = portrait_artwork(&fallback, app);
             }
         });
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn eyebrow_matches_inline_reference_geometry(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::base::{Root, h_flex};
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{
+            AppContext as _, Context, InteractiveElement as _, Render, TestSupportExt as _, Window,
+            px, size,
+        };
+
+        struct EyebrowHarness;
+
+        impl Render for EyebrowHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                h_flex()
+                    .items_start()
+                    .child(
+                        div()
+                            .id("eyebrow-helper")
+                            .test_support()
+                            .child(eyebrow("BROWSE", cx)),
+                    )
+                    .child(
+                        div().id("eyebrow-inline").test_support().child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(cx.theme().primary)
+                                .child("BROWSE"),
+                        ),
+                    )
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let handle = cx.open_window(size(px(320.), px(200.)), |window, cx| {
+            let view = cx.new(|_| EyebrowHarness);
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let helper_bounds = window.find("eyebrow-helper").bounds();
+            let inline_bounds = window.find("eyebrow-inline").bounds();
+            assert!(
+                helper_bounds.size.width.as_f32() > 0.0
+                    && helper_bounds.size.width.as_f32() < 320.0
+                    && helper_bounds.size.height.as_f32() > 0.0,
+                "eyebrow helper paints an intrinsic non-empty box"
+            );
+            assert_eq!(
+                helper_bounds.size.width.as_f32(),
+                inline_bounds.size.width.as_f32(),
+                "eyebrow helper keeps inline width"
+            );
+            assert_eq!(
+                helper_bounds.size.height.as_f32(),
+                inline_bounds.size.height.as_f32(),
+                "eyebrow helper keeps inline height"
+            );
+        })
+        .expect("update_window failed");
     }
 }

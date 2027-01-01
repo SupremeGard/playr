@@ -13,6 +13,12 @@ pub(crate) struct HeaderOverlays {
     pub(crate) status: Option<gpui_kit::AnyElement>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct PageGrid {
+    pub(super) viewport_width: f32,
+    pub(super) columns: usize,
+}
+
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent transient header-panel flags mirror the shell controller state"

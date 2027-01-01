@@ -7,19 +7,21 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, Window, div, rems};
 
+use crate::components::controls::panel_surface;
+use crate::components::grid_row::grid_row;
 use crate::components::page_chrome::heading_block;
 use crate::components::poster_card::{OpenHandler, PlayHandler, WatchlistHandler, poster_card};
 use crate::components::states::empty_state_with_icon;
 use crate::services::MediaRef;
+use crate::services::text::plural;
 use crate::state::watchlist_state::WatchlistTab;
+use crate::theme::page_padding_rems;
 
 pub(crate) type SetTabHandler = Rc<dyn Fn(WatchlistTab, &mut Window, &mut App)>;
 
 struct TabButtonInputs<'a> {
-    id: &'static str,
-    label: &'a str,
     tab: WatchlistTab,
     current: WatchlistTab,
     on_set_tab: &'a SetTabHandler,
@@ -27,8 +29,6 @@ struct TabButtonInputs<'a> {
 
 fn tab_button(inputs: &TabButtonInputs<'_>, cx: &mut App) -> impl IntoElement {
     let TabButtonInputs {
-        id,
-        label,
         tab,
         current,
         on_set_tab,
@@ -36,10 +36,10 @@ fn tab_button(inputs: &TabButtonInputs<'_>, cx: &mut App) -> impl IntoElement {
     let tab = *tab;
     let selected = tab == *current;
     let handler = (*on_set_tab).clone();
-    let mut button = Button::new(*id)
+    let mut button = Button::new(tab.id())
         .ghost()
         .small()
-        .label((*label).to_string())
+        .label(tab.label().to_string())
         .text_color(if selected {
             cx.theme().primary
         } else {
@@ -58,41 +58,19 @@ fn tab_button(inputs: &TabButtonInputs<'_>, cx: &mut App) -> impl IntoElement {
 }
 
 fn tabs_row(tab: WatchlistTab, on_set_tab: &SetTabHandler, cx: &mut App) -> impl IntoElement {
-    h_flex().gap_2().children([
-        tab_button(
-            &TabButtonInputs {
-                id: "watchlist-tab-all",
-                label: "All titles",
-                tab: WatchlistTab::All,
-                current: tab,
-                on_set_tab,
-            },
-            cx,
-        )
-        .into_any_element(),
-        tab_button(
-            &TabButtonInputs {
-                id: "watchlist-tab-movies",
-                label: "Movies",
-                tab: WatchlistTab::Movies,
-                current: tab,
-                on_set_tab,
-            },
-            cx,
-        )
-        .into_any_element(),
-        tab_button(
-            &TabButtonInputs {
-                id: "watchlist-tab-recent",
-                label: "Recently added",
-                tab: WatchlistTab::Recent,
-                current: tab,
-                on_set_tab,
-            },
-            cx,
-        )
-        .into_any_element(),
-    ])
+    h_flex()
+        .gap_2()
+        .children(WatchlistTab::ALL.map(|candidate| {
+            tab_button(
+                &TabButtonInputs {
+                    tab: candidate,
+                    current: tab,
+                    on_set_tab,
+                },
+                cx,
+            )
+            .into_any_element()
+        }))
 }
 
 fn saved_header(count: usize, cx: &mut App) -> impl IntoElement {
@@ -111,21 +89,13 @@ fn saved_header(count: usize, cx: &mut App) -> impl IntoElement {
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(format!(
-                    "{} title{}",
-                    count,
-                    if count == 1 { "" } else { "s" }
-                )),
+                .child(format!("{} title{}", count, plural(count == 1, "", "s"))),
         )
 }
 
 fn hint_panel(cx: &mut App) -> impl IntoElement {
-    div()
+    panel_surface(cx)
         .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child("Keep your next pick close. Add more titles from Explore whenever you find one worth saving.")
@@ -136,6 +106,7 @@ pub(crate) struct WatchlistRenderInputs<'a> {
     pub(crate) tab: WatchlistTab,
     pub(crate) on_set_tab: &'a SetTabHandler,
     pub(crate) columns: usize,
+    pub(crate) viewport_width: f32,
     pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
     pub(crate) on_open: OpenHandler,
     pub(crate) on_toggle_watchlist: WatchlistHandler,
@@ -151,7 +122,12 @@ pub(crate) fn render(inputs: &WatchlistRenderInputs<'_>, cx: &mut App) -> impl I
     let on_open = inputs.on_open.clone();
     let on_toggle_watchlist = inputs.on_toggle_watchlist.clone();
     let on_play = inputs.on_play.clone();
-    let mut page = v_flex().gap_4().p_6();
+    let padding_rems = page_padding_rems(inputs.viewport_width);
+    let mut page = v_flex()
+        .gap_4()
+        .px(rems(padding_rems))
+        .pt(rems(1.5))
+        .pb(rems(1.5));
     page = page.child(heading_block(
         "YOUR COLLECTION",
         "Watchlist",
@@ -170,23 +146,18 @@ pub(crate) fn render(inputs: &WatchlistRenderInputs<'_>, cx: &mut App) -> impl I
     }
     page = page.child(saved_header(items.len(), cx));
     for chunk in items.chunks(columns.max(1)) {
-        page = page.child(
-            h_flex()
-                .items_start()
-                .gap_3()
-                .children(chunk.iter().map(|media| {
-                    let mut card = poster_card(
-                        media.clone(),
-                        watchlisted(&media.id),
-                        on_open.clone(),
-                        on_toggle_watchlist.clone(),
-                    );
-                    if media.play_target.is_some() {
-                        card = card.with_play(on_play.clone());
-                    }
-                    card.into_any_element()
-                })),
-        );
+        page = page.child(grid_row(chunk.iter().map(|media| {
+            let mut card = poster_card(
+                media.clone(),
+                watchlisted(&media.id),
+                on_open.clone(),
+                on_toggle_watchlist.clone(),
+            );
+            if media.play_target.is_some() {
+                card = card.with_play(on_play.clone());
+            }
+            card.into_any_element()
+        })));
     }
     page = page.child(hint_panel(cx));
     page

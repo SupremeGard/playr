@@ -6,6 +6,7 @@ use crate::services::downloads_service::test_support::{
 };
 use crate::services::downloads_service::{ShareHandle, VpnProtection};
 use crate::services::playback_service::ServeCancel;
+use crate::services::settings_service::is_unprotected;
 use crate::state::downloads_state::ShareEntry;
 
 use super::VistoraView;
@@ -23,10 +24,8 @@ impl VistoraView {
         probe: HandleProbe,
         torrent: bool,
     ) {
-        if torrent && matches!(probe.vpn_protection(), Some(VpnProtection::Unprotected)) {
-            self.downloads_ctl
-                .unprotected_entries
-                .insert(id.to_string());
+        if torrent && is_unprotected(probe.vpn_protection().as_ref()) {
+            self.downloads_ctl.set_entry_unprotected(id, true);
         }
         let _ = self
             .downloads_runtime
@@ -39,10 +38,8 @@ impl VistoraView {
         probe: HandleProbe,
         protection: Option<VpnProtection>,
     ) {
-        if matches!(protection, Some(VpnProtection::Unprotected)) {
-            self.downloads_ctl
-                .unprotected_entries
-                .insert(id.to_string());
+        if is_unprotected(protection.as_ref()) {
+            self.downloads_ctl.set_entry_unprotected(id, true);
         }
         let _ = self.downloads_runtime.insert_active(
             id.to_string(),
@@ -51,10 +48,8 @@ impl VistoraView {
     }
 
     pub(crate) fn test_attach_active_seed(&mut self, id: &str, probe: HandleProbe) {
-        if matches!(probe.vpn_protection(), Some(VpnProtection::Unprotected)) {
-            self.downloads_ctl
-                .unprotected_entries
-                .insert(id.to_string());
+        if is_unprotected(probe.vpn_protection().as_ref()) {
+            self.downloads_ctl.set_entry_unprotected(id, true);
         }
         let _ = self
             .downloads_runtime
@@ -67,10 +62,8 @@ impl VistoraView {
         probe: HandleProbe,
         protection: VpnProtection,
     ) {
-        if matches!(protection, VpnProtection::Unprotected) {
-            self.downloads_ctl
-                .unprotected_entries
-                .insert(id.to_string());
+        if is_unprotected(Some(&protection)) {
+            self.downloads_ctl.set_entry_unprotected(id, true);
         }
         let _ = self.downloads_runtime.insert_seed(
             id.to_string(),
@@ -97,8 +90,8 @@ impl VistoraView {
         protection: VpnProtection,
     ) {
         let progress = probe.share_progress();
-        if matches!(protection, VpnProtection::Unprotected) {
-            self.downloads_ctl.unprotected_shares.insert(id.to_string());
+        if is_unprotected(Some(&protection)) {
+            self.downloads_ctl.set_share_unprotected(id, true);
         }
 
         let _ = self.downloads_runtime.insert_share(

@@ -1,3 +1,4 @@
+use crate::services::text::plural;
 use crate::services::{MediaKind, MediaRef};
 
 use super::duplicates::local_path;
@@ -103,23 +104,24 @@ pub(crate) struct DuplicateSummary {
 impl DuplicateSummary {
     #[must_use]
     pub fn line(&self) -> String {
-        const fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
-            if count == 1 { one } else { many }
-        }
         let likely_total = self.likely_duplicates + self.exact_duplicates;
         let mut parts = vec![
-            format!("{} {}", self.groups, plural(self.groups, "group", "groups")),
+            format!(
+                "{} {}",
+                self.groups,
+                plural(self.groups == 1, "group", "groups")
+            ),
             format!(
                 "{} likely {}",
                 likely_total,
-                plural(likely_total, "duplicate", "duplicates")
+                plural(likely_total == 1, "duplicate", "duplicates")
             ),
         ];
         if self.variants > 0 {
             parts.push(format!(
                 "{} {}",
                 self.variants,
-                plural(self.variants, "variant", "variants")
+                plural(self.variants == 1, "variant", "variants")
             ));
         }
         if self.exact_duplicates > 0 {
@@ -131,28 +133,8 @@ impl DuplicateSummary {
 
 #[cfg(test)]
 mod tests {
-    use std::time::SystemTime;
-
-    use crate::services::{MediaKind, MediaRef};
-
-    fn dup_ref(
-        path: &str,
-        title: &str,
-        year: Option<i64>,
-        kind: MediaKind,
-        added_at: Option<SystemTime>,
-    ) -> MediaRef {
-        MediaRef {
-            id: path.to_string(),
-            title: title.to_string(),
-            year,
-            kind,
-            source_label: "Local Library".to_string(),
-            play_target: Some(path.to_string()),
-            added_at,
-            ..MediaRef::default()
-        }
-    }
+    use super::super::test_support::dup_ref;
+    use crate::services::MediaKind;
 
     #[test]
     fn issue62_duplicate_kind_family_from_media_uses_structured_kind_only() {

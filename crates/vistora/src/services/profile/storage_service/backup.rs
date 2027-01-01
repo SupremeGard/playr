@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use super::super::super::error::{Result, ServiceError};
+use crate::services::text::plural;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ImportOutcome {
@@ -26,7 +27,7 @@ pub(crate) fn resolve_backup_path(input: &str, state_dir: &Path) -> PathBuf {
 fn count_phrase(count: Option<usize>, one: &str, many: &str) -> String {
     count.map_or_else(
         || "absent".to_string(),
-        |n| format!("{n} {}", if n == 1 { one } else { many }),
+        |n| format!("{n} {}", plural(n == 1, one, many)),
     )
 }
 

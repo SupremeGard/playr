@@ -14,12 +14,13 @@ use gpui_kit::{
 };
 
 use crate::state::player_ui_state::{
-    AudioEffectsCommand, OPEN_EXTERNAL_PLAYER_LABEL, PlayerCommand, PlayerMenu, PlayerUiState,
-    clamp_speed, clamp_volume, display_position_secs, duration_known, format_clock,
+    AudioEffectsCommand, OPEN_EXTERNAL_PLAYER_LABEL, PlayerCommand, PlayerMenu, PlayerMenuKind,
+    PlayerUiState, clamp_speed, clamp_volume, display_position_secs, duration_known, format_clock,
     format_speed_label, play_pause_label, seek_controls_enabled,
 };
 
 use crate::pages::player::{PlayerControlDensity, PlayerHandler, PlayerMenuTriggerBounds};
+use crate::pages::player_menu_panel::menu_chrome;
 use crate::pages::player_seek::{volume_icon, volume_slider};
 use crate::theme::HIT_TARGET_MIN_PX;
 
@@ -355,124 +356,36 @@ pub(crate) fn episodes_icon_button(
     )
 }
 
-fn tracks_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
-    let open = state.is_menu_open(PlayerMenu::Tracks);
-    let handler = on_command.clone();
-    let label = "Audio & subtitles";
-    hit_target(
-        Button::new("player-toggle-tracks")
-            .ghost()
-            .small()
-            .icon(IconName::Captions)
-            .accessibility_label(label)
-            .selected(open)
-            .toggled(open)
-            .aria_expanded(open)
-            .on_click(move |_, window, cx| {
-                handler(PlayerCommand::ToggleTracks, window, cx);
-            }),
-    )
+fn menu_toggle_label(menu: PlayerMenu, state: &PlayerUiState) -> gpui_kit::SharedString {
+    if matches!(menu, PlayerMenu::Chapters) {
+        format!("Chapters ({})", state.chapters.len()).into()
+    } else {
+        menu_chrome(PlayerMenuKind::from(menu)).title.into()
+    }
 }
 
-fn audio_effects_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
-    let open = state.is_menu_open(PlayerMenu::AudioEffects);
+fn menu_toggle_button(
+    menu: PlayerMenu,
+    command: PlayerCommand,
+    enabled: bool,
+    state: &PlayerUiState,
+    on_command: &PlayerHandler,
+) -> Button {
+    let chrome = menu_chrome(PlayerMenuKind::from(menu));
+    let open = state.is_menu_open(menu);
     let handler = on_command.clone();
-    let label = "Audio effects";
     hit_target(
-        Button::new("player-toggle-audio-effects")
+        Button::new(chrome.toggle_id)
             .ghost()
             .small()
-            .icon(IconName::AudioLines)
-            .accessibility_label(label)
+            .icon(chrome.icon)
+            .accessibility_label(menu_toggle_label(menu, state))
             .selected(open)
             .toggled(open)
             .aria_expanded(open)
-            .disabled(!state.can_embed)
+            .disabled(!enabled)
             .on_click(move |_, window, cx| {
-                handler(
-                    PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleMenu),
-                    window,
-                    cx,
-                );
-            }),
-    )
-}
-
-fn video_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
-    let open = state.is_menu_open(PlayerMenu::Video);
-    let handler = on_command.clone();
-    let label = "Video adjustments";
-    hit_target(
-        Button::new("player-toggle-video")
-            .ghost()
-            .small()
-            .icon(IconName::Clapperboard)
-            .accessibility_label(label)
-            .selected(open)
-            .toggled(open)
-            .aria_expanded(open)
-            .disabled(!state.can_embed)
-            .on_click(move |_, window, cx| {
-                handler(PlayerCommand::ToggleVideoAdjustments, window, cx);
-            }),
-    )
-}
-
-fn info_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
-    let open = state.is_menu_open(PlayerMenu::Info);
-    let handler = on_command.clone();
-    let label = "Media information";
-    hit_target(
-        Button::new("player-toggle-info")
-            .ghost()
-            .small()
-            .icon(IconName::Info)
-            .accessibility_label(label)
-            .selected(open)
-            .toggled(open)
-            .aria_expanded(open)
-            .disabled(!state.can_embed)
-            .on_click(move |_, window, cx| {
-                handler(PlayerCommand::ToggleInfo, window, cx);
-            }),
-    )
-}
-
-fn bookmarks_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
-    let open = state.is_menu_open(PlayerMenu::Bookmarks);
-    let handler = on_command.clone();
-    let label = "Bookmarks";
-    hit_target(
-        Button::new("player-toggle-bookmarks")
-            .ghost()
-            .small()
-            .icon(IconName::Bookmark)
-            .accessibility_label(label)
-            .selected(open)
-            .toggled(open)
-            .aria_expanded(open)
-            .disabled(!state.can_embed)
-            .on_click(move |_, window, cx| {
-                handler(PlayerCommand::ToggleBookmarks, window, cx);
-            }),
-    )
-}
-
-fn options_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
-    let open = state.is_menu_open(PlayerMenu::Options);
-    let handler = on_command.clone();
-    let label = "Playback options";
-    hit_target(
-        Button::new("player-toggle-options")
-            .ghost()
-            .small()
-            .icon(IconName::SlidersHorizontal)
-            .accessibility_label(label)
-            .selected(open)
-            .toggled(open)
-            .aria_expanded(open)
-            .on_click(move |_, window, cx| {
-                handler(PlayerCommand::ToggleOptions, window, cx);
+                handler(command.clone(), window, cx);
             }),
     )
 }
@@ -575,26 +488,6 @@ fn recording_indicator_slot(state: &PlayerUiState, cx: &App) -> Option<AnyElemen
     })
 }
 
-fn chapters_toggle_button(state: &PlayerUiState, on_command: &PlayerHandler) -> Button {
-    let open = state.is_menu_open(PlayerMenu::Chapters);
-    let handler = on_command.clone();
-    let label = format!("Chapters ({})", state.chapters.len());
-    hit_target(
-        Button::new("player-toggle-chapters")
-            .ghost()
-            .small()
-            .icon(IconName::List)
-            .accessibility_label(label)
-            .selected(open)
-            .toggled(open)
-            .aria_expanded(open)
-            .disabled(!state.can_embed)
-            .on_click(move |_, window, cx| {
-                handler(PlayerCommand::ToggleChapterList, window, cx);
-            }),
-    )
-}
-
 fn speed_control_button(
     state: &PlayerUiState,
     on_command: &PlayerHandler,
@@ -631,40 +524,82 @@ fn menu_toggle_controls(
 ) -> Vec<AnyElement> {
     let mut controls = vec![measured_menu_trigger(
         trigger_bounds.for_menu(PlayerMenu::Tracks),
-        tracks_toggle_button(state, on_command),
+        menu_toggle_button(
+            PlayerMenu::Tracks,
+            PlayerCommand::ToggleTracks,
+            true,
+            state,
+            on_command,
+        ),
     )];
     if state.audio_effects_available() {
         controls.push(measured_menu_trigger(
             trigger_bounds.for_menu(PlayerMenu::AudioEffects),
-            audio_effects_toggle_button(state, on_command),
+            menu_toggle_button(
+                PlayerMenu::AudioEffects,
+                PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleMenu),
+                state.can_embed,
+                state,
+                on_command,
+            ),
         ));
     }
     if state.video_adjust_available {
         controls.push(measured_menu_trigger(
             trigger_bounds.for_menu(PlayerMenu::Video),
-            video_toggle_button(state, on_command),
+            menu_toggle_button(
+                PlayerMenu::Video,
+                PlayerCommand::ToggleVideoAdjustments,
+                state.can_embed,
+                state,
+                on_command,
+            ),
         ));
     }
     if state.bookmarks_available && state.can_embed {
         controls.push(measured_menu_trigger(
             trigger_bounds.for_menu(PlayerMenu::Bookmarks),
-            bookmarks_toggle_button(state, on_command),
+            menu_toggle_button(
+                PlayerMenu::Bookmarks,
+                PlayerCommand::ToggleBookmarks,
+                state.can_embed,
+                state,
+                on_command,
+            ),
         ));
     }
     controls.push(measured_menu_trigger(
         trigger_bounds.for_menu(PlayerMenu::Options),
-        options_toggle_button(state, on_command),
+        menu_toggle_button(
+            PlayerMenu::Options,
+            PlayerCommand::ToggleOptions,
+            true,
+            state,
+            on_command,
+        ),
     ));
     if state.media_info_available {
         controls.push(measured_menu_trigger(
             trigger_bounds.for_menu(PlayerMenu::Info),
-            info_toggle_button(state, on_command),
+            menu_toggle_button(
+                PlayerMenu::Info,
+                PlayerCommand::ToggleInfo,
+                state.can_embed,
+                state,
+                on_command,
+            ),
         ));
     }
     if !state.chapters.is_empty() {
         controls.push(measured_menu_trigger(
             trigger_bounds.for_menu(PlayerMenu::Chapters),
-            chapters_toggle_button(state, on_command),
+            menu_toggle_button(
+                PlayerMenu::Chapters,
+                PlayerCommand::ToggleChapterList,
+                state.can_embed,
+                state,
+                on_command,
+            ),
         ));
     }
     if let Some(button) = screenshot_button(state, on_command) {

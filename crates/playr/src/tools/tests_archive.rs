@@ -366,7 +366,8 @@ fn install_from_archive_honours_the_spec_env_overrides() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (archive, sha256) = make_ffmpeg_archive(dir.path(), true);
     let tools = dir.path().join("tools");
-    // SAFETY: `_env` holds SPEC_ENV_LOCK, which serializes every test
+    // SAFETY: `_env` holds SPEC_ENV_LOCK, which serializes every tool-spec env
+    // mutation in the test module.
     unsafe {
         std::env::set_var("PLAYR_FFMPEG_ARCHIVE_URL", "http://127.0.0.1/ffmpeg.tar.xz");
         std::env::set_var("PLAYR_FFMPEG_SHA256", &sha256);
@@ -389,7 +390,8 @@ fn install_from_archive_honours_the_spec_env_overrides() {
 #[test]
 fn spec_honours_the_ytdlp_env_overrides() {
     let _env = lock_spec_env();
-    // SAFETY: `_env` holds SPEC_ENV_LOCK, which serializes every test
+    // SAFETY: `_env` holds SPEC_ENV_LOCK, which serializes every tool-spec env
+    // mutation in the test module.
     unsafe {
         std::env::set_var("PLAYR_YTDLP_URL", "http://127.0.0.1/yt-dlp_fake");
         std::env::set_var("PLAYR_YTDLP_SHA256", "a".repeat(64));

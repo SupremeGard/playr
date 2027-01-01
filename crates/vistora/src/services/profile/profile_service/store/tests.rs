@@ -514,3 +514,490 @@ fn pin_is_preserved_across_rename_and_avatar_changes() {
         PinVerify::Correct
     );
 }
+
+fn assert_not_found(error: ServiceError, slug: &str) {
+    let expected = format!("profile {slug:?} does not exist");
+    assert!(
+        matches!(&error, ServiceError::NotFound(message) if message.as_str() == expected.as_str()),
+        "expected NotFound({expected:?}), got {error:?}"
+    );
+    assert_eq!(error.to_string(), expected);
+}
+
+fn assert_containment(error: ServiceError, expected: &str) {
+    assert!(
+        matches!(&error, ServiceError::Containment(message) if message.as_str() == expected),
+        "expected Containment({expected:?}), got {error:?}"
+    );
+    assert_eq!(error.to_string(), expected);
+}
+
+fn assert_validation(error: ServiceError, expected: &str) {
+    assert!(
+        matches!(&error, ServiceError::Validation(message) if message.as_str() == expected),
+        "expected Validation({expected:?}), got {error:?}"
+    );
+    assert_eq!(error.to_string(), expected);
+}
+
+#[cfg(unix)]
+fn symlinked_dir_containment(profiles_root: &Path, slug: &str) -> String {
+    format!(
+        "refusing to use symlinked profile path {}",
+        profiles_root.join(slug).display()
+    )
+}
+
+#[cfg(unix)]
+fn symlinked_root_containment(profiles_root: &Path) -> String {
+    format!(
+        "refusing to use symlinked profile path {}",
+        profiles_root.display()
+    )
+}
+
+#[test]
+fn missing_named_dir_is_not_found_for_mutators_and_unprotected_for_containment_checks() {
+    let (_dir, canonical, profiles) = layout();
+    let original = r#"{"player":"mpv","profile":""}"#;
+    fs::write(&canonical, original).expect("write canonical");
+    fs::create_dir_all(&profiles).expect("mkdir profiles");
+
+    assert_not_found(
+        rename_in(&canonical, &profiles, "ghost", "Ghost").expect_err("rename missing"),
+        "ghost",
+    );
+    assert_not_found(
+        set_avatar_in(&canonical, &profiles, "ghost", Avatar::Grove).expect_err("avatar missing"),
+        "ghost",
+    );
+    assert_not_found(
+        set_default_in(&canonical, &profiles, "ghost").expect_err("default missing"),
+        "ghost",
+    );
+    assert_not_found(
+        delete_in(&profiles, "ghost").expect_err("delete missing"),
+        "ghost",
+    );
+    assert_not_found(
+        set_pin_in(&canonical, &profiles, "ghost", "2468").expect_err("set pin missing"),
+        "ghost",
+    );
+    assert_not_found(
+        change_pin_in(&canonical, &profiles, "ghost", "2468", "1357")
+            .expect_err("change pin missing"),
+        "ghost",
+    );
+    assert_not_found(
+        remove_pin_in(&canonical, &profiles, "ghost", "2468").expect_err("remove pin missing"),
+        "ghost",
+    );
+
+    assert_eq!(
+        fs::read_to_string(&canonical).expect("read canonical"),
+        original,
+        "missing-profile failures must not rewrite settings"
+    );
+    assert!(!profiles.join("ghost").exists(), "no directory is created");
+
+    let loaded = load_in(&canonical, &profiles, "ghost").expect("load missing named");
+    assert_eq!(loaded.slug, "ghost");
+    assert_eq!(loaded.display_name, "");
+    assert_eq!(loaded.pin_status, PinStatus::Unprotected);
+    assert_eq!(
+        verify_pin_in(&canonical, &profiles, "ghost", "2468").expect("verify missing named"),
+        PinVerify::Unprotected,
+        "verify stays containment-only and does not treat a missing dir as NotFound"
+    );
+}
+
+#[test]
+fn default_profile_empty_slug_bypasses_named_path_checks_and_delete_still_refuses() {
+    let (dir, canonical, profiles) = layout();
+
+    let renamed = rename_in(&canonical, &profiles, "", "Owner").expect("name default");
+    assert_eq!(renamed.slug, "");
+    assert_eq!(renamed.display_name, "Owner");
+    assert!(
+        !profiles.exists(),
+        "default operations never create profiles root"
+    );
+
+    let avatar = set_avatar_in(&canonical, &profiles, "   ", Avatar::Violet)
+        .expect("avatar default whitespace slug");
+    assert_eq!(avatar.display_name, "Owner");
+    assert_eq!(avatar.avatar, Avatar::Violet);
+    assert!(!profiles.exists());
+
+    set_default_in(&canonical, &profiles, "  ").expect("select default");
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(&canonical).expect("read canonical"))
+            .expect("parse canonical");
+    assert_eq!(settings["profile"], "");
+
+    for slug in ["", "   "] {
+        assert_validation(
+            delete_in(&profiles, slug).expect_err("default delete refused"),
+            "refusing to delete the default profile: its files are the canonical install",
+        );
+    }
+    assert_validation(
+        create_in(&canonical, &profiles, "", "Default", Avatar::Orbit)
+            .expect_err("default create refused"),
+        "the default profile always exists and cannot be created",
+    );
+    assert!(!profiles.exists());
+    assert!(dir.path().join(PROFILE_METADATA_FILE).is_file());
+}
+
+#[test]
+fn default_profile_pin_operations_bypass_named_path_checks() {
+    let (_dir, canonical, profiles) = layout();
+    let profile = set_pin_in(&canonical, &profiles, "", "2468").expect("set default pin");
+    assert_eq!(profile.slug, "");
+    assert_eq!(profile.pin_status, PinStatus::Protected);
+    assert!(!profiles.exists());
+    assert_eq!(
+        verify_pin_in(&canonical, &profiles, "", "2468").expect("verify default"),
+        PinVerify::Correct
+    );
+    let updated =
+        change_pin_in(&canonical, &profiles, "  ", "2468", "1357").expect("change default pin");
+    assert_eq!(updated.pin_status, PinStatus::Protected);
+    assert_eq!(
+        verify_pin_in(&canonical, &profiles, "  ", "1357").expect("verify new default pin"),
+        PinVerify::Correct
+    );
+    let removed = remove_pin_in(&canonical, &profiles, "", "1357").expect("remove default pin");
+    assert_eq!(removed.pin_status, PinStatus::Unprotected);
+    assert_eq!(
+        verify_pin_in(&canonical, &profiles, "", "1357").expect("verify removed"),
+        PinVerify::Unprotected
+    );
+}
+
+#[test]
+fn invalid_and_traversal_slugs_are_rejected_with_exact_validation_errors() {
+    let (dir, canonical, profiles) = layout();
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    fs::write(outside.join("marker"), "keep").expect("write marker");
+    let original = r#"{"player":"mpv","profile":""}"#;
+    fs::write(&canonical, original).expect("write canonical");
+    fs::create_dir_all(&profiles).expect("mkdir profiles");
+
+    for (raw, trimmed) in [
+        ("../escape", "../escape"),
+        ("..", ".."),
+        ("a/b", "a/b"),
+        ("Bad", "Bad"),
+        (" Bad ", "Bad"),
+    ] {
+        let expected = format!("invalid profile slug {trimmed:?}");
+        assert_validation(
+            rename_in(&canonical, &profiles, raw, "Name").expect_err("rename traversal"),
+            &expected,
+        );
+        assert_validation(
+            set_avatar_in(&canonical, &profiles, raw, Avatar::Grove).expect_err("avatar traversal"),
+            &expected,
+        );
+        assert_validation(
+            set_default_in(&canonical, &profiles, raw).expect_err("default traversal"),
+            &expected,
+        );
+        assert_validation(
+            delete_in(&profiles, raw).expect_err("delete traversal"),
+            &expected,
+        );
+        assert_validation(
+            set_pin_in(&canonical, &profiles, raw, "2468").expect_err("pin target traversal"),
+            &expected,
+        );
+        assert_validation(
+            verify_pin_in(&canonical, &profiles, raw, "2468").expect_err("pin verify traversal"),
+            &expected,
+        );
+        assert_validation(
+            load_in(&canonical, &profiles, raw).expect_err("load traversal"),
+            &expected,
+        );
+        assert_validation(
+            create_in(&canonical, &profiles, raw, "Name", Avatar::Grove)
+                .expect_err("create traversal"),
+            &expected,
+        );
+    }
+
+    assert_eq!(
+        fs::read_to_string(&canonical).expect("read canonical"),
+        original
+    );
+    assert!(!outside.join("escape").exists());
+    assert_eq!(fs::read_dir(&profiles).expect("read profiles").count(), 0);
+    assert_eq!(
+        fs::read_to_string(outside.join("marker")).expect("read marker"),
+        "keep"
+    );
+}
+
+#[test]
+fn file_at_named_profile_path_is_containment_not_missing() {
+    let (_dir, canonical, profiles) = layout();
+    fs::create_dir_all(&profiles).expect("mkdir profiles");
+    fs::write(profiles.join("alice"), "not a dir").expect("write file");
+    let expected = format!(
+        "profile path {} is not a directory",
+        profiles.join("alice").display()
+    );
+
+    assert_containment(
+        rename_in(&canonical, &profiles, "alice", "Alice").expect_err("rename file path"),
+        &expected,
+    );
+    assert_containment(
+        set_avatar_in(&canonical, &profiles, "alice", Avatar::Grove).expect_err("avatar file path"),
+        &expected,
+    );
+    assert_containment(
+        set_default_in(&canonical, &profiles, "alice").expect_err("default file path"),
+        &expected,
+    );
+    assert_containment(
+        delete_in(&profiles, "alice").expect_err("delete file path"),
+        &expected,
+    );
+    assert_containment(
+        set_pin_in(&canonical, &profiles, "alice", "2468").expect_err("set pin file path"),
+        &expected,
+    );
+    assert_containment(
+        verify_pin_in(&canonical, &profiles, "alice", "2468").expect_err("verify file path"),
+        &expected,
+    );
+    assert_containment(
+        load_in(&canonical, &profiles, "alice").expect_err("load file path"),
+        &expected,
+    );
+    assert_containment(
+        create_in(&canonical, &profiles, "alice", "Alice", Avatar::Grove)
+            .expect_err("create file path"),
+        &expected,
+    );
+    assert!(profiles.join("alice").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn named_operations_reject_symlinked_profile_dir_with_exact_error() {
+    let (dir, canonical, profiles) = layout();
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    fs::write(outside.join("marker"), "keep").expect("write marker");
+    fs::create_dir_all(&profiles).expect("mkdir profiles");
+    std::os::unix::fs::symlink(&outside, profiles.join("alice")).expect("plant symlink");
+    let original = r#"{"player":"mpv","profile":""}"#;
+    fs::write(&canonical, original).expect("write canonical");
+    let expected = symlinked_dir_containment(&profiles, "alice");
+
+    assert_containment(
+        rename_in(&canonical, &profiles, "alice", "Alice").expect_err("rename symlink"),
+        &expected,
+    );
+    assert_containment(
+        set_avatar_in(&canonical, &profiles, "alice", Avatar::Grove).expect_err("avatar symlink"),
+        &expected,
+    );
+    assert_containment(
+        set_default_in(&canonical, &profiles, "alice").expect_err("default symlink"),
+        &expected,
+    );
+    assert_containment(
+        delete_in(&profiles, "alice").expect_err("delete symlink"),
+        &expected,
+    );
+    assert_containment(
+        set_pin_in(&canonical, &profiles, "alice", "2468").expect_err("set pin symlink"),
+        &expected,
+    );
+    assert_containment(
+        change_pin_in(&canonical, &profiles, "alice", "2468", "1357")
+            .expect_err("change pin symlink"),
+        &expected,
+    );
+    assert_containment(
+        remove_pin_in(&canonical, &profiles, "alice", "2468").expect_err("remove pin symlink"),
+        &expected,
+    );
+    assert_containment(
+        verify_pin_in(&canonical, &profiles, "alice", "2468").expect_err("verify symlink"),
+        &expected,
+    );
+    assert_containment(
+        load_in(&canonical, &profiles, "alice").expect_err("load symlink"),
+        &expected,
+    );
+    assert_containment(
+        create_in(&canonical, &profiles, "alice", "Alice", Avatar::Grove)
+            .expect_err("create symlink"),
+        &expected,
+    );
+
+    assert!(outside.join("marker").is_file());
+    assert!(!outside.join(PROFILE_METADATA_FILE).exists());
+    assert!(
+        fs::symlink_metadata(profiles.join("alice"))
+            .expect("symlink kept")
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read_to_string(&canonical).expect("read canonical"),
+        original
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn named_operations_reject_broken_symlinked_profile_dir_with_exact_error() {
+    let (dir, canonical, profiles) = layout();
+    fs::create_dir_all(&profiles).expect("mkdir profiles");
+    let missing_target = dir.path().join("missing-outside");
+    std::os::unix::fs::symlink(&missing_target, profiles.join("alice"))
+        .expect("plant broken symlink");
+    let expected = symlinked_dir_containment(&profiles, "alice");
+
+    assert_containment(
+        rename_in(&canonical, &profiles, "alice", "Alice").expect_err("rename broken symlink"),
+        &expected,
+    );
+    assert_containment(
+        set_avatar_in(&canonical, &profiles, "alice", Avatar::Grove)
+            .expect_err("avatar broken symlink"),
+        &expected,
+    );
+    assert_containment(
+        set_default_in(&canonical, &profiles, "alice").expect_err("default broken symlink"),
+        &expected,
+    );
+    assert_containment(
+        delete_in(&profiles, "alice").expect_err("delete broken symlink"),
+        &expected,
+    );
+    assert_containment(
+        set_pin_in(&canonical, &profiles, "alice", "2468").expect_err("set pin broken symlink"),
+        &expected,
+    );
+    assert_containment(
+        change_pin_in(&canonical, &profiles, "alice", "2468", "1357")
+            .expect_err("change pin broken symlink"),
+        &expected,
+    );
+    assert_containment(
+        remove_pin_in(&canonical, &profiles, "alice", "2468")
+            .expect_err("remove pin broken symlink"),
+        &expected,
+    );
+    assert_containment(
+        verify_pin_in(&canonical, &profiles, "alice", "2468").expect_err("verify broken symlink"),
+        &expected,
+    );
+    assert_containment(
+        load_in(&canonical, &profiles, "alice").expect_err("load broken symlink"),
+        &expected,
+    );
+    assert_containment(
+        create_in(&canonical, &profiles, "alice", "Alice", Avatar::Grove)
+            .expect_err("create broken symlink"),
+        &expected,
+    );
+
+    assert!(!missing_target.exists());
+    assert!(
+        profiles
+            .join("alice")
+            .symlink_metadata()
+            .expect("broken symlink kept")
+            .file_type()
+            .is_symlink()
+    );
+    assert!(!profiles.join(PROFILE_METADATA_FILE).exists());
+    assert!(!dir.path().join(PROFILE_METADATA_FILE).exists());
+    assert!(!canonical.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_profiles_root_rejects_named_ops_but_default_profile_still_works() {
+    let (dir, canonical, profiles) = layout();
+    let outside = dir.path().join("outside-profiles");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    std::os::unix::fs::symlink(&outside, &profiles).expect("symlink profiles root");
+    let original = r#"{"player":"mpv","profile":"alice"}"#;
+    fs::write(&canonical, original).expect("write canonical");
+    let expected = symlinked_root_containment(&profiles);
+
+    assert_containment(
+        rename_in(&canonical, &profiles, "alice", "Alice").expect_err("rename symlink root"),
+        &expected,
+    );
+    assert_containment(
+        set_avatar_in(&canonical, &profiles, "alice", Avatar::Grove)
+            .expect_err("avatar symlink root"),
+        &expected,
+    );
+    assert_containment(
+        set_default_in(&canonical, &profiles, "alice").expect_err("default symlink root"),
+        &expected,
+    );
+    assert_containment(
+        delete_in(&profiles, "alice").expect_err("delete symlink root"),
+        &expected,
+    );
+    assert_containment(
+        set_pin_in(&canonical, &profiles, "alice", "2468").expect_err("set pin symlink root"),
+        &expected,
+    );
+    assert_containment(
+        verify_pin_in(&canonical, &profiles, "alice", "2468").expect_err("verify symlink root"),
+        &expected,
+    );
+    assert_containment(
+        load_in(&canonical, &profiles, "alice").expect_err("load symlink root"),
+        &expected,
+    );
+    assert_containment(
+        create_in(&canonical, &profiles, "alice", "Alice", Avatar::Grove)
+            .expect_err("create symlink root"),
+        &expected,
+    );
+    assert_eq!(
+        fs::read_dir(&outside).expect("read outside").count(),
+        0,
+        "named operations must not touch the symlink target"
+    );
+    assert_eq!(
+        fs::read_to_string(&canonical).expect("read canonical"),
+        original
+    );
+
+    rename_in(&canonical, &profiles, "", "Owner").expect("rename default");
+    set_avatar_in(&canonical, &profiles, "", Avatar::Ember).expect("avatar default");
+    set_pin_in(&canonical, &profiles, "", "2468").expect("pin default");
+    assert_eq!(
+        verify_pin_in(&canonical, &profiles, "", "2468").expect("verify default"),
+        PinVerify::Correct
+    );
+    set_default_in(&canonical, &profiles, "").expect("select default");
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(&canonical).expect("read canonical"))
+            .expect("parse canonical");
+    assert_eq!(settings["profile"], "");
+    assert_eq!(settings["player"], "mpv");
+    assert_eq!(
+        fs::read_dir(&outside).expect("read outside").count(),
+        0,
+        "default profile files stay beside the canonical settings"
+    );
+    assert!(dir.path().join(PROFILE_METADATA_FILE).is_file());
+}

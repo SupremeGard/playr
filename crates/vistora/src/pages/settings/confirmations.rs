@@ -6,6 +6,8 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, div};
 
+use crate::components::controls::compact_panel;
+
 use super::profiles::{ProfileAction, ProfileActionHandler, ProfilesSection};
 use super::storage::{StorageAction, StorageSection, storage_button};
 use crate::state::settings_form_state::StorageConfirm;
@@ -38,22 +40,13 @@ pub(super) fn action_button(
 }
 
 pub(super) fn profile_panel_shell(title: String, cx: &mut App) -> gpui_kit::Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(title),
-        )
+    compact_panel(cx).gap_2().child(
+        div()
+            .text_sm()
+            .font_semibold()
+            .text_color(cx.theme().foreground)
+            .child(title),
+    )
 }
 pub(super) fn storage_confirm_panel(
     section: &StorageSection<'_>,

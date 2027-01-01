@@ -11,7 +11,9 @@ use gpui_kit::{
 };
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
 
+use super::episode_card::EpisodeCard;
 use super::poster_card::{OpenHandler, PlayHandler, PosterCard, WatchlistHandler, poster_card};
+use super::states::episode_card_width_rems;
 use crate::services::MediaRef;
 use crate::theme::FONT_DISPLAY;
 
@@ -61,6 +63,19 @@ pub(crate) struct PosterRowInputs<'a> {
     pub(crate) on_open: &'a OpenHandler,
     pub(crate) on_toggle_watchlist: &'a WatchlistHandler,
     pub(crate) on_play: Option<&'a PlayHandler>,
+}
+
+pub(crate) struct EpisodeRailInputs<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) title: &'a str,
+    pub(crate) items: &'a [MediaRef],
+    pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
+    pub(crate) on_open: &'a OpenHandler,
+    pub(crate) on_toggle_watchlist: &'a WatchlistHandler,
+    pub(crate) on_play: &'a PlayHandler,
+    pub(crate) narrow: bool,
+    pub(crate) focus_prefix: &'a str,
+    pub(crate) see_all: Option<&'a RailAction>,
 }
 
 #[must_use]
@@ -135,6 +150,48 @@ pub(crate) fn rail_track(id: &str, children: Vec<AnyElement>) -> AnyElement {
         .pb(rems(0.75))
         .overflow_x_scroll()
         .children(children)
+        .into_any_element()
+}
+
+pub(crate) fn rail_note(id: &str, message: &str, cx: &mut App) -> AnyElement {
+    div()
+        .id(id.to_string())
+        .role(Role::Note)
+        .aria_label(message.to_string())
+        .test_support()
+        .max_w(rems(46.))
+        .text_size(rems(0.875))
+        .line_height(relative(1.5))
+        .text_color(cx.theme().muted_foreground)
+        .child(message.to_string())
+        .into_any_element()
+}
+
+pub(crate) fn episode_rail(inputs: &EpisodeRailInputs<'_>, cx: &mut App) -> AnyElement {
+    let width_rems = episode_card_width_rems(inputs.narrow);
+    let cards: Vec<AnyElement> = inputs
+        .items
+        .iter()
+        .enumerate()
+        .map(|(index, media)| {
+            EpisodeCard::new(
+                media.clone(),
+                (inputs.watchlisted)(&media.id),
+                inputs.on_open.clone(),
+                inputs.on_toggle_watchlist.clone(),
+            )
+            .with_focus_key(format!("{}-{index}-{}", inputs.focus_prefix, media.id))
+            .with_play(inputs.on_play.clone())
+            .with_width_rems(width_rems)
+            .into_any_element()
+        })
+        .collect();
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(rems(RAIL_SECTION_GAP_REMS))
+        .child(rail_heading(inputs.title, inputs.see_all, cx))
+        .child(rail_track(inputs.id, cards))
         .into_any_element()
 }
 
@@ -258,5 +315,129 @@ mod tests {
         assert_eq!(rail_id_from_title("Trending now"), "rail-trending-now");
         assert_eq!(rail_id_from_title("!!!"), "rail");
         assert_eq!(rail_id_from_title("A  B"), "rail-a-b");
+    }
+}
+
+#[cfg(all(test, feature = "vistora-tests"))]
+mod rail_helper_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use gpui_kit::base::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window, div, px, size,
+    };
+
+    use super::{
+        EpisodeRailInputs, OpenHandler, PlayHandler, RailAction, WatchlistHandler, episode_rail,
+        rail_note,
+    };
+    use crate::services::{MediaKind, MediaRef};
+
+    type Calls = Rc<RefCell<Vec<String>>>;
+
+    struct RailHarness {
+        calls: Calls,
+        items: Vec<MediaRef>,
+    }
+
+    impl Render for RailHarness {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let on_open: OpenHandler = {
+                let calls = Rc::clone(&self.calls);
+                Rc::new(move |media, _, _| calls.borrow_mut().push(format!("open:{}", media.title)))
+            };
+            let on_toggle_watchlist: WatchlistHandler = {
+                let calls = Rc::clone(&self.calls);
+                Rc::new(move |media, _, _| {
+                    calls.borrow_mut().push(format!("watch:{}", media.title));
+                })
+            };
+            let on_play: PlayHandler = {
+                let calls = Rc::clone(&self.calls);
+                Rc::new(move |media, _, _| calls.borrow_mut().push(format!("play:{}", media.title)))
+            };
+            let see_all = RailAction {
+                id: "test-see-all".to_string(),
+                label: "See all",
+                tooltip: None,
+                on_click: {
+                    let calls = Rc::clone(&self.calls);
+                    Rc::new(move |_, _| calls.borrow_mut().push("see-all".to_string()))
+                },
+            };
+            let watchlisted = |_id: &str| false;
+            let inputs = EpisodeRailInputs {
+                id: "test-episode-rail",
+                title: "Recently added episodes",
+                items: &self.items,
+                watchlisted: &watchlisted,
+                on_open: &on_open,
+                on_toggle_watchlist: &on_toggle_watchlist,
+                on_play: &on_play,
+                narrow: false,
+                focus_prefix: "test-episode",
+                see_all: Some(&see_all),
+            };
+            div()
+                .size_full()
+                .child(rail_note("test-note", "Add a key", cx))
+                .child(episode_rail(&inputs, cx))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn rail_helpers_render_expected_regions_and_actions(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let items = vec![MediaRef {
+            id: "ep-1".to_string(),
+            title: "Episode One".to_string(),
+            kind: MediaKind::Episode,
+            episode_label: Some("S01E01".to_string()),
+            play_target: Some("Episode One".to_string()),
+            ..MediaRef::default()
+        }];
+        let handle = cx.open_window(size(px(1200.), px(1400.)), |window, cx| {
+            let view = cx.new(|_| RailHarness {
+                calls: Rc::clone(&calls),
+                items,
+            });
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx.update_window(handle.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("test-note").visible(), "note is visible");
+            assert_eq!(window.find("test-note").label(), Some("Add a key"));
+            assert!(
+                window.find("test-episode-rail").visible(),
+                "episode rail track is visible"
+            );
+            assert_eq!(
+                window.find("rail-recently-added-episodes-heading").label(),
+                Some("Recently added episodes")
+            );
+            assert!(window.find("test-see-all").visible(), "see all is visible");
+            assert!(
+                window.find("episode-card-ep-1").visible(),
+                "episode card is visible"
+            );
+            assert_eq!(
+                window.find("episode-card-ep-1").label(),
+                Some("Open Episode One")
+            );
+            window.click("episode-card-ep-1", cx);
+            window.render_frame(cx);
+            window.click("test-see-all", cx);
+            window.render_frame(cx);
+        })
+        .expect("update_window failed");
+        assert_eq!(calls.borrow().as_slice(), ["open:Episode One", "see-all"]);
     }
 }

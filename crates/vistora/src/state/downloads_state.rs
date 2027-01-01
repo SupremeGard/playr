@@ -123,8 +123,16 @@ impl DownloadsState {
         self.shares.iter_mut().find(|share| share.id == id)
     }
 
+    pub(crate) fn set_share_unprotected(&mut self, id: &str, unprotected: bool) {
+        if unprotected {
+            self.unprotected_shares.insert(id.to_string());
+        } else {
+            self.unprotected_shares.remove(id);
+        }
+    }
+
     pub(crate) fn remove_share(&mut self, id: &str) -> Option<ShareEntry> {
-        self.unprotected_shares.remove(id);
+        self.set_share_unprotected(id, false);
         let index = self.shares.iter().position(|share| share.id == id)?;
         Some(self.shares.remove(index))
     }
@@ -141,8 +149,16 @@ impl DownloadsState {
         self.entries.insert(0, entry);
     }
 
+    pub(crate) fn set_entry_unprotected(&mut self, id: &str, unprotected: bool) {
+        if unprotected {
+            self.unprotected_entries.insert(id.to_string());
+        } else {
+            self.unprotected_entries.remove(id);
+        }
+    }
+
     pub(crate) fn remove_entry(&mut self, id: &str) -> Option<DownloadEntry> {
-        self.unprotected_entries.remove(id);
+        self.set_entry_unprotected(id, false);
         let index = self.entry_index(id)?;
         Some(self.entries.remove(index))
     }
@@ -395,5 +411,116 @@ mod tests {
             .label(),
             "Video link"
         );
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    fn downloads_state_fixture(cx: &mut gpui_kit::TestAppContext) -> DownloadsState {
+        use gpui_kit::AppContext as _;
+
+        struct FixtureView;
+        impl gpui_kit::Render for FixtureView {
+            fn render(
+                &mut self,
+                _window: &mut gpui_kit::Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+            }
+        }
+
+        let mut created = None;
+        let _handle = cx.open_window(
+            gpui_kit::size(gpui_kit::px(320.), gpui_kit::px(240.)),
+            |window, cx| {
+                let view = cx.new(|_| FixtureView);
+                created = Some(DownloadsState::new(
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    cx.new(|cx| super::InputState::new(window, cx)),
+                    PathBuf::from("/tmp/downloads"),
+                    "Downloads".to_string(),
+                ));
+                gpui_kit::base::Root::new(view, window, cx)
+            },
+        );
+        created.expect("window builder ran")
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    fn entry(id: &str, status: DownloadStatus) -> DownloadEntry {
+        DownloadEntry {
+            id: id.to_string(),
+            title: format!("Title {id}"),
+            origin: DownloadOrigin::Title {
+                query: "query".to_string(),
+            },
+            kind: DownloadKind::Torrent,
+            season: None,
+            episode: None,
+            episode_label: None,
+            poster_path: None,
+            folder: PathBuf::from("/tmp/downloads").join(id),
+            status,
+            session: crate::services::downloads_service::TorrentSessionMeta::default(),
+            seeding_prompt: false,
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    fn share_entry(id: &str) -> ShareEntry {
+        ShareEntry {
+            id: id.to_string(),
+            name: format!("Share {id}"),
+            source: PathBuf::from(format!("/tmp/downloads/{id}")),
+            infohash: "a".repeat(40),
+            magnet: format!("magnet:?xt=urn:btih:{}", "a".repeat(40)),
+            progress: ShareProgress {
+                state: ShareState::Seeding,
+                total_bytes: 1,
+                verified_bytes: 1,
+                uploaded_bytes: 0,
+                upload_bps: 0,
+                peers: None,
+                error: None,
+            },
+        }
+    }
+
+    #[cfg(feature = "vistora-tests")]
+    #[gpui_kit::test]
+    fn removal_clears_unprotected_registry_entries_for_only_the_removed_id(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let mut state = downloads_state_fixture(cx);
+        for id in ["entry-a", "entry-b"] {
+            state.insert_entry(entry(
+                id,
+                DownloadStatus::Completed {
+                    path: PathBuf::from(format!("/tmp/downloads/{id}/Movie.mkv")),
+                },
+            ));
+            state.unprotected_entries.insert(id.to_string());
+        }
+        state.unprotected_entries.insert("orphan".to_string());
+
+        let removed = state.remove_entry("entry-a").expect("entry removed");
+        assert_eq!(removed.id, "entry-a");
+        assert!(!state.unprotected_entries.contains("entry-a"));
+        assert!(state.unprotected_entries.contains("entry-b"));
+        assert!(state.unprotected_entries.contains("orphan"));
+
+        for id in ["share-a", "share-b"] {
+            state.shares.push(share_entry(id));
+            state.unprotected_shares.insert(id.to_string());
+        }
+        state.unprotected_shares.insert("share-orphan".to_string());
+
+        let removed = state.remove_share("share-a").expect("share removed");
+        assert_eq!(removed.id, "share-a");
+        assert!(!state.unprotected_shares.contains("share-a"));
+        assert!(state.unprotected_shares.contains("share-b"));
+        assert!(state.unprotected_shares.contains("share-orphan"));
+        assert!(state.remove_share("missing").is_none());
+        assert!(state.unprotected_shares.contains("share-orphan"));
     }
 }

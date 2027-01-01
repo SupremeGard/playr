@@ -6,7 +6,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Role,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, div,
     relative, rems,
 };
@@ -140,6 +140,30 @@ pub(super) fn artwork_title(media: &MediaRef, width_rems: f32, cx: &mut App) -> 
         .into_any_element()
 }
 
+const BADGE_INSET_REMS: f32 = 0.625;
+const BADGE_PADDING_X_REMS: f32 = 0.5;
+const BADGE_PADDING_Y_REMS: f32 = 0.125;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BadgeCorner {
+    TopLeft,
+    TopRight,
+}
+
+pub(crate) fn artwork_badge_shell(corner: BadgeCorner, background: Hsla) -> Div {
+    let shell = div()
+        .absolute()
+        .top(rems(BADGE_INSET_REMS))
+        .rounded(rems(RADIUS_PILL_REMS))
+        .bg(background)
+        .px(rems(BADGE_PADDING_X_REMS))
+        .py(rems(BADGE_PADDING_Y_REMS));
+    match corner {
+        BadgeCorner::TopLeft => shell.left(rems(BADGE_INSET_REMS)),
+        BadgeCorner::TopRight => shell.right(rems(BADGE_INSET_REMS)),
+    }
+}
+
 pub(super) fn rating_or_quality_pill(media: &MediaRef, cx: &mut App) -> Option<AnyElement> {
     let content = if let Some(rating) = media.rating {
         h_flex()
@@ -168,33 +192,22 @@ pub(super) fn rating_or_quality_pill(media: &MediaRef, cx: &mut App) -> Option<A
             .into_any_element()
     };
     Some(
-        h_flex()
-            .absolute()
-            .top(rems(0.625))
-            .right(rems(0.625))
-            .items_center()
-            .rounded(rems(RADIUS_PILL_REMS))
-            .bg(cx.theme().background.alpha(OVERLAY_BACKDROP_ALPHA))
-            .px(rems(0.5))
-            .py(rems(0.125))
-            .child(content)
-            .into_any_element(),
+        artwork_badge_shell(
+            BadgeCorner::TopRight,
+            cx.theme().background.alpha(OVERLAY_BACKDROP_ALPHA),
+        )
+        .h_flex()
+        .child(content)
+        .into_any_element(),
     )
 }
 
 pub(super) fn new_badge(media_id: &str, cx: &App) -> AnyElement {
-    div()
+    artwork_badge_shell(BadgeCorner::TopLeft, cx.theme().primary)
         .id(format!("poster-new-{media_id}"))
         .role(Role::Label)
         .aria_label("New")
         .test_support()
-        .absolute()
-        .top(rems(0.625))
-        .left(rems(0.625))
-        .rounded(rems(RADIUS_PILL_REMS))
-        .bg(cx.theme().primary)
-        .px(rems(0.5))
-        .py(rems(0.125))
         .text_size(rems(0.75))
         .font_bold()
         .text_color(cx.theme().primary_foreground)

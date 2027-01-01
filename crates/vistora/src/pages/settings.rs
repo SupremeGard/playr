@@ -4,6 +4,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
     App, Entity, IntoElement, ParentElement as _, ScrollAnchor, ScrollHandle, Styled as _, Window,
+    rems,
 };
 
 use crate::components::page_chrome::heading_block;
@@ -12,6 +13,7 @@ use crate::services::diagnostics_service::Diagnostics;
 use crate::services::settings_service::{DiscoveryMode, UserSettings};
 use crate::state::player_shortcuts::ShortcutEditingState;
 use crate::state::settings_form_state::{SettingsNavigationState, SettingsTab};
+use crate::theme::page_padding_rems;
 mod accessibility;
 mod confirmations;
 mod general;
@@ -83,6 +85,7 @@ pub(crate) struct SettingsRenderInputs<'a> {
     pub(crate) on_shortcut_settings: ShortcutSettingsHandlers,
     pub(crate) page_scroll: ScrollHandle,
     pub(crate) on_select_page: SelectHandler,
+    pub(crate) viewport_width: f32,
 }
 
 pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
@@ -108,10 +111,13 @@ pub(crate) fn render(inputs: &SettingsRenderInputs<'_>, cx: &mut App) -> impl In
         .child(general::save_button(inputs.on_save.clone()));
 
     let tab_content = settings_tab_body(inputs, active_tab, anchors, &page_scroll, cx);
+    let padding_rems = page_padding_rems(inputs.viewport_width);
 
     v_flex()
         .gap_4()
-        .p_6()
+        .px(rems(padding_rems))
+        .pt(rems(1.5))
+        .pb(rems(1.5))
         .child(header)
         .child(tabs::render_tabs(
             active_tab,

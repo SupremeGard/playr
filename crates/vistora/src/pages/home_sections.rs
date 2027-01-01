@@ -6,19 +6,17 @@ use gpui_kit::base::v_flex;
 use gpui_kit::component::button::Button;
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, rems,
+    StatefulInteractiveElement as _, TestSupportExt as _, div,
 };
 
 use crate::components::collections::{CollectionAction, CollectionActionHandler};
-use crate::components::episode_card::EpisodeCard;
 use crate::components::poster_card::{OpenHandler, PlayHandler, WatchlistHandler};
 use crate::components::poster_row::{
-    RAIL_SECTION_GAP_REMS, RailAction, RailInputs, RailVariant, rail, rail_heading,
-    rail_id_from_title, rail_track,
+    EpisodeRailInputs, RailAction, RailInputs, RailVariant, episode_rail, rail, rail_id_from_title,
 };
 use crate::components::sidebar::SelectHandler;
 use crate::components::states::{
-    empty_state, empty_state_with_icon, episode_card_width_rems, skeleton_dims, skeleton_row,
+    SkeletonShape, empty_state, empty_state_with_icon, skeleton_dims, skeleton_row,
 };
 use crate::navigation::Page;
 use crate::services::MediaRef;
@@ -66,15 +64,24 @@ fn section_slug(title: &str) -> String {
         .to_string()
 }
 
-fn poster_skeleton_row(title: &str, narrow: bool, cx: &mut App) -> impl IntoElement {
-    let (count, width_rems) = skeleton_dims(narrow);
+fn skeleton_row_section(
+    title: &str,
+    shape: SkeletonShape,
+    narrow: bool,
+    cx: &mut App,
+) -> impl IntoElement {
+    let count = skeleton_dims(narrow).0;
     let id = format!("home-skeleton-{}", section_slug(title));
     v_flex()
         .id(id)
         .role(Role::Status)
         .aria_label(format!("Loading {title}"))
         .test_support()
-        .child(skeleton_row(title, count, width_rems, cx))
+        .child(skeleton_row(title, shape, count, narrow, cx))
+}
+
+fn poster_skeleton_row(title: &str, narrow: bool, cx: &mut App) -> impl IntoElement {
+    skeleton_row_section(title, SkeletonShape::Poster, narrow, cx)
 }
 
 pub(crate) struct ContinueWatchingInputs<'a> {
@@ -294,7 +301,13 @@ pub(crate) fn local_episodes_section(
             return None;
         }
         return Some(
-            poster_skeleton_row("Recently added episodes", inputs.narrow, cx).into_any_element(),
+            skeleton_row_section(
+                "Recently added episodes",
+                SkeletonShape::Episode,
+                inputs.narrow,
+                cx,
+            )
+            .into_any_element(),
         );
     }
     let see_all = rail_action(
@@ -304,33 +317,21 @@ pub(crate) fn local_episodes_section(
         Page::TvShows,
         inputs.on_navigate,
     );
-    let width_rems = episode_card_width_rems(inputs.narrow);
-    let cards: Vec<AnyElement> = inputs
-        .episodes
-        .iter()
-        .enumerate()
-        .map(|(index, media)| {
-            EpisodeCard::new(
-                media.clone(),
-                (inputs.watchlisted)(&media.id),
-                inputs.on_open.clone(),
-                inputs.on_toggle_watchlist.clone(),
-            )
-            .with_focus_key(format!("home-rail-recent-episodes-{index}-{}", media.id))
-            .with_play(inputs.on_play.clone())
-            .with_width_rems(width_rems)
-            .into_any_element()
-        })
-        .collect();
-    Some(
-        v_flex()
-            .w_full()
-            .min_w_0()
-            .gap(rems(RAIL_SECTION_GAP_REMS))
-            .child(rail_heading("Recently added episodes", Some(&see_all), cx))
-            .child(rail_track("home-rail-recent-episodes", cards))
-            .into_any_element(),
-    )
+    Some(episode_rail(
+        &EpisodeRailInputs {
+            id: "home-rail-recent-episodes",
+            title: "Recently added episodes",
+            items: inputs.episodes,
+            watchlisted: inputs.watchlisted,
+            on_open: inputs.on_open,
+            on_toggle_watchlist: inputs.on_toggle_watchlist,
+            on_play: inputs.on_play,
+            narrow: inputs.narrow,
+            focus_prefix: "home-rail-recent-episodes",
+            see_all: Some(&see_all),
+        },
+        cx,
+    ))
 }
 
 #[cfg(test)]

@@ -1,18 +1,19 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{StyledExt as _, h_flex};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, rems,
-};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Role, Styled as _, div, rems};
 
 use crate::pages::player::PlayerHandler;
-use crate::state::player_ui_state::{PlayerCommand, PlayerMenuBookmark, PlayerMenuModel};
+use crate::services::text::plural;
+use crate::state::player_ui_state::{
+    PlayerCommand, PlayerMenuBookmark, PlayerMenuKind, PlayerMenuModel,
+};
 
 use super::style;
 use super::{
-    ActionRowSpec, HeaderSpec, IconButtonSpec, MenuPlacement, action_row, icon_button, menu_icon,
-    panel_header, panel_root, row_label_text, static_row,
+    ActionRowSpec, IconButtonSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement, action_row,
+    icon_button, menu_header, menu_icon, menu_note_box, menu_panel_root, row_label_text,
+    static_row,
 };
 
 pub(super) fn bookmarks_panel(
@@ -22,18 +23,13 @@ pub(super) fn bookmarks_panel(
     cx: &App,
 ) -> AnyElement {
     let count = model.bookmarks.len();
-    let suffix = if count == 1 { "bookmark" } else { "bookmarks" };
+    let suffix = plural(count == 1, "bookmark", "bookmarks");
     let meta = format!("{count} {suffix}");
     let mut children = vec![
-        panel_header(
-            HeaderSpec {
-                title: "Bookmarks",
-                icon: IconName::Bookmark,
-                meta: Some(("player-bookmarks-count", meta)),
-                close_id: "player-bookmarks-close",
-                close_label: "Close bookmarks",
-                on_command,
-            },
+        menu_header(
+            PlayerMenuKind::Bookmarks,
+            Some(("player-bookmarks-count", meta)),
+            on_command,
             cx,
         ),
         bookmark_add_row(model, on_command, cx),
@@ -69,13 +65,7 @@ pub(super) fn bookmarks_panel(
         }
     }
     children.push(bookmarks_hint_row(model, cx));
-    panel_root(
-        "player-bookmarks-panel",
-        "Bookmarks",
-        placement,
-        children,
-        cx,
-    )
+    menu_panel_root(PlayerMenuKind::Bookmarks, placement, children, cx)
 }
 
 fn bookmark_add_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {
@@ -159,22 +149,15 @@ fn bookmark_row(
 }
 
 fn bookmark_note_row(note: &str, cx: &App) -> AnyElement {
-    div()
-        .id("player-bookmarks-note")
-        .role(Role::Note)
-        .aria_label(note.to_string())
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
-        .bg(cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA))
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(cx.theme().primary)
-        .child(note.to_string())
-        .test_support()
-        .into_any_element()
+    menu_note_box(
+        MenuNoteSpec::new(
+            "player-bookmarks-note",
+            Role::Note,
+            MenuNoteTone::Info,
+            note,
+        ),
+        cx,
+    )
 }
 
 fn bookmarks_hint_row(model: &PlayerMenuModel, cx: &App) -> AnyElement {
@@ -183,19 +166,14 @@ fn bookmarks_hint_row(model: &PlayerMenuModel, cx: &App) -> AnyElement {
     } else {
         "Start playback to add bookmarks."
     };
-    div()
-        .id("player-bookmarks-hint")
-        .role(Role::Note)
-        .aria_label(hint.to_string())
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(cx.theme().muted_foreground)
-        .line_clamp(3)
-        .child(hint)
-        .test_support()
-        .into_any_element()
+    menu_note_box(
+        MenuNoteSpec::new(
+            "player-bookmarks-hint",
+            Role::Note,
+            MenuNoteTone::Hint,
+            hint,
+        )
+        .line_clamp(3),
+        cx,
+    )
 }

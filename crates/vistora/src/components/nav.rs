@@ -44,15 +44,8 @@ pub(crate) const PRIMARY_NAV: &[NavDestination] = &[
 ];
 
 #[must_use]
-pub(crate) const fn is_active(destination: &NavDestination, current: Page) -> bool {
-    matches!(
-        (destination.page, current),
-        (Page::Home, Page::Home)
-            | (Page::Explore, Page::Explore)
-            | (Page::TvShows, Page::TvShows)
-            | (Page::Watchlist, Page::Watchlist)
-            | (Page::Downloads, Page::Downloads)
-    )
+pub(crate) fn is_active(destination: &NavDestination, current: Page) -> bool {
+    destination.page == current
 }
 
 #[cfg(test)]
@@ -79,14 +72,44 @@ mod tests {
         assert_eq!(PRIMARY_NAV.len(), 5, "primary nav exposes five tabs");
     }
 
+    const ALL_PAGES: [Page; 14] = [
+        Page::Home,
+        Page::Explore,
+        Page::TvShows,
+        Page::Search,
+        Page::Watchlist,
+        Page::ContinueWatching,
+        Page::History,
+        Page::Downloads,
+        Page::Statistics,
+        Page::Library,
+        Page::Settings,
+        Page::Details,
+        Page::Collection,
+        Page::Player,
+    ];
+
     #[test]
-    fn active_state_matches_destination_route_only() {
-        let home = &PRIMARY_NAV[0];
-        assert!(is_active(home, Page::Home));
-        assert!(!is_active(home, Page::Settings));
-        assert!(!is_active(home, Page::Search));
-        let downloads = &PRIMARY_NAV[4];
-        assert!(is_active(downloads, Page::Downloads));
-        assert!(!is_active(downloads, Page::Home));
+    fn active_state_matches_page_equality_for_every_page_case() {
+        for destination in PRIMARY_NAV {
+            for current in ALL_PAGES {
+                assert_eq!(
+                    is_active(destination, current),
+                    destination.page == current,
+                    "destination {:?} on {current:?}",
+                    destination.page
+                );
+            }
+            let active: Vec<Page> = ALL_PAGES
+                .into_iter()
+                .filter(|current| is_active(destination, *current))
+                .collect();
+            assert_eq!(
+                active,
+                [destination.page],
+                "only the destination's own page is active for {:?}",
+                destination.page
+            );
+        }
     }
 }

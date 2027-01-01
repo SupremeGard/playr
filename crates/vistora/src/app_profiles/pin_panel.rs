@@ -1,8 +1,9 @@
 use gpui_kit::{Context, Window};
 
 use super::super::app::VistoraView;
-use super::super::services::profile_service::{self, PinStatus, Profile, ProfileList};
+use super::super::services::profile_service::{self, PinStatus, Profile};
 use super::super::state::profiles_state::PinPanelOp;
+use super::ProfileMutation;
 
 fn validate_pin_inputs(new_pin: &str, confirm: &str) -> Result<(), String> {
     if new_pin != confirm {
@@ -13,8 +14,7 @@ fn validate_pin_inputs(new_pin: &str, confirm: &str) -> Result<(), String> {
 
 struct PinPanelCompletion {
     slug: String,
-    result: super::super::services::error::Result<Profile>,
-    list: Option<ProfileList>,
+    mutation: ProfileMutation<Profile>,
     success: &'static str,
 }
 
@@ -45,10 +45,10 @@ impl VistoraView {
         self.profiles_ctl.finish_pin_panel_op();
         let PinPanelCompletion {
             slug,
-            result,
-            list,
+            mutation,
             success,
         } = done;
+        let ProfileMutation { result, list } = mutation;
         if let Some(list) = list {
             self.profiles_ctl.apply_profile_list(list);
         }
@@ -80,20 +80,12 @@ impl VistoraView {
         let task_slug = slug.clone();
         Self::spawn_background_task(
             cx,
-            move || {
-                let result = work(root.as_deref(), &task_slug);
-                let list = result
-                    .as_ref()
-                    .ok()
-                    .map(|_| profile_service::list(root.as_deref()));
-                (result, list)
-            },
-            move |view, window, cx, (result, list)| {
+            move || ProfileMutation::run(root.as_deref(), |root| work(root, &task_slug)),
+            move |view, window, cx, mutation| {
                 view.complete_pin_panel_op(
                     PinPanelCompletion {
                         slug,
-                        result,
-                        list,
+                        mutation,
                         success,
                     },
                     window,

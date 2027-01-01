@@ -1,22 +1,11 @@
 use std::fs;
 
-use gpui_kit::component::input::InputState;
-use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, Window};
+use gpui_kit::{AppContext as _, TestAppContext};
 
-use super::super::super::app::VistoraView;
 use super::super::super::app_helpers::StatusKind;
-use super::super::super::app_profiles::test_support::open_shell;
+use super::super::super::app_profiles::test_support::{open_shell, set_field};
 use super::super::super::components::collections::CollectionAction;
 use super::super::super::services::{MediaKind, MediaRef};
-
-fn set_field(
-    input: &Entity<InputState>,
-    value: &str,
-    window: &mut Window,
-    cx: &mut Context<VistoraView>,
-) {
-    input.update(cx, |state, cx| state.set_value(value, window, cx));
-}
 
 fn media(id: &str, title: &str) -> MediaRef {
     MediaRef {

@@ -3,6 +3,7 @@ pub(crate) mod command_palette;
 pub(crate) mod controls;
 pub(crate) mod episode_card;
 pub(crate) mod filter_bar;
+pub(crate) mod grid_row;
 pub(crate) mod hero;
 pub(crate) mod mobile_tabs;
 pub(crate) mod nav;

@@ -6,15 +6,17 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, div};
+use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, div, rems};
 
 use crate::components::collections::{
     CollectionAction, CollectionActionHandler, member_count_label,
 };
+use crate::components::page_chrome::eyebrow;
 use crate::components::poster_card::{OpenHandler, WatchlistHandler, poster_card};
 use crate::components::states::empty_state;
 use crate::services::MediaRef;
 use crate::services::collections_service::{Collection, MoveDirection};
+use crate::theme::page_padding_rems;
 
 fn delete_panel(
     collection: &Collection,
@@ -287,25 +289,16 @@ fn header_block(
     member_count: usize,
     cx: &mut App,
 ) -> impl IntoElement {
-    let mut header = v_flex()
-        .gap_1()
-        .child(
-            div()
-                .text_xs()
-                .font_semibold()
-                .text_color(cx.theme().primary)
-                .child("COLLECTION"),
-        )
-        .child(
-            div()
-                .text_size(gpui_kit::rems(1.75))
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(collection.map_or_else(
-                    || "Collection".to_string(),
-                    |collection| collection.name.clone(),
-                )),
-        );
+    let mut header = v_flex().gap_1().child(eyebrow("COLLECTION", cx)).child(
+        div()
+            .text_size(gpui_kit::rems(1.75))
+            .font_semibold()
+            .text_color(cx.theme().foreground)
+            .child(collection.map_or_else(
+                || "Collection".to_string(),
+                |collection| collection.name.clone(),
+            )),
+    );
     if collection.is_some() {
         header = header.child(
             div()
@@ -324,6 +317,7 @@ pub(crate) struct CollectionRenderInputs<'a> {
     pub(crate) delete_target: Option<&'a str>,
     pub(crate) rename_input: &'a Entity<InputState>,
     pub(crate) watchlisted: &'a dyn Fn(&str) -> bool,
+    pub(crate) viewport_width: f32,
     pub(crate) on_open: OpenHandler,
     pub(crate) on_toggle_watchlist: WatchlistHandler,
     pub(crate) on_action: &'a CollectionActionHandler,
@@ -341,7 +335,12 @@ pub(crate) fn render(inputs: &CollectionRenderInputs<'_>, cx: &mut App) -> impl 
     let on_toggle_watchlist = &inputs.on_toggle_watchlist;
     let on_action = inputs.on_action;
     let back_label = inputs.back_label;
-    let mut page = v_flex().gap_4().p_6();
+    let padding_rems = page_padding_rems(inputs.viewport_width);
+    let mut page = v_flex()
+        .gap_4()
+        .px(rems(padding_rems))
+        .pt(rems(1.5))
+        .pb(rems(1.5));
     page = page.child(back_row(on_action, back_label));
     page = page.child(header_block(collection, members.len(), cx));
     let Some(collection) = collection else {
@@ -402,4 +401,112 @@ pub(crate) fn render(inputs: &CollectionRenderInputs<'_>, cx: &mut App) -> impl 
                 .into_any_element()
             })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(feature = "vistora-tests")]
+    mod header_tests {
+        use super::super::*;
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{
+            AppContext as _, Context, InteractiveElement as _, Render, TestAppContext,
+            TestSupportExt as _, Window, px, size,
+        };
+
+        fn reference_header_block(
+            collection: &Collection,
+            member_count: usize,
+            cx: &mut App,
+        ) -> impl IntoElement {
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(cx.theme().primary)
+                        .child("COLLECTION"),
+                )
+                .child(
+                    div()
+                        .text_size(gpui_kit::rems(1.75))
+                        .font_semibold()
+                        .text_color(cx.theme().foreground)
+                        .child(collection.name.clone()),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(member_count_label(member_count)),
+                )
+        }
+
+        struct HeaderHarness {
+            collection: Collection,
+        }
+
+        impl Render for HeaderHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                h_flex()
+                    .items_start()
+                    .gap_4()
+                    .child(
+                        v_flex()
+                            .id("header-actual")
+                            .test_support()
+                            .child(header_block(Some(&self.collection), 2, cx)),
+                    )
+                    .child(
+                        v_flex()
+                            .id("header-reference")
+                            .test_support()
+                            .child(reference_header_block(&self.collection, 2, cx)),
+                    )
+            }
+        }
+
+        #[gpui_kit::test]
+        fn collection_header_matches_reference_geometry(cx: &mut TestAppContext) {
+            cx.update(|cx| {
+                gpui_kit::init(cx);
+                crate::theme::apply(cx);
+            });
+            let collection = Collection {
+                id: "collection-fav".to_string(),
+                name: "Weekend Picks".to_string(),
+                members: Vec::new(),
+                created_at: None,
+            };
+            let handle = cx.open_window(size(px(900.), px(300.)), |window, cx| {
+                let view = cx.new(|_| HeaderHarness { collection });
+                Root::new(view, window, cx)
+            });
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let actual = window.find("header-actual").bounds();
+                let reference = window.find("header-reference").bounds();
+                assert!(
+                    actual.size.width.as_f32() > 0.0
+                        && actual.size.width.as_f32() < 900.0
+                        && actual.size.height.as_f32() > 0.0,
+                    "collection header renders an intrinsic non-empty block"
+                );
+                assert_eq!(
+                    actual.size.width.as_f32(),
+                    reference.size.width.as_f32(),
+                    "collection header width matches reference"
+                );
+                assert_eq!(
+                    actual.size.height.as_f32(),
+                    reference.size.height.as_f32(),
+                    "collection header height matches reference"
+                );
+            })
+            .expect("update_window failed");
+        }
+    }
 }

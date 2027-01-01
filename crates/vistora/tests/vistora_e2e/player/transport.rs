@@ -3,8 +3,8 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle};
 use vistora::test_api::{Page, SearchState, VistoraView};
 
 use crate::harness::fixture::Fixture;
-use crate::harness::ui_helpers::{
-    open_search_page_via_palette, open_shell_window, scroll_until_visible,
+use crate::harness::support::{
+    open_search_page_via_palette, open_shell_window, scroll_until_visible_loose,
 };
 
 #[gpui_kit::test]
@@ -55,7 +55,7 @@ fn player_command_flow(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        scroll_until_visible(window, cx, &play_id);
+        scroll_until_visible_loose(window, cx, &play_id);
         window.click(play_id, cx);
     })
     .expect("update_window failed");

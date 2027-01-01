@@ -5,14 +5,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div, rems};
 
 use crate::pages::player::PlayerHandler;
+use crate::services::text::plural;
 use crate::state::player_ui_state::{
-    PlayerCommand, PlayerMenuChapter, PlayerMenuModel, format_clock,
+    PlayerCommand, PlayerMenuChapter, PlayerMenuKind, PlayerMenuModel, format_clock,
 };
 
 use super::style;
 use super::{
-    ActionRowSpec, HeaderSpec, MenuPlacement, action_row, menu_icon, panel_header, panel_root,
-    static_row,
+    ActionRowSpec, MenuPlacement, action_row, menu_header, menu_icon, menu_panel_root, static_row,
 };
 
 pub(super) fn chapters_panel(
@@ -22,17 +22,12 @@ pub(super) fn chapters_panel(
     cx: &App,
 ) -> AnyElement {
     let count = model.chapters.len();
-    let suffix = if count == 1 { "chapter" } else { "chapters" };
+    let suffix = plural(count == 1, "chapter", "chapters");
     let meta = format!("{count} {suffix}");
-    let mut children = vec![panel_header(
-        HeaderSpec {
-            title: "Chapters",
-            icon: IconName::List,
-            meta: Some(("player-chapters-count", meta)),
-            close_id: "player-chapters-close",
-            close_label: "Close chapters",
-            on_command,
-        },
+    let mut children = vec![menu_header(
+        PlayerMenuKind::Chapters,
+        Some(("player-chapters-count", meta)),
+        on_command,
         cx,
     )];
     if model.chapters.is_empty() {
@@ -56,7 +51,7 @@ pub(super) fn chapters_panel(
             children.push(chapter_row(index, chapter, model, on_command, cx));
         }
     }
-    panel_root("player-chapter-list", "Chapters", placement, children, cx)
+    menu_panel_root(PlayerMenuKind::Chapters, placement, children, cx)
 }
 
 fn chapter_row(

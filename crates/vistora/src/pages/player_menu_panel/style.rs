@@ -4,7 +4,6 @@ pub(super) const MENU_EDGE_PX: f32 = 16.0;
 pub(super) const MENU_TOP_PX: f32 = 8.0;
 pub(super) const MENU_GAP_PX: f32 = 8.0;
 pub(super) const MENU_PANEL_PADDING_REMS: f32 = 0.5;
-pub(super) const MENU_PANEL_RADIUS_REMS: f32 = 0.875;
 pub(super) const MENU_TEXT_REMS: f32 = 0.8125;
 pub(super) const MENU_SMALL_TEXT_REMS: f32 = 0.6875;
 pub(super) const MENU_VALUE_TEXT_REMS: f32 = 0.75;

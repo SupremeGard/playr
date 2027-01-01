@@ -1,39 +1,7 @@
-use std::time::SystemTime;
-
 use super::super::duplicate_types::{DuplicateClassification, DuplicateGroup, DuplicateMember};
-use super::super::hashing::HashCache;
+use super::super::test_support::{dup_ref, empty_hashes, sizes_of};
 use super::{clean_title_for_lookup, duplicate_summary, group_duplicates};
-use crate::services::{MediaKind, MediaRef};
-
-fn dup_ref(
-    path: &str,
-    title: &str,
-    year: Option<i64>,
-    kind: MediaKind,
-    added_at: Option<SystemTime>,
-) -> MediaRef {
-    MediaRef {
-        id: path.to_string(),
-        title: title.to_string(),
-        year,
-        kind,
-        source_label: "Local Library".to_string(),
-        play_target: Some(path.to_string()),
-        added_at,
-        ..MediaRef::default()
-    }
-}
-
-fn sizes_of(pairs: &[(&str, u64)]) -> std::collections::BTreeMap<String, u64> {
-    pairs
-        .iter()
-        .map(|(path, size)| ((*path).to_string(), *size))
-        .collect()
-}
-
-fn empty_hashes() -> HashCache {
-    HashCache::new()
-}
+use crate::services::MediaKind;
 
 #[test]
 fn issue62_clean_title_for_lookup_cuts_at_year_and_quality() {

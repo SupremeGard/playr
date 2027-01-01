@@ -7,18 +7,17 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, relative, rems,
 };
 
-use super::header::keyed_state;
 use super::local::grid_for;
 use super::types::ExploreRenderInputs;
 use crate::components::states::{
-    LoadState, empty_state, empty_state_with_icon, error_state, loading_state,
+    LoadState, empty_state, empty_state_with_icon, error_state, loading_state, state_region,
 };
 use crate::services::catalog_service::ExploreSource;
 
 fn remote_early_state(inputs: &ExploreRenderInputs<'_>, cx: &mut App) -> Option<AnyElement> {
     let remote = inputs.remote;
     if !remote.has_key {
-        return Some(keyed_state(
+        return Some(state_region(
             "explore-remote-no-key",
             "TMDB is not configured",
             Role::Status,
@@ -37,7 +36,7 @@ fn remote_early_state(inputs: &ExploreRenderInputs<'_>, cx: &mut App) -> Option<
         } else {
             "popular titles"
         };
-        return Some(keyed_state(
+        return Some(state_region(
             "explore-remote-loading",
             "Loading TMDB titles",
             Role::Status,
@@ -55,14 +54,14 @@ fn remote_catalog(
     let remote = inputs.remote;
     if remote.catalog.is_empty() {
         let state = if let Some(error) = remote.load_error {
-            keyed_state(
+            state_region(
                 "explore-remote-error",
                 "TMDB could not be reached",
                 Role::Status,
                 error_state(error, cx),
             )
         } else {
-            keyed_state(
+            state_region(
                 "explore-remote-empty",
                 "No titles loaded",
                 Role::Status,
@@ -79,7 +78,7 @@ fn remote_catalog(
         .filters
         .apply_with_watched(remote.catalog.items(), inputs.watched_keys);
     let mut body: Vec<AnyElement> = if visible.is_empty() {
-        vec![keyed_state(
+        vec![state_region(
             "explore-remote-filtered-empty",
             "Nothing matches these filters in the loaded results",
             Role::Status,

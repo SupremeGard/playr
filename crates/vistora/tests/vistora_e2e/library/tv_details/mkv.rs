@@ -6,8 +6,10 @@ use vistora::test_api::{Page, VistoraView};
 
 use super::mock::CLEAN_REPORTED_TITLE;
 use super::play::{
-    SERVED_MKV_URL, ShellWindow, back_to_details, click_details_play_loading,
-    deliver_pending_stream_remux, queue_serve, queue_stream_remux, serve_dropped_sender_flow,
+    SERVED_MKV_URL, ShellWindow, click_details_play_loading, serve_dropped_sender_flow,
+};
+use crate::harness::core::{
+    back_from_player, deliver_stream_remux, queue_serve, queue_stream_remux,
 };
 use crate::harness::support::{advance_clock, assert_id_absent, assert_id_visible};
 
@@ -35,7 +37,7 @@ fn mkv_external_only_fallback(
         assert_id_visible(window, "player-open-external-embed", "external offer visible");
     })
     .expect("update_window failed");
-    back_to_details(cx, handle, view);
+    back_from_player(cx, handle, view, Page::Details, "Back returns to Details");
 }
 
 fn mkv_serving_remux_success(
@@ -78,7 +80,7 @@ fn mkv_serving_remux_success(
         );
     })
     .expect("update_window failed");
-    back_to_details(cx, handle, view);
+    back_from_player(cx, handle, view, Page::Details, "Back returns to Details");
 }
 
 fn mkv_serving_remux_failure(
@@ -115,7 +117,7 @@ fn mkv_serving_remux_failure(
         );
     })
     .expect("update_window failed");
-    back_to_details(cx, handle, view);
+    back_from_player(cx, handle, view, Page::Details, "Back returns to Details");
 }
 
 fn mkv_serving_pending_stale_completion(
@@ -153,14 +155,14 @@ fn mkv_serving_pending_stale_completion(
         );
     })
     .expect("update_window failed");
-    back_to_details(cx, handle, view);
+    back_from_player(cx, handle, view, Page::Details, "Back returns to Details");
     cx.update(|cx| {
         assert!(
             !view.read(cx).test_served_session_live(),
             "Back closes the served session while remux is pending"
         );
     });
-    deliver_pending_stream_remux(cx, view, "error", "late remux error");
+    deliver_stream_remux(cx, view, "error", "late remux error");
     advance_clock(cx, Duration::from_millis(60));
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {

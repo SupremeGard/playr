@@ -1,19 +1,17 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::v_flex;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div, rems};
+use gpui_kit::{AnyElement, App};
 
 use crate::pages::player::PlayerHandler;
 use crate::state::player_ui_state::{
-    FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL, PlayerCommand, PlayerMenuModel,
+    FIND_SUBTITLES_LABEL, FIND_SUBTITLES_ROW_LABEL, PlayerCommand, PlayerMenuKind, PlayerMenuModel,
 };
 
-use super::style;
 use super::tracks_audio::{audio_track_row, tracks_audio_detail_rows, tracks_audio_row};
 use super::tracks_subtitles::{subtitle_search_note_row, tracks_subtitle_rows};
 use super::{
-    ActionRowSpec, HeaderSpec, MenuPlacement, action_row, menu_icon, panel_header, panel_root,
-    section_label, separator,
+    ActionRowSpec, MenuPlacement, action_row, menu_header, menu_icon, menu_panel_root,
+    section_label, separator, two_line_row_content,
 };
 
 pub(super) fn tracks_panel(
@@ -23,17 +21,7 @@ pub(super) fn tracks_panel(
     cx: &App,
 ) -> AnyElement {
     let mut children = vec![
-        panel_header(
-            HeaderSpec {
-                title: "Audio & subtitles",
-                icon: IconName::Captions,
-                meta: None,
-                close_id: "player-tracks-close",
-                close_label: "Close audio & subtitles",
-                on_command,
-            },
-            cx,
-        ),
+        menu_header(PlayerMenuKind::Tracks, None, on_command, cx),
         section_label("Audio", cx),
         tracks_audio_row(model, on_command, cx),
     ];
@@ -51,13 +39,7 @@ pub(super) fn tracks_panel(
     if let Some(note) = model.subtitle_search_note.as_deref() {
         children.push(subtitle_search_note_row(note, cx));
     }
-    panel_root(
-        "player-tracks-panel",
-        "Audio & subtitles",
-        placement,
-        children,
-        cx,
-    )
+    menu_panel_root(PlayerMenuKind::Tracks, placement, children, cx)
 }
 
 fn tracks_find_subtitles_row(
@@ -67,24 +49,12 @@ fn tracks_find_subtitles_row(
 ) -> AnyElement {
     let children = vec![
         menu_icon(IconName::Search, cx.theme().muted_foreground),
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
-            .child(
-                div()
-                    .line_clamp(1)
-                    .text_color(cx.theme().foreground)
-                    .child(FIND_SUBTITLES_ROW_LABEL),
-            )
-            .child(
-                div()
-                    .line_clamp(1)
-                    .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Search OpenSubtitles"),
-            )
-            .into_any_element(),
+        two_line_row_content(
+            FIND_SUBTITLES_ROW_LABEL,
+            "Search OpenSubtitles",
+            cx.theme().foreground,
+            cx,
+        ),
     ];
     action_row(
         ActionRowSpec {
@@ -104,24 +74,12 @@ fn tracks_find_subtitles_row(
 fn tracks_load_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {
     let children = vec![
         menu_icon(IconName::FolderOpen, cx.theme().muted_foreground),
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
-            .child(
-                div()
-                    .line_clamp(1)
-                    .text_color(cx.theme().foreground)
-                    .child("Load subtitle file…"),
-            )
-            .child(
-                div()
-                    .line_clamp(1)
-                    .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-                    .text_color(cx.theme().muted_foreground)
-                    .child("SRT, VTT, ASS, SSA, or SUB"),
-            )
-            .into_any_element(),
+        two_line_row_content(
+            "Load subtitle file…",
+            "SRT, VTT, ASS, SSA, or SUB",
+            cx.theme().foreground,
+            cx,
+        ),
     ];
     action_row(
         ActionRowSpec {

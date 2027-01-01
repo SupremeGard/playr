@@ -5,6 +5,13 @@ use super::{
 use crate::services::MediaRef;
 
 #[test]
+fn poster_card_dimensions_pin_design_sizes() {
+    assert_eq!(super::POSTER_WIDTH_REMS, 11.875);
+    assert_eq!(super::POSTER_WIDTH_COMPACT_REMS, 8.75);
+    assert_eq!(super::POSTER_HEIGHT_FACTOR, 1.5);
+}
+
+#[test]
 fn card_subline_shows_episode_code_before_resume_then_year_genre() {
     let mut media = MediaRef {
         title: "The O.C.".to_string(),
@@ -66,4 +73,75 @@ fn issue63_format_runtime_secs_under_and_over_an_hour() {
     assert_eq!(format_runtime_secs(60 * 60), "1h 0m");
     assert_eq!(format_runtime_secs(121 * 60), "2h 1m");
     assert_eq!(format_runtime_secs(0), "0 min");
+}
+
+#[cfg(feature = "vistora-tests")]
+#[gpui_kit::test]
+fn poster_new_badge_keeps_pill_inset_and_accessible_label(cx: &mut gpui_kit::TestAppContext) {
+    use std::rc::Rc;
+
+    use gpui_kit::base::Root;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, ParentElement as _, Render, Role, Styled as _,
+        Window, div, px, size,
+    };
+
+    use super::labels::{OpenHandler, WatchlistHandler};
+    use super::poster_card;
+    use crate::services::{MediaKind, MediaRef};
+
+    struct BadgeHarness;
+
+    impl Render for BadgeHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let media = MediaRef {
+                id: "badge-film".to_string(),
+                title: "Badge Film".to_string(),
+                kind: MediaKind::Movie,
+                rating: Some(8.5),
+                ..MediaRef::default()
+            };
+            let on_open: OpenHandler = Rc::new(|_, _, _| {});
+            let on_toggle: WatchlistHandler = Rc::new(|_, _, _| {});
+            div()
+                .p_4()
+                .child(poster_card(media, false, on_open, on_toggle).with_new(true))
+        }
+    }
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::theme::apply(cx);
+    });
+    let handle = cx.open_window(size(px(400.), px(600.)), |window, cx| {
+        let view = cx.new(|_| BadgeHarness);
+        Root::new(view, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let card = window.find("poster-card-badge-film").bounds();
+        let badge = window.find("poster-new-badge-film");
+        assert!(badge.visible());
+        assert_eq!(badge.role(), Some(Role::Label));
+        assert_eq!(badge.label(), Some("New"));
+        let bounds = badge.bounds();
+        let inset = px(0.625 * window.rem_size().as_f32());
+        let left_inset = bounds.left() - card.left();
+        let top_inset = bounds.top() - card.top();
+        assert!(
+            (left_inset - inset).abs() <= px(2.),
+            "badge left inset {left_inset:?} stays close to rem inset {inset:?}"
+        );
+        assert!(
+            (top_inset - inset).abs() <= px(2.),
+            "badge top inset {top_inset:?} stays close to rem inset {inset:?}"
+        );
+        assert!(
+            bounds.right() <= card.right() && bounds.bottom() <= card.bottom(),
+            "badge sits inside card: badge={bounds:?} card={card:?}"
+        );
+    })
+    .expect("render poster badge");
 }

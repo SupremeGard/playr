@@ -5,7 +5,7 @@ use std::path::PathBuf;
 #[cfg(all(test, feature = "vistora-tests"))]
 use std::pin::Pin;
 use std::sync::mpsc::{self, Receiver, SendError, Sender};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::Waker;
 #[cfg(all(test, feature = "vistora-tests"))]
 use std::task::{Context, Poll};
@@ -93,6 +93,14 @@ struct RuntimeShared {
 }
 
 impl RuntimeShared {
+    fn lock_running(&self) -> Option<MutexGuard<'_, RuntimeState>> {
+        let state = self.state.lock().expect("download runtime lock poisoned");
+        if state.shutting_down {
+            return None;
+        }
+        Some(state)
+    }
+
     fn active_torrent_bytes(&self, id: &str) -> Option<Vec<u8>> {
         let state = self.state.lock().expect("download runtime lock poisoned");
         state.active.get(id)?.torrent_bytes()
@@ -423,6 +431,10 @@ impl DownloadRuntime {
             .expect("download runtime lock poisoned")
     }
 
+    fn lock_running(&self) -> Option<MutexGuard<'_, RuntimeState>> {
+        self.inner.shared.lock_running()
+    }
+
     #[cfg_attr(
         not(all(test, feature = "vistora-tests")),
         expect(
@@ -523,11 +535,9 @@ impl DownloadRuntime {
     where
         F: FnOnce() -> Result<PreparedShare, String> + Send + 'static,
     {
-        let mut state = self.lock();
-        if state.shutting_down {
-            drop(state);
+        let Some(mut state) = self.lock_running() else {
             return ShareStartSubmission::Unavailable;
-        }
+        };
         let (tx, rx) = self.completion();
         let shared = Arc::clone(&self.inner.shared);
         self.enqueue_job_locked(
@@ -551,11 +561,9 @@ impl DownloadRuntime {
     }
 
     pub(crate) fn discard_pending_share(&self, id: &str) -> bool {
-        let mut state = self.lock();
-        if state.shutting_down {
-            drop(state);
+        let Some(mut state) = self.lock_running() else {
             return false;
-        }
+        };
         let cleanup_ctx = state.pending_share_cleanups.remove(id);
         let handle = state.shares.remove(id);
         if cleanup_ctx.is_none() && handle.is_none() {
@@ -583,11 +591,7 @@ impl DownloadRuntime {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let mut state = self.lock();
-        if state.shutting_down {
-            drop(state);
-            return None;
-        }
+        let mut state = self.lock_running()?;
         let (tx, rx) = self.completion();
         self.enqueue_job_locked(
             &mut state,
@@ -604,11 +608,9 @@ impl DownloadRuntime {
     where
         F: FnOnce() + Send + 'static,
     {
-        let mut state = self.lock();
-        if state.shutting_down {
-            drop(state);
+        let Some(mut state) = self.lock_running() else {
             return false;
-        }
+        };
         self.enqueue_job_locked(&mut state, Box::new(job));
         drop(state);
         true
@@ -618,11 +620,9 @@ impl DownloadRuntime {
     where
         F: FnOnce() -> Result<ActiveHandle, String> + Send + 'static,
     {
-        let mut state = self.lock();
-        if state.shutting_down {
-            drop(state);
+        let Some(mut state) = self.lock_running() else {
             return ActiveStartSubmission::Unavailable;
-        }
+        };
         if state.active.contains_key(&id) {
             drop(state);
             return ActiveStartSubmission::AlreadyRunning;
@@ -657,11 +657,9 @@ impl DownloadRuntime {
     where
         F: FnOnce() -> Result<ShareHandle, SeedStartFailure> + Send + 'static,
     {
-        let mut state = self.lock();
-        if state.shutting_down {
-            drop(state);
+        let Some(mut state) = self.lock_running() else {
             return SeedStartSubmission::Unavailable;
-        }
+        };
         if state.seeds.contains_key(&id) {
             drop(state);
             return SeedStartSubmission::AlreadyRunning;
@@ -854,11 +852,9 @@ impl DownloadRuntime {
     }
 
     pub(crate) fn stop_active_preserving(&self, id: &str) -> bool {
-        let mut state = self.lock();
-        if state.shutting_down {
-            drop(state);
+        let Some(mut state) = self.lock_running() else {
             return false;
-        }
+        };
         mark_pending_canceled(
             &mut state.pending_active_starts,
             id,
@@ -874,11 +870,9 @@ impl DownloadRuntime {
     }
 
     pub(crate) fn stop_seed(&self, id: &str) -> bool {
-        let mut state = self.lock();
-        if state.shutting_down {
-            drop(state);
+        let Some(mut state) = self.lock_running() else {
             return false;
-        }
+        };
         let pending_stopped = mark_pending_canceled(
             &mut state.pending_seed_starts,
             id,
@@ -894,11 +888,9 @@ impl DownloadRuntime {
     }
 
     pub(crate) fn stop_share(&self, id: &str) -> bool {
-        let mut state = self.lock();
-        if state.shutting_down {
-            drop(state);
+        let Some(mut state) = self.lock_running() else {
             return false;
-        }
+        };
         let Some(handle) = state.shares.remove(id) else {
             drop(state);
             return false;
@@ -909,11 +901,9 @@ impl DownloadRuntime {
     }
 
     pub(crate) fn release_active(&self, id: &str) -> bool {
-        let mut state = self.lock();
-        if state.shutting_down {
-            drop(state);
+        let Some(mut state) = self.lock_running() else {
             return false;
-        }
+        };
         let Some(handle) = state.active.remove(id) else {
             drop(state);
             return false;
@@ -924,11 +914,9 @@ impl DownloadRuntime {
     }
 
     pub(crate) fn release_seed(&self, id: &str) -> bool {
-        let mut state = self.lock();
-        if state.shutting_down {
-            drop(state);
+        let Some(mut state) = self.lock_running() else {
             return false;
-        }
+        };
         let Some(handle) = state.seeds.remove(id) else {
             drop(state);
             return false;
@@ -1239,15 +1227,16 @@ fn run_shutdown_cleanup(shared: &RuntimeShared) {
 
 #[cfg(all(test, feature = "vistora-tests"))]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::task::Wake;
     use std::time::Duration;
 
-    use super::super::VpnProtection;
     use super::super::test_support::{
-        FakeOp, HandleProbe, fake_active_handle, fake_active_handle_with_protection,
-        fake_share_handle, fake_share_handle_with_protection,
+        BlockingOp, BlockingProbe, FakeEvent, FakeOp, HandleProbe, fake_active_handle,
+        fake_active_handle_with_protection, fake_share_handle, fake_share_handle_with_protection,
     };
+    use super::super::{ShareProgress, ShareState, VpnProtection};
     use super::*;
 
     fn assert_off_ui_op(probe: &HandleProbe, op: FakeOp) {
@@ -1260,6 +1249,28 @@ mod tests {
         assert_eq!(events.len(), 1, "expected one handle op: {events:?}");
         assert_eq!(events[0].op, op);
         assert_ne!(events[0].thread, probe.ui_thread_id());
+    }
+
+    fn started_share() -> StartedShare {
+        StartedShare {
+            name: "Share".to_string(),
+            source: PathBuf::from("/tmp/share.mkv"),
+            infohash: "a".repeat(40),
+            magnet: format!("magnet:?xt=urn:btih:{}", "a".repeat(40)),
+            progress: ShareProgress {
+                state: ShareState::Checking,
+                total_bytes: 0,
+                verified_bytes: 0,
+                uploaded_bytes: 0,
+                upload_bps: 0,
+                peers: None,
+                error: None,
+            },
+        }
+    }
+
+    fn test_profile_ctx(state_root: &std::path::Path) -> ProfileContext {
+        ProfileContext::with_state_root(Some("alice".to_string()), Some(state_root.to_path_buf()))
     }
 
     fn start_blocked_job(runtime: &DownloadRuntime) -> (mpsc::Sender<()>, CompletionReceiver<()>) {
@@ -1567,5 +1578,516 @@ mod tests {
         assert_eq!(unprotected_probe.seed_after_complete(), Some(false));
         runtime.shutdown().wait();
         runtime.test_wait_for_shutdown();
+    }
+
+    #[test]
+    fn shutdown_rejects_new_work_and_lifecycle_calls() {
+        let runtime = DownloadRuntime::new();
+        runtime.shutdown().wait();
+        let state_dir = tempfile::tempdir().expect("state dir");
+        let profile_ctx = test_profile_ctx(state_dir.path());
+
+        assert!(runtime.spawn_blocking(|| 7_u32).is_none());
+        assert!(!runtime.spawn_detached(|| {}));
+        assert!(matches!(
+            runtime.spawn_share_start(
+                "share-id".to_string(),
+                profile_ctx,
+                || -> Result<PreparedShare, String> {
+                    panic!("share start must not run after shutdown")
+                }
+            ),
+            ShareStartSubmission::Unavailable
+        ));
+        assert!(matches!(
+            runtime.spawn_active_start(
+                "active-id".to_string(),
+                || -> Result<ActiveHandle, String> {
+                    panic!("active start must not run after shutdown")
+                }
+            ),
+            ActiveStartSubmission::Unavailable
+        ));
+        assert!(matches!(
+            runtime.spawn_seed_start(
+                "seed-id".to_string(),
+                || -> Result<ShareHandle, SeedStartFailure> {
+                    panic!("seed start must not run after shutdown")
+                }
+            ),
+            SeedStartSubmission::Unavailable
+        ));
+        assert!(!runtime.discard_pending_share("share-id"));
+        assert!(!runtime.stop_share("share-id"));
+        assert!(!runtime.stop_seed("seed-id"));
+        assert!(!runtime.stop_active_preserving("active-id"));
+        assert!(!runtime.release_active("active-id"));
+        assert!(!runtime.release_seed("seed-id"));
+        assert!(!runtime.confirm_share("share-id"));
+    }
+
+    #[test]
+    fn running_runtime_spawns_jobs_and_discard_pending_share_cleans_up() {
+        let runtime = DownloadRuntime::new();
+        let receiver = runtime
+            .spawn_blocking(|| 7_u32)
+            .expect("running runtime accepts blocking job");
+        assert_eq!(receiver.wait_blocking().expect("blocking job completes"), 7);
+
+        let (done_tx, done_rx) = mpsc::channel();
+        assert!(runtime.spawn_detached(move || {
+            let _ = done_tx.send(());
+        }));
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("detached job runs");
+
+        assert!(!runtime.discard_pending_share("missing-share-id"));
+
+        let share_probe = HandleProbe::new("discard-share-handle");
+        share_probe.close_gate();
+        assert!(runtime.insert_share(
+            "discard-share-id".to_string(),
+            fake_share_handle(share_probe.clone()),
+        ));
+        let cleanup_probe = BlockingProbe::new(
+            "discard-share-cleanup",
+            BlockingOp::RemoveStoredTorrentForId,
+            "discard-share-id",
+        );
+        let state_dir = tempfile::tempdir().expect("state dir");
+        {
+            let mut state = runtime.lock();
+            state.pending_share_cleanups.insert(
+                "discard-share-id".to_string(),
+                test_profile_ctx(state_dir.path()),
+            );
+        }
+
+        assert!(runtime.discard_pending_share("discard-share-id"));
+        share_probe.wait_for_entered(FakeOp::Stop, 1);
+        assert!(
+            cleanup_probe.events().is_empty(),
+            "torrent cleanup runs after handle stop"
+        );
+        assert_eq!(runtime.share_ids(), Vec::<String>::new());
+        assert!(runtime.lock().pending_share_cleanups.is_empty());
+
+        share_probe.open_gate();
+        share_probe.wait_for_completed(FakeOp::Stop, 1);
+        cleanup_probe.wait_for_completed(BlockingOp::RemoveStoredTorrentForId, 1);
+        assert_off_ui_op(&share_probe, FakeOp::Stop);
+        assert_eq!(cleanup_probe.violations(), Vec::<String>::new());
+        let cleanup_events = cleanup_probe.events();
+        assert_eq!(cleanup_events.len(), 1);
+        assert_eq!(cleanup_events[0].key, "discard-share-id");
+
+        runtime.shutdown().wait();
+    }
+
+    #[test]
+    fn insert_helpers_reject_shutdown_and_duplicates_off_thread() {
+        let runtime = DownloadRuntime::new();
+
+        let existing_active = HandleProbe::new("insert-existing-active");
+        assert!(runtime.insert_active(
+            "insert-active-id".to_string(),
+            fake_active_handle(existing_active, true),
+        ));
+        let duplicate_active = HandleProbe::new("insert-duplicate-active");
+        assert!(!runtime.insert_active(
+            "insert-active-id".to_string(),
+            fake_active_handle(duplicate_active.clone(), true),
+        ));
+        duplicate_active.wait_for_completed(FakeOp::Drop, 1);
+        assert_off_ui_op(&duplicate_active, FakeOp::Drop);
+
+        let existing_seed = HandleProbe::new("insert-existing-seed");
+        assert!(runtime.insert_seed(
+            "insert-seed-id".to_string(),
+            fake_share_handle(existing_seed),
+        ));
+        let duplicate_seed = HandleProbe::new("insert-duplicate-seed");
+        assert!(!runtime.insert_seed(
+            "insert-seed-id".to_string(),
+            fake_share_handle(duplicate_seed.clone()),
+        ));
+        duplicate_seed.wait_for_completed(FakeOp::Drop, 1);
+        assert_off_ui_op(&duplicate_seed, FakeOp::Drop);
+
+        let existing_share = HandleProbe::new("insert-existing-share");
+        assert!(runtime.insert_share(
+            "insert-share-id".to_string(),
+            fake_share_handle(existing_share),
+        ));
+        let duplicate_share = HandleProbe::new("insert-duplicate-share");
+        assert!(!runtime.insert_share(
+            "insert-share-id".to_string(),
+            fake_share_handle(duplicate_share.clone()),
+        ));
+        duplicate_share.wait_for_completed(FakeOp::Drop, 1);
+        assert_off_ui_op(&duplicate_share, FakeOp::Drop);
+
+        runtime.shutdown().wait();
+
+        let shutdown_active = HandleProbe::new("insert-shutdown-active");
+        assert!(!runtime.insert_active(
+            "insert-after-shutdown-active".to_string(),
+            fake_active_handle(shutdown_active.clone(), true),
+        ));
+        shutdown_active.wait_for_completed(FakeOp::Drop, 1);
+        assert_off_ui_op(&shutdown_active, FakeOp::Drop);
+
+        let shutdown_seed = HandleProbe::new("insert-shutdown-seed");
+        assert!(!runtime.insert_seed(
+            "insert-after-shutdown-seed".to_string(),
+            fake_share_handle(shutdown_seed.clone()),
+        ));
+        shutdown_seed.wait_for_completed(FakeOp::Drop, 1);
+        assert_off_ui_op(&shutdown_seed, FakeOp::Drop);
+
+        let shutdown_share = HandleProbe::new("insert-shutdown-share");
+        assert!(!runtime.insert_share(
+            "insert-after-shutdown-share".to_string(),
+            fake_share_handle(shutdown_share.clone()),
+        ));
+        shutdown_share.wait_for_completed(FakeOp::Drop, 1);
+        assert_off_ui_op(&shutdown_share, FakeOp::Drop);
+    }
+
+    #[test]
+    fn confirm_share_requires_running_share_and_clears_pending_cleanup() {
+        let runtime = DownloadRuntime::new();
+        assert!(!runtime.confirm_share("missing-share-id"));
+
+        let probe = HandleProbe::new("confirm-share-handle");
+        assert!(runtime.insert_share("confirm-share-id".to_string(), fake_share_handle(probe),));
+        let state_dir = tempfile::tempdir().expect("state dir");
+        {
+            let mut state = runtime.lock();
+            state.pending_share_cleanups.insert(
+                "confirm-share-id".to_string(),
+                test_profile_ctx(state_dir.path()),
+            );
+        }
+        assert!(runtime.confirm_share("confirm-share-id"));
+        assert!(runtime.lock().pending_share_cleanups.is_empty());
+        runtime.shutdown().wait();
+        assert!(!runtime.confirm_share("confirm-share-id"));
+    }
+
+    #[test]
+    fn stop_share_and_release_seed_clean_up_off_thread() {
+        let runtime = DownloadRuntime::new();
+
+        let share_probe = HandleProbe::new("stop-share-handle");
+        share_probe.close_gate();
+        assert!(runtime.insert_share(
+            "stop-share-id".to_string(),
+            fake_share_handle(share_probe.clone()),
+        ));
+        assert!(runtime.stop_share("stop-share-id"));
+        assert_eq!(runtime.share_ids(), Vec::<String>::new());
+        share_probe.wait_for_entered(FakeOp::Stop, 1);
+        assert_eq!(share_probe.violations(), Vec::<String>::new());
+        share_probe.open_gate();
+        share_probe.wait_for_completed(FakeOp::Stop, 1);
+        assert_off_ui_op(&share_probe, FakeOp::Stop);
+        assert!(!runtime.stop_share("stop-share-id"));
+
+        let seed_probe = HandleProbe::new("release-seed-handle");
+        seed_probe.close_gate();
+        assert!(runtime.insert_seed(
+            "release-seed-id".to_string(),
+            fake_share_handle(seed_probe.clone()),
+        ));
+        assert!(runtime.release_seed("release-seed-id"));
+        assert_eq!(runtime.seed_ids(), Vec::<String>::new());
+        seed_probe.wait_for_entered(FakeOp::Drop, 1);
+        assert_eq!(seed_probe.violations(), Vec::<String>::new());
+        seed_probe.open_gate();
+        seed_probe.wait_for_completed(FakeOp::Drop, 1);
+        assert_off_ui_op(&seed_probe, FakeOp::Drop);
+        assert!(!runtime.release_seed("release-seed-id"));
+
+        runtime.shutdown().wait();
+    }
+
+    #[test]
+    fn stop_active_preserving_and_stop_seed_clean_up_off_thread() {
+        let runtime = DownloadRuntime::new();
+
+        let active_probe = HandleProbe::new("stop-active-preserving-handle");
+        active_probe.close_gate();
+        assert!(runtime.insert_active(
+            "stop-active-id".to_string(),
+            fake_active_handle(active_probe.clone(), true),
+        ));
+        assert!(runtime.stop_active_preserving("stop-active-id"));
+        assert_eq!(runtime.active_ids(), Vec::<String>::new());
+        active_probe.wait_for_entered(FakeOp::StopPreservingFiles, 1);
+        assert_eq!(active_probe.violations(), Vec::<String>::new());
+        active_probe.open_gate();
+        active_probe.wait_for_completed(FakeOp::StopPreservingFiles, 1);
+        assert_off_ui_op(&active_probe, FakeOp::StopPreservingFiles);
+        assert!(!runtime.stop_active_preserving("stop-active-id"));
+
+        let seed_probe = HandleProbe::new("stop-seed-handle");
+        seed_probe.close_gate();
+        assert!(runtime.insert_seed(
+            "stop-seed-id".to_string(),
+            fake_share_handle(seed_probe.clone()),
+        ));
+        assert!(runtime.stop_seed("stop-seed-id"));
+        assert_eq!(runtime.seed_ids(), Vec::<String>::new());
+        seed_probe.wait_for_entered(FakeOp::Stop, 1);
+        assert_eq!(seed_probe.violations(), Vec::<String>::new());
+        seed_probe.open_gate();
+        seed_probe.wait_for_completed(FakeOp::Stop, 1);
+        assert_off_ui_op(&seed_probe, FakeOp::Stop);
+        assert!(!runtime.stop_seed("stop-seed-id"));
+
+        runtime.shutdown().wait();
+    }
+
+    #[test]
+    fn run_share_start_skips_start_when_shutdown_preceded_job() {
+        let runtime = DownloadRuntime::new();
+        let (release, blocker) = start_blocked_job(&runtime);
+        let started = Arc::new(AtomicBool::new(false));
+        let started_in_start = Arc::clone(&started);
+        let probe = HandleProbe::new("gated-share-handle");
+        let start_probe = probe.clone();
+        let state_dir = tempfile::tempdir().expect("state dir");
+        let submission = runtime.spawn_share_start(
+            "gated-share-id".to_string(),
+            test_profile_ctx(state_dir.path()),
+            move || -> Result<PreparedShare, String> {
+                started_in_start.store(true, Ordering::SeqCst);
+                Ok(PreparedShare {
+                    handle: fake_share_handle(start_probe),
+                    started: started_share(),
+                })
+            },
+        );
+        let ShareStartSubmission::Submitted(rx) = submission else {
+            panic!("expected submitted share start");
+        };
+        drop(runtime.shutdown());
+        release.send(()).expect("release blocker");
+        assert!(blocker.wait_blocking().is_ok());
+        let outcome = rx.wait_blocking().expect("share start completes");
+        assert!(matches!(outcome, ShareStartOutcome::Unavailable));
+        assert!(
+            !started.load(Ordering::SeqCst),
+            "start closure must not run after shutdown"
+        );
+        assert_eq!(probe.events(), Vec::<FakeEvent>::new());
+        runtime.shutdown().wait();
+    }
+
+    #[test]
+    fn finish_share_start_stops_new_handle_when_share_id_exists() {
+        let runtime = DownloadRuntime::new();
+        let existing_probe = HandleProbe::new("existing-share-handle");
+        assert!(runtime.insert_share(
+            "existing-share-id".to_string(),
+            fake_share_handle(existing_probe),
+        ));
+        let new_probe = HandleProbe::new("existing-share-new-handle");
+        let new_probe_for_start = new_probe.clone();
+        let state_dir = tempfile::tempdir().expect("state dir");
+        let submission = runtime.spawn_share_start(
+            "existing-share-id".to_string(),
+            test_profile_ctx(state_dir.path()),
+            move || -> Result<PreparedShare, String> {
+                Ok(PreparedShare {
+                    handle: fake_share_handle(new_probe_for_start),
+                    started: started_share(),
+                })
+            },
+        );
+        let ShareStartSubmission::Submitted(rx) = submission else {
+            panic!("expected submitted share start");
+        };
+        let outcome = rx.wait_blocking().expect("share start completes");
+        assert!(matches!(outcome, ShareStartOutcome::Unavailable));
+        new_probe.wait_for_completed(FakeOp::Stop, 1);
+        assert_off_ui_op(&new_probe, FakeOp::Stop);
+        assert_eq!(runtime.share_ids(), vec!["existing-share-id".to_string()]);
+        runtime.shutdown().wait();
+    }
+
+    #[test]
+    fn finish_share_start_stops_handle_when_shutdown_starts_during_start() {
+        let runtime = DownloadRuntime::new();
+        let shutdown_runtime = runtime.clone();
+        let probe = HandleProbe::new("shutdown-share-start-handle");
+        let start_probe = probe.clone();
+        let state_dir = tempfile::tempdir().expect("state dir");
+        let submission = runtime.spawn_share_start(
+            "shutdown-share-start-id".to_string(),
+            test_profile_ctx(state_dir.path()),
+            move || -> Result<PreparedShare, String> {
+                drop(shutdown_runtime.shutdown());
+                Ok(PreparedShare {
+                    handle: fake_share_handle(start_probe),
+                    started: started_share(),
+                })
+            },
+        );
+        let ShareStartSubmission::Submitted(rx) = submission else {
+            panic!("expected submitted share start");
+        };
+        let outcome = rx.wait_blocking().expect("share start completes");
+        assert!(matches!(outcome, ShareStartOutcome::Unavailable));
+        probe.wait_for_completed(FakeOp::Stop, 1);
+        assert_off_ui_op(&probe, FakeOp::Stop);
+        assert_eq!(runtime.share_ids(), Vec::<String>::new());
+        runtime.shutdown().wait();
+    }
+
+    #[test]
+    fn finish_active_start_discards_when_active_id_appeared_during_start() {
+        let runtime = DownloadRuntime::new();
+        let (release, blocker) = start_blocked_job(&runtime);
+        let new_probe = HandleProbe::new("active-start-collision-handle");
+        let start_probe = new_probe.clone();
+        let submission = runtime.spawn_active_start(
+            "active-collision-id".to_string(),
+            move || -> Result<ActiveHandle, String> { Ok(fake_active_handle(start_probe, true)) },
+        );
+        let ActiveStartSubmission::Submitted(rx) = submission else {
+            panic!("expected submitted active start");
+        };
+        let existing_probe = HandleProbe::new("active-collision-existing-handle");
+        assert!(runtime.insert_active(
+            "active-collision-id".to_string(),
+            fake_active_handle(existing_probe, true),
+        ));
+        release.send(()).expect("release blocker");
+        assert!(blocker.wait_blocking().is_ok());
+        let outcome = rx.wait_blocking().expect("active start completes");
+        assert!(matches!(outcome, ActiveStartOutcome::Discarded));
+        new_probe.wait_for_completed(FakeOp::StopPreservingFiles, 1);
+        assert_off_ui_op(&new_probe, FakeOp::StopPreservingFiles);
+        runtime.shutdown().wait();
+    }
+
+    #[test]
+    fn finish_active_start_discards_handle_when_shutdown_starts_during_start() {
+        let runtime = DownloadRuntime::new();
+        let shutdown_runtime = runtime.clone();
+        let probe = HandleProbe::new("active-start-shutdown-handle");
+        let start_probe = probe.clone();
+        let submission = runtime.spawn_active_start(
+            "active-shutdown-id".to_string(),
+            move || -> Result<ActiveHandle, String> {
+                drop(shutdown_runtime.shutdown());
+                Ok(fake_active_handle(start_probe, true))
+            },
+        );
+        let ActiveStartSubmission::Submitted(rx) = submission else {
+            panic!("expected submitted active start");
+        };
+        let outcome = rx.wait_blocking().expect("active start completes");
+        assert!(matches!(outcome, ActiveStartOutcome::Discarded));
+        probe.wait_for_completed(FakeOp::StopPreservingFiles, 1);
+        assert_off_ui_op(&probe, FakeOp::StopPreservingFiles);
+        assert_eq!(runtime.active_ids(), Vec::<String>::new());
+        runtime.shutdown().wait();
+    }
+
+    #[test]
+    fn finish_seed_start_discards_when_seed_id_appeared_during_start() {
+        let runtime = DownloadRuntime::new();
+        let (release, blocker) = start_blocked_job(&runtime);
+        let new_probe = HandleProbe::new("seed-start-collision-handle");
+        let start_probe = new_probe.clone();
+        let submission = runtime.spawn_seed_start(
+            "seed-collision-id".to_string(),
+            move || -> Result<ShareHandle, SeedStartFailure> { Ok(fake_share_handle(start_probe)) },
+        );
+        let SeedStartSubmission::Submitted(rx) = submission else {
+            panic!("expected submitted seed start");
+        };
+        let existing_probe = HandleProbe::new("seed-collision-existing-handle");
+        assert!(runtime.insert_seed(
+            "seed-collision-id".to_string(),
+            fake_share_handle(existing_probe),
+        ));
+        release.send(()).expect("release blocker");
+        assert!(blocker.wait_blocking().is_ok());
+        let outcome = rx.wait_blocking().expect("seed start completes");
+        assert!(matches!(outcome, SeedStartOutcome::Discarded));
+        new_probe.wait_for_completed(FakeOp::Stop, 1);
+        assert_off_ui_op(&new_probe, FakeOp::Stop);
+        runtime.shutdown().wait();
+    }
+
+    #[test]
+    fn finish_seed_start_discards_handle_when_shutdown_starts_during_start() {
+        let runtime = DownloadRuntime::new();
+        let shutdown_runtime = runtime.clone();
+        let probe = HandleProbe::new("seed-start-shutdown-handle");
+        let start_probe = probe.clone();
+        let submission = runtime.spawn_seed_start(
+            "seed-shutdown-id".to_string(),
+            move || -> Result<ShareHandle, SeedStartFailure> {
+                drop(shutdown_runtime.shutdown());
+                Ok(fake_share_handle(start_probe))
+            },
+        );
+        let SeedStartSubmission::Submitted(rx) = submission else {
+            panic!("expected submitted seed start");
+        };
+        let outcome = rx.wait_blocking().expect("seed start completes");
+        assert!(matches!(outcome, SeedStartOutcome::Discarded));
+        probe.wait_for_completed(FakeOp::Stop, 1);
+        assert_off_ui_op(&probe, FakeOp::Stop);
+        runtime.shutdown().wait();
+    }
+
+    #[test]
+    fn post_shutdown_jobs_run_on_fallback_worker() {
+        let runtime = DownloadRuntime::new();
+        runtime.shutdown().wait();
+        let receiver = runtime.stop_entry_handles_then("fallback-entry-id", || {
+            std::thread::current().name().map(ToString::to_string)
+        });
+        let thread_name = receiver.wait_blocking().expect("fallback job completes");
+        assert_eq!(thread_name.as_deref(), Some(FALLBACK_NAME));
+    }
+
+    #[test]
+    fn lock_running_keeps_download_runtime_lock_poison_expectation() {
+        let shared = RuntimeShared {
+            state: Mutex::new(RuntimeState::default()),
+            jobs_cv: Condvar::new(),
+            deferred: Arc::new(DeferredWakers::new()),
+        };
+        let poison = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = shared.state.lock().expect("test state lock");
+            panic!("poison runtime state");
+        }));
+        assert!(poison.is_err(), "test lock guard must poison state");
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = shared.lock_running();
+        }))
+        .expect_err("poisoned runtime state must panic");
+        let message = panic_payload_message(panic.as_ref());
+        assert!(
+            message.contains("download runtime lock poisoned"),
+            "unexpected panic message: {message}"
+        );
+    }
+
+    fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+        if let Some(message) = payload.downcast_ref::<String>() {
+            return message.clone();
+        }
+        payload
+            .downcast_ref::<&str>()
+            .map_or_default(|message| (*message).to_string())
     }
 }

@@ -62,6 +62,7 @@ cargo = { level = "warn", priority = -1 }
 missing_const_for_fn = "warn"
 option_if_let_else = "warn"
 significant_drop_tightening = "warn"
+undocumented_unsafe_blocks = "warn"
 # Deliberate trade-offs, documented here rather than scattered as attributes.
 module_name_repetitions = "allow"
 must_use_candidate = "allow"

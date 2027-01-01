@@ -24,6 +24,7 @@ fn source_tab_ids_are_stable_and_distinct() {
 fn responsive_grid_matches_prototype_column_counts() {
     assert_eq!(movies_grid_columns(390.), 2);
     assert_eq!(movies_grid_columns(820.), 4);
+    assert_eq!(movies_grid_columns(1280.), 6);
     assert_eq!(movies_grid_columns(1440.), 7);
     let phone_card = movies_card_width_rems(390.);
     assert!((phone_card - 10.75).abs() < 0.01, "phone card {phone_card}");
@@ -32,6 +33,34 @@ fn responsive_grid_matches_prototype_column_counts() {
         (desktop_card - 11.107).abs() < 0.02,
         "desktop card {desktop_card}"
     );
+}
+
+#[test]
+fn responsive_grid_fills_content_width_without_overflow() {
+    use super::{MOVIES_GRID_GAP_REMS, MOVIES_MIN_CARD_WIDTH_PX};
+    use crate::theme::{REM_BASE_PX, page_content_width_px};
+
+    let gap_px = MOVIES_GRID_GAP_REMS * REM_BASE_PX;
+    for viewport in [390., 820., 1280., 1440.] {
+        let content = page_content_width_px(viewport);
+        let columns = movies_grid_columns(viewport);
+        let card_px = movies_card_width_rems(viewport) * REM_BASE_PX;
+        let count = u8::try_from(columns).map_or(0.0, f32::from);
+        let row_width = count * card_px + (count - 1.0) * gap_px;
+        assert!(
+            card_px >= MOVIES_MIN_CARD_WIDTH_PX,
+            "{viewport}px: card {card_px}px respects minimum width"
+        );
+        assert!(
+            (row_width - content).abs() < 0.01,
+            "{viewport}px: {columns} cards ({row_width}px) fill {content}px"
+        );
+        let next_min_width = row_width + gap_px + MOVIES_MIN_CARD_WIDTH_PX;
+        assert!(
+            next_min_width > content,
+            "{viewport}px: another minimum card would exceed {content}px"
+        );
+    }
 }
 
 #[test]

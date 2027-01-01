@@ -75,35 +75,17 @@ impl VistoraView {
         let slug = Self::input_value(&self.profiles_ctl.profile_new_slug.clone(), cx);
         let name = Self::input_value(&self.profiles_ctl.profile_new_name.clone(), cx);
         let avatar = self.profiles_ctl.profile_new_avatar;
-        let root = self.profiles_ctl.state_root.clone();
-        if !self.profiles_ctl.begin_profile_mutation() {
-            return;
-        }
-        Self::spawn_background_task(
+        self.spawn_profile_mutation(
             cx,
-            move || {
-                let result = profile_service::create(root.as_deref(), &slug, &name, avatar);
-                let list = result
-                    .as_ref()
-                    .ok()
-                    .map(|_| profile_service::list(root.as_deref()));
-                (result, list)
-            },
-            move |view, window, cx, (result, list)| {
-                view.profiles_ctl.finish_profile_mutation();
-                match result {
-                    Ok(profile) => {
-                        Self::clear_input(&view.profiles_ctl.profile_new_slug.clone(), window, cx);
-                        Self::clear_input(&view.profiles_ctl.profile_new_name.clone(), window, cx);
-                        if let Some(list) = list {
-                            view.profiles_ctl.apply_profile_list(list);
-                        }
-                        view.profiles_ctl.profile_message =
-                            Some(format!("Created profile {}", profile.label()));
-                    }
-                    Err(error) => view.profiles_ctl.profile_message = Some(error.to_string()),
+            move |root| profile_service::create(root, &slug, &name, avatar),
+            move |view, window, cx, profile, list| {
+                Self::clear_input(&view.profiles_ctl.profile_new_slug.clone(), window, cx);
+                Self::clear_input(&view.profiles_ctl.profile_new_name.clone(), window, cx);
+                if let Some(list) = list {
+                    view.profiles_ctl.apply_profile_list(list);
                 }
-                cx.notify();
+                view.profiles_ctl.profile_message =
+                    Some(format!("Created profile {}", profile.label()));
             },
         );
     }
@@ -113,42 +95,18 @@ impl VistoraView {
             return;
         };
         let name = Self::input_value(&self.profiles_ctl.profile_rename_input.clone(), cx);
-        let root = self.profiles_ctl.state_root.clone();
-        if !self.profiles_ctl.begin_profile_mutation() {
-            return;
-        }
         let target = slug.clone();
-        Self::spawn_background_task(
+        self.spawn_profile_mutation(
             cx,
-            move || {
-                let result = profile_service::rename_display(root.as_deref(), &slug, &name);
-                let list = result
-                    .as_ref()
-                    .ok()
-                    .map(|_| profile_service::list(root.as_deref()));
-                (result, list)
-            },
-            move |view, window, cx, (result, list)| {
-                view.profiles_ctl.finish_profile_mutation();
-                match result {
-                    Ok(_profile) => {
-                        if view.profiles_ctl.profile_rename_target.as_deref()
-                            == Some(target.as_str())
-                        {
-                            view.profiles_ctl.complete_rename(&target);
-                            Self::clear_input(
-                                &view.profiles_ctl.profile_rename_input.clone(),
-                                window,
-                                cx,
-                            );
-                        }
-                        if let Some(list) = list {
-                            view.profiles_ctl.apply_profile_list(list);
-                        }
-                    }
-                    Err(error) => view.profiles_ctl.profile_message = Some(error.to_string()),
+            move |root| profile_service::rename_display(root, &slug, &name),
+            move |view, window, cx, _profile, list| {
+                if view.profiles_ctl.profile_rename_target.as_deref() == Some(target.as_str()) {
+                    view.profiles_ctl.complete_rename(&target);
+                    Self::clear_input(&view.profiles_ctl.profile_rename_input.clone(), window, cx);
                 }
-                cx.notify();
+                if let Some(list) = list {
+                    view.profiles_ctl.apply_profile_list(list);
+                }
             },
         );
     }
@@ -162,42 +120,18 @@ impl VistoraView {
             self.profiles_ctl.refuse_delete_mismatch(&slug);
             return;
         }
-        let root = self.profiles_ctl.state_root.clone();
-        if !self.profiles_ctl.begin_profile_mutation() {
-            return;
-        }
         let target = slug.clone();
-        Self::spawn_background_task(
+        self.spawn_profile_mutation(
             cx,
-            move || {
-                let result = profile_service::delete(root.as_deref(), &slug);
-                let list = result
-                    .as_ref()
-                    .ok()
-                    .map(|()| profile_service::list(root.as_deref()));
-                (result, list)
-            },
-            move |view, window, cx, (result, list)| {
-                view.profiles_ctl.finish_profile_mutation();
-                match result {
-                    Ok(()) => {
-                        if view.profiles_ctl.profile_delete_target.as_deref()
-                            == Some(target.as_str())
-                        {
-                            view.profiles_ctl.complete_delete(&target);
-                            Self::clear_input(
-                                &view.profiles_ctl.profile_delete_input.clone(),
-                                window,
-                                cx,
-                            );
-                        }
-                        if let Some(list) = list {
-                            view.profiles_ctl.apply_profile_list(list);
-                        }
-                    }
-                    Err(error) => view.profiles_ctl.profile_message = Some(error.to_string()),
+            move |root| profile_service::delete(root, &slug),
+            move |view, window, cx, (), list| {
+                if view.profiles_ctl.profile_delete_target.as_deref() == Some(target.as_str()) {
+                    view.profiles_ctl.complete_delete(&target);
+                    Self::clear_input(&view.profiles_ctl.profile_delete_input.clone(), window, cx);
                 }
-                cx.notify();
+                if let Some(list) = list {
+                    view.profiles_ctl.apply_profile_list(list);
+                }
             },
         );
     }
@@ -212,33 +146,15 @@ impl VistoraView {
         let Some(current) = current else {
             return;
         };
-        let root = self.profiles_ctl.state_root.clone();
-        if !self.profiles_ctl.begin_profile_mutation() {
-            return;
-        }
         let slug = slug.to_string();
-        Self::spawn_background_task(
+        self.spawn_profile_mutation(
             cx,
-            move || {
-                let result = profile_service::set_avatar(root.as_deref(), &slug, current.next());
-                let list = result
-                    .as_ref()
-                    .ok()
-                    .map(|_| profile_service::list(root.as_deref()));
-                (result, list)
-            },
-            move |view, _window, cx, (result, list)| {
-                view.profiles_ctl.finish_profile_mutation();
-                match result {
-                    Ok(_) => {
-                        if let Some(list) = list {
-                            view.profiles_ctl.apply_profile_list(list);
-                        }
-                        view.profiles_ctl.profile_message = None;
-                    }
-                    Err(error) => view.profiles_ctl.profile_message = Some(error.to_string()),
+            move |root| profile_service::set_avatar(root, &slug, current.next()),
+            move |view, _window, _cx, _profile, list| {
+                if let Some(list) = list {
+                    view.profiles_ctl.apply_profile_list(list);
                 }
-                cx.notify();
+                view.profiles_ctl.profile_message = None;
             },
         );
     }

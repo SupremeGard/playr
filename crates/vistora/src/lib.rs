@@ -274,6 +274,8 @@ pub fn run() {
     ensure_tls_provider();
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        // SAFETY: `run` is called once from `main` on the main thread before GPUI launches
+        // and before this binary spawns any threads, so no other thread accesses the environment.
         unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]

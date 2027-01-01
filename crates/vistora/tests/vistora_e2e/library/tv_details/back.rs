@@ -5,9 +5,8 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use vistora::test_api::{Page, VistoraView};
 
 use super::mock::CLEAN_REPORTED_TITLE;
-use super::play::{
-    DIRECT_MP4_URL, back_to_details, click_details_play_loading, deliver_pending_serve, queue_serve,
-};
+use super::play::{DIRECT_MP4_URL, click_details_play_loading};
+use crate::harness::core::{back_from_player, deliver_serve, queue_serve, reset_serve};
 use crate::harness::support::{advance_clock, assert_id_visible};
 
 pub(super) fn tv_stale_poll_and_ipc_after_supersede_flow(
@@ -55,7 +54,7 @@ pub(super) fn tv_stale_poll_and_ipc_after_supersede_flow(
     })
     .expect("update_window failed");
     cx.run_until_parked();
-    deliver_pending_serve(cx, view, "failed_vpn", "no matching VPN interface is up");
+    deliver_serve(cx, view, "failed_vpn", "no matching VPN interface is up");
     advance_clock(cx, Duration::from_millis(60));
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -80,7 +79,7 @@ pub(super) fn tv_stale_poll_and_ipc_after_supersede_flow(
         assert_id_visible(window, "player-retry", "Retry stays visible");
     })
     .expect("update_window failed");
-    back_to_details(cx, handle, view);
+    back_from_player(cx, handle, view, Page::Details, "Back returns to Details");
 }
 
 pub(super) fn tv_play_stale_outcome_after_back_flow(
@@ -92,8 +91,8 @@ pub(super) fn tv_play_stale_outcome_after_back_flow(
     queue_serve(cx, view, "pending", "");
     click_details_play_loading(cx, handle, view);
     cx.run_until_parked();
-    back_to_details(cx, handle, view);
-    deliver_pending_serve(cx, view, "serving", DIRECT_MP4_URL);
+    back_from_player(cx, handle, view, Page::Details, "Back returns to Details");
+    deliver_serve(cx, view, "serving", DIRECT_MP4_URL);
     advance_clock(cx, Duration::from_millis(60));
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -111,7 +110,7 @@ pub(super) fn tv_play_stale_outcome_after_back_flow(
     queue_serve(cx, view, "pending", "");
     click_details_play_loading(cx, handle, view);
     cx.run_until_parked();
-    deliver_pending_serve(cx, view, "serving", DIRECT_MP4_URL);
+    deliver_serve(cx, view, "serving", DIRECT_MP4_URL);
     advance_clock(cx, Duration::from_millis(60));
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, cx| {
@@ -132,8 +131,6 @@ pub(super) fn tv_play_stale_outcome_after_back_flow(
         );
     })
     .expect("update_window failed");
-    back_to_details(cx, handle, view);
-    cx.update(|cx| {
-        view.update(cx, |view, _| view.test_reset_serve_outcomes());
-    });
+    back_from_player(cx, handle, view, Page::Details, "Back returns to Details");
+    reset_serve(cx, view);
 }

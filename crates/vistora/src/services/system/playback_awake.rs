@@ -254,6 +254,9 @@ mod platform {
         let Ok(text) = std::ffi::CString::new(reason) else {
             return None;
         };
+        // SAFETY: `c"NoDisplaySleepAssertion"` is a live NUL-terminated C string for this
+        // call; a null allocator selects CoreFoundation's default, and the result is
+        // null-checked.
         let assertion_type = unsafe {
             CFStringCreateWithCString(
                 std::ptr::null(),
@@ -264,13 +267,20 @@ mod platform {
         if assertion_type.is_null() {
             return None;
         }
+        // SAFETY: `text` is a live NUL-terminated CString for this call; a null
+        // allocator selects CoreFoundation's default, and the result is null-checked.
         let name =
             unsafe { CFStringCreateWithCString(std::ptr::null(), text.as_ptr(), UTF8_ENCODING) };
         if name.is_null() {
+            // SAFETY: `assertion_type` is a non-null CFString from CFStringCreateWithCString
+            // (Create rule) and is released here because the assertion is not created.
             unsafe { CFRelease(assertion_type) };
             return None;
         }
         let mut assertion_id = 0_u32;
+        // SAFETY: `name` and `assertion_type` are non-null CFString refs returned by
+        // CFStringCreateWithCString and not yet released; `assertion_id` is a valid
+        // out-pointer.
         let status = unsafe {
             IOPMAssertionCreateWithName(
                 assertion_type,
@@ -279,15 +289,19 @@ mod platform {
                 &raw mut assertion_id,
             )
         };
-        unsafe {
-            CFRelease(name);
-            CFRelease(assertion_type);
-        }
+        // SAFETY: `name` is an owned non-null CFString from CFStringCreateWithCString
+        // (Create rule) and this is its single CFRelease.
+        unsafe { CFRelease(name) };
+        // SAFETY: `assertion_type` is an owned non-null CFString from
+        // CFStringCreateWithCString (Create rule) and this is its single CFRelease.
+        unsafe { CFRelease(assertion_type) };
         (status == 0).then_some(assertion_id)
     }
 
     #[expect(unsafe_code, reason = "IOKit display-sleep assertion release FFI")]
     fn release_assertion(cookie: u32) {
+        // SAFETY: `cookie` is an IOPMAssertionID from a successful
+        // IOPMAssertionCreateWithName; PlaybackAwakeController releases it at most once.
         unsafe {
             IOPMAssertionRelease(cookie);
         }
@@ -336,6 +350,8 @@ mod platform {
 
     #[expect(unsafe_code, reason = "SetThreadExecutionState display-awake FFI")]
     fn set_awake(flags: u32) -> bool {
+        // SAFETY: `flags` is built only from the documented ES_* constants; the call takes
+        // no pointers and affects the calling thread's execution state.
         unsafe { SetThreadExecutionState(flags) != 0 }
     }
 

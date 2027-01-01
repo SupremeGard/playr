@@ -1,19 +1,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{AnyElement, App, Entity, IntoElement, ParentElement as _, Styled as _, div};
 
+use crate::components::controls::compact_panel;
 use crate::components::filter_bar::{
     DeletePresetHandler, FilterBarExtras, SavePresetHandler, SetFiltersHandler, filter_bar,
 };
+use crate::components::grid_row::grid_row;
 use crate::components::poster_card::{OpenHandler, WatchlistHandler, poster_card};
 use crate::services::MediaRef;
 use crate::services::catalog_service::{CatalogFilters, FilterPreset, available_genres};
 use crate::services::episode_service::season_label;
 use crate::services::library_service::{LocalLibraryEntry, LocalSeriesGroup, group_local_library};
+use crate::services::text::plural;
 
 fn single_rows(
     singles: &[&MediaRef],
@@ -25,19 +27,16 @@ fn single_rows(
     singles
         .chunks(columns.max(1))
         .map(|chunk| {
-            h_flex()
-                .items_start()
-                .gap_3()
-                .children(chunk.iter().map(|media| {
-                    poster_card(
-                        (**media).clone(),
-                        watchlisted(&media.id),
-                        on_open.clone(),
-                        on_toggle_watchlist.clone(),
-                    )
-                    .into_any_element()
-                }))
+            grid_row(chunk.iter().map(|media| {
+                poster_card(
+                    (**media).clone(),
+                    watchlisted(&media.id),
+                    on_open.clone(),
+                    on_toggle_watchlist.clone(),
+                )
                 .into_any_element()
+            }))
+            .into_any_element()
         })
         .collect()
 }
@@ -61,18 +60,9 @@ fn local_series_section(inputs: &LocalSeriesInputs<'_>, cx: &mut App) -> impl In
     let columns = *columns;
     let on_open = *on_open;
     let on_toggle_watchlist = *on_toggle_watchlist;
-    let episode_noun = if series.episode_count == 1 {
-        "episode"
-    } else {
-        "episodes"
-    };
-    let mut section = v_flex()
+    let episode_noun = plural(series.episode_count == 1, "episode", "episodes");
+    let mut section = compact_panel(cx)
         .gap_2()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .text_base()
@@ -98,18 +88,16 @@ fn local_series_section(inputs: &LocalSeriesInputs<'_>, cx: &mut App) -> impl In
                 .child(season_label(season.season)),
         );
         for chunk in season.episodes.chunks(columns.max(1)) {
-            section = section.child(h_flex().items_start().gap_3().children(chunk.iter().map(
-                |episode| {
-                    poster_card(
-                        episode.media.clone(),
-                        watchlisted(&episode.media.id),
-                        on_open.clone(),
-                        on_toggle_watchlist.clone(),
-                    )
-                    .with_watched(episode.watched)
-                    .into_any_element()
-                },
-            )));
+            section = section.child(grid_row(chunk.iter().map(|episode| {
+                poster_card(
+                    episode.media.clone(),
+                    watchlisted(&episode.media.id),
+                    on_open.clone(),
+                    on_toggle_watchlist.clone(),
+                )
+                .with_watched(episode.watched)
+                .into_any_element()
+            })));
         }
     }
     section

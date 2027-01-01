@@ -2,7 +2,12 @@ use std::fs;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowHandle, px, size};
+use gpui_kit::component::input::InputState;
+use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
+use gpui_kit::{
+    App, AppContext as _, Bounds, Context, ElementId, Entity, Pixels, ScrollDelta, TestAppContext,
+    Window, WindowHandle, point, px, size,
+};
 
 use super::super::app::VistoraView;
 use super::super::services::{ProfileContext, StateHomeGuard};
@@ -59,6 +64,61 @@ pub(crate) fn open_shell(cx: &mut TestAppContext) -> ShellHarness {
 
 pub(crate) fn profile_ctx(root: &Path) -> ProfileContext {
     ProfileContext::with_state_root(None, Some(root.to_path_buf()))
+}
+
+pub(crate) fn set_field(
+    input: &Entity<InputState>,
+    value: &str,
+    window: &mut Window,
+    cx: &mut Context<VistoraView>,
+) {
+    input.update(cx, |state, cx| state.set_value(value, window, cx));
+}
+
+pub(crate) fn reveal_element(window: &mut Window, cx: &mut App, id: &ElementId) {
+    for _ in 0..16 {
+        window.render_frame(cx);
+        let snapshots = window.find_all(id.clone());
+        if snapshots.iter().any(ElementSnapshot::visible) {
+            return;
+        }
+        let target_y = snapshots
+            .first()
+            .map_or(px(0.), |snapshot| snapshot.bounds().origin.y);
+        window.scroll(
+            ElementId::from("page-scroll"),
+            ScrollDelta::Pixels(point(px(0.), px(200.) - target_y)),
+            cx,
+        );
+    }
+    window.render_frame(cx);
+    assert!(
+        window
+            .find_all(id.clone())
+            .iter()
+            .any(ElementSnapshot::visible),
+        "element {id:?} never became visible after scrolling the page; snapshots: {:?}",
+        window
+            .find_all(id.clone())
+            .iter()
+            .map(|snapshot| format!("{:?} visible={}", snapshot.bounds(), snapshot.visible()))
+            .collect::<Vec<_>>()
+    );
+}
+
+pub(crate) fn click_revealed(window: &mut Window, cx: &mut App, id: &str) {
+    let element_id = ElementId::from(id.to_string());
+    reveal_element(window, cx, &element_id);
+    window.click(id.to_string(), cx);
+}
+
+pub(crate) fn visible_bounds(window: &Window, id: &str) -> Bounds<Pixels> {
+    window
+        .find_all(ElementId::from(id.to_owned()))
+        .into_iter()
+        .find(ElementSnapshot::visible)
+        .unwrap_or_else(|| panic!("{id} visible"))
+        .bounds()
 }
 
 pub(crate) fn open_shell_with(cx: &mut TestAppContext, seed: impl FnOnce(&Path)) -> ShellHarness {

@@ -43,7 +43,9 @@ impl EnvGuard {
             previous_cache_dir: env::var_os("PLAYR_TVMAZE_CACHE_DIR"),
             previous_api: env::var_os("PLAYR_TVMAZE_API"),
         };
-        // SAFETY: `lock` (transferred into the guard) holds ENV_LOCK
+        // SAFETY: `lock` is moved into `guard` before the writes, and the guard keeps
+        // ENV_LOCK held for the full mutation window, serializing these writes with
+        // other tests that take it.
         unsafe {
             env::set_var("PLAYR_TVMAZE_CACHE_DIR", cache_dir);
             env::set_var("PLAYR_TVMAZE_API", api);
@@ -64,10 +66,13 @@ impl Drop for EnvGuard {
     reason = "edition 2024 makes env::set_var/remove_var unsafe; only called from EnvGuard::drop under ENV_LOCK"
 )]
 fn restore_env(name: &str, value: Option<&std::ffi::OsString>) {
-    // SAFETY: the sole caller is `EnvGuard::drop`, which runs while
-    match value {
-        Some(value) => unsafe { env::set_var(name, value) },
-        None => unsafe { env::remove_var(name) },
+    // SAFETY: the sole caller is `EnvGuard::drop`, which still holds ENV_LOCK
+    // while the guard's fields are alive and being restored.
+    unsafe {
+        match value {
+            Some(value) => env::set_var(name, value),
+            None => env::remove_var(name),
+        }
     }
 }
 

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     MediaKind, MediaRef, ProfileContext, display_title, episode_label, metadata_resolution,
-    playback_service,
+    playback_service, text,
 };
 
 pub(crate) use playr::backend::download::{
@@ -602,23 +602,12 @@ pub(crate) fn resolve_source_origin(source: &str) -> Option<(DownloadOrigin, Dow
     }
 }
 
-fn bound_title(text: &str, max_chars: usize) -> String {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= max_chars {
-        return collapsed;
-    }
-    let keep = max_chars.saturating_sub(1);
-    let mut out: String = collapsed.chars().take(keep).collect();
-    out.push('…');
-    out
-}
-
 fn parsed_title_parts(raw: &str) -> (String, Option<u32>, Option<u32>, Option<String>) {
     let (query, season, episode) = playr::backend::release::query_episode(raw);
     let title = if query.trim().is_empty() {
-        bound_title(raw, MAX_TITLE_CHARS)
+        text::collapse_and_truncate(raw, MAX_TITLE_CHARS)
     } else {
-        bound_title(&query, MAX_TITLE_CHARS)
+        text::collapse_and_truncate(&query, MAX_TITLE_CHARS)
     };
     let label = episode_label::episode_label_for(season, episode);
     (title, season, episode, label)
@@ -636,9 +625,9 @@ fn magnet_title_parts(magnet: &str) -> (String, Option<u32>, Option<u32>, Option
     let (_, season, episode) = playr::backend::release::query_episode(&raw_name);
     let cleaned = display_title::clean_display_title(&raw_name);
     let title = if cleaned.trim().is_empty() {
-        bound_title(&raw_name, MAX_TITLE_CHARS)
+        text::collapse_and_truncate(&raw_name, MAX_TITLE_CHARS)
     } else {
-        bound_title(&cleaned, MAX_TITLE_CHARS)
+        text::collapse_and_truncate(&cleaned, MAX_TITLE_CHARS)
     };
     let label = episode_label::episode_label_for(season, episode);
     (title, season, episode, label)
@@ -704,12 +693,12 @@ fn url_title_parts(url: &str) -> (String, Option<u32>, Option<u32>, Option<Strin
     let title = if from_path || has_episode {
         let cleaned = display_title::clean_display_title(&query);
         if cleaned.trim().is_empty() {
-            bound_title(&raw, MAX_TITLE_CHARS)
+            text::collapse_and_truncate(&raw, MAX_TITLE_CHARS)
         } else {
-            bound_title(&cleaned, MAX_TITLE_CHARS)
+            text::collapse_and_truncate(&cleaned, MAX_TITLE_CHARS)
         }
     } else {
-        bound_title(&raw, MAX_TITLE_CHARS)
+        text::collapse_and_truncate(&raw, MAX_TITLE_CHARS)
     };
     let label = episode_label::episode_label_for(season, episode);
     (title, season, episode, label)
@@ -770,7 +759,7 @@ pub(crate) fn classify_download_input(raw: &str) -> Option<ClassifiedDownload> {
     if looks_like_local_input(trimmed) {
         return Some(ClassifiedDownload {
             kind: DownloadInputKind::LocalFile,
-            title: bound_title(trimmed, MAX_TITLE_CHARS),
+            title: text::collapse_and_truncate(trimmed, MAX_TITLE_CHARS),
             season: None,
             episode: None,
             episode_label: None,
@@ -856,7 +845,7 @@ fn media_download_plan_with(
             let title = if title_field.is_empty() {
                 magnet_title_parts(target).0
             } else {
-                bound_title(title_field, MAX_TITLE_CHARS)
+                text::collapse_and_truncate(title_field, MAX_TITLE_CHARS)
             };
             return Some(plan(
                 title,
@@ -869,7 +858,7 @@ fn media_download_plan_with(
             let title = if title_field.is_empty() {
                 url_title_parts(target).0
             } else {
-                bound_title(title_field, MAX_TITLE_CHARS)
+                text::collapse_and_truncate(title_field, MAX_TITLE_CHARS)
             };
             return Some(plan(
                 title,
@@ -888,7 +877,7 @@ fn media_download_plan_with(
         };
         let query = title_download_query(&base, label);
         return Some(plan(
-            bound_title(&base, MAX_TITLE_CHARS),
+            text::collapse_and_truncate(&base, MAX_TITLE_CHARS),
             MediaDownloadSource::Title { query },
         ));
     }
@@ -898,7 +887,7 @@ fn media_download_plan_with(
     let base = title_field.to_string();
     let query = title_download_query(&base, label);
     Some(plan(
-        bound_title(&base, MAX_TITLE_CHARS),
+        text::collapse_and_truncate(&base, MAX_TITLE_CHARS),
         MediaDownloadSource::Title { query },
     ))
 }

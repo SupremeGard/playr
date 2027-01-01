@@ -3,9 +3,9 @@ use gpui_kit::{Context, Window};
 use super::VideoCommand;
 use crate::app::VistoraView;
 use crate::state::player_ui_state::{
-    PlayerMenu, adjust_video_control, next_video_aspect, next_video_crop, next_video_deinterlace,
-    next_video_flip, next_video_rotation, next_video_zoom, sanitize_custom_video_filters,
-    validate_filter_chain,
+    PlayerMenu, VideoAdjustments, adjust_video_control, next_video_aspect, next_video_crop,
+    next_video_deinterlace, next_video_flip, next_video_rotation, next_video_zoom,
+    sanitize_custom_video_filters, validate_filter_chain,
 };
 
 impl VistoraView {
@@ -18,68 +18,44 @@ impl VistoraView {
         match command {
             VideoCommand::ToggleMenu => self.open_video_menu(window, cx),
             VideoCommand::CycleAspect => {
-                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                self.apply_video_adjustments(cx, |video| {
                     video.aspect = next_video_aspect(video.aspect);
                 });
-                self.player_ctl
-                    .backend
-                    .set_video_adjustments(&adjustments, cx);
             }
             VideoCommand::CycleCrop => {
-                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                self.apply_video_adjustments(cx, |video| {
                     video.crop = next_video_crop(video.crop);
                 });
-                self.player_ctl
-                    .backend
-                    .set_video_adjustments(&adjustments, cx);
             }
             VideoCommand::CycleZoom => {
-                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                self.apply_video_adjustments(cx, |video| {
                     video.zoom = next_video_zoom(video.zoom);
                 });
-                self.player_ctl
-                    .backend
-                    .set_video_adjustments(&adjustments, cx);
             }
             VideoCommand::CycleRotation => {
-                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                self.apply_video_adjustments(cx, |video| {
                     video.rotation = next_video_rotation(video.rotation);
                 });
-                self.player_ctl
-                    .backend
-                    .set_video_adjustments(&adjustments, cx);
             }
             VideoCommand::CycleFlip => {
-                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                self.apply_video_adjustments(cx, |video| {
                     video.flip = next_video_flip(video.flip);
                 });
-                self.player_ctl
-                    .backend
-                    .set_video_adjustments(&adjustments, cx);
             }
             VideoCommand::CycleDeinterlace => {
-                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                self.apply_video_adjustments(cx, |video| {
                     video.deinterlace = next_video_deinterlace(video.deinterlace);
                 });
-                self.player_ctl
-                    .backend
-                    .set_video_adjustments(&adjustments, cx);
             }
             VideoCommand::ToggleHighQualityScaling => {
-                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                self.apply_video_adjustments(cx, |video| {
                     video.high_quality_scaling = !video.high_quality_scaling;
                 });
-                self.player_ctl
-                    .backend
-                    .set_video_adjustments(&adjustments, cx);
             }
             VideoCommand::Adjust(control, delta) => {
-                let adjustments = self.player_ctl.mutate_video_adjustments(|video| {
+                self.apply_video_adjustments(cx, |video| {
                     adjust_video_control(video, control, delta);
                 });
-                self.player_ctl
-                    .backend
-                    .set_video_adjustments(&adjustments, cx);
             }
             VideoCommand::ApplyCustomFilters => self.apply_custom_video_filters(window, cx),
             VideoCommand::Reset => {
@@ -90,6 +66,17 @@ impl VistoraView {
                     .set_video_adjustments(&adjustments, cx);
             }
         }
+    }
+
+    fn apply_video_adjustments(
+        &mut self,
+        cx: &mut Context<Self>,
+        mutate: impl FnOnce(&mut VideoAdjustments),
+    ) {
+        let adjustments = self.player_ctl.mutate_video_adjustments(mutate);
+        self.player_ctl
+            .backend
+            .set_video_adjustments(&adjustments, cx);
     }
 
     fn open_video_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {

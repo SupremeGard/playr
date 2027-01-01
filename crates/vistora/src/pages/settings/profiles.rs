@@ -10,13 +10,14 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
+use crate::components::controls::compact_row;
 use crate::services::profile_service::{Avatar, Profile};
 use crate::state::settings_form_state::SettingsNavigationState;
 use crate::theme::avatar_color;
 
 use super::confirmations;
 use super::pin::{self, pin_status_label};
-use super::section;
+use super::section::{self, SettingsSection};
 
 pub(super) const PROFILES_HELP: &str = "Each profile keeps its own watch history, watchlist, search recents and settings. The default profile is this install's existing data and can never be deleted. Switching saves the choice and restarts Vistora — playback stops and the new profile's state loads. Display names and the bundled avatar colours are cosmetic; a profile's slug is permanent in this version. A profile may also have a PIN (hashed with Argon2id, never stored in plaintext): a PIN-protected profile asks for its PIN at startup before any of its history or settings load, and wrong PINs are throttled with a growing wait that resets on restart. The PIN only gates this app's UI — profile files are not encrypted, so anyone with filesystem access can bypass, remove or change a PIN, or corrupt profile metadata. Damaged PIN metadata fails closed at startup and can be reset from this panel after confirmation, or by fixing profile.json manually.";
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,15 +172,10 @@ fn profile_row(
 ) -> impl IntoElement {
     let is_current = profile.slug == current_slug;
 
-    h_flex()
+    compact_row(cx)
         .items_center()
         .flex_wrap()
         .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(avatar_badge(profile, cx))
         .child(
             v_flex()
@@ -238,7 +234,7 @@ pub(super) fn render_profiles(section: &ProfilesSection<'_>, cx: &mut App) -> im
         .iter()
         .any(|profile| profile.slug != section.current_slug);
     let mut body = v_flex().gap_3().child(section::section_header(
-        section::SECTION_TITLES[0],
+        SettingsSection::Profiles,
         PROFILES_HELP,
         cx,
     ));

@@ -3,16 +3,12 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::super::duplicate_types::DuplicateClassification;
 use super::super::duplicates::group_duplicates;
-use super::super::hashing::HashCache;
+use super::super::test_support::empty_hashes;
 use super::{
     CancelToken, IndexedScanOutcome, list_local_indexed_at, list_local_with_report,
     missing_local_file_reason,
 };
 use crate::services::MediaRef;
-
-fn empty_hashes() -> HashCache {
-    HashCache::new()
-}
 
 #[test]
 fn list_local_with_report_surfaces_a_missing_settings_dir() {

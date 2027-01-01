@@ -22,7 +22,9 @@ use crate::pages::player_transport::{right_controls, transport_controls};
 use crate::state::player_ui_state::{
     PlayerUiState, display_fraction, seek_controls_enabled, seek_preview_text,
 };
-use crate::theme::{PLAYER_BAR_SCRIM, RADIUS_CARD_REMS, REM_BASE_PX};
+use crate::theme::{
+    PLAYER_BAR_SCRIM, PLAYER_OVERLAY_MAX_WIDTH_REMS, RADIUS_CARD_REMS, REM_BASE_PX,
+};
 
 fn seek_preview_fraction(
     state: &PlayerUiState,
@@ -189,7 +191,7 @@ pub(crate) fn control_bar(
         .id("player-control-pill")
         .test_support()
         .w_full()
-        .max_w(rems(60.0))
+        .max_w(rems(PLAYER_OVERLAY_MAX_WIDTH_REMS))
         .rounded(rems(1.25))
         .bg(gpui_kit::rgb(PLAYER_BAR_SCRIM))
         .border_1()

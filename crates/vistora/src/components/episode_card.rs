@@ -19,8 +19,9 @@ use crate::services::episode_label::format_episode_line;
 use crate::state::ui_copy::open_aria_label;
 use crate::theme::{FONT_DISPLAY, RADIUS_CARD_REMS};
 
-const EPISODE_WIDTH_REMS: f32 = 16.875;
-const EPISODE_HEIGHT_FACTOR: f32 = 9.0 / 16.0;
+pub(crate) const EPISODE_WIDTH_REMS: f32 = 16.875;
+pub(crate) const EPISODE_WIDTH_NARROW_REMS: f32 = 13.5;
+pub(crate) const EPISODE_HEIGHT_FACTOR: f32 = 9.0 / 16.0;
 const EPISODE_CARD_GROUP: &str = "episode-card";
 
 pub(crate) fn episode_subline(media: &MediaRef) -> String {
@@ -194,6 +195,13 @@ impl RenderOnce for EpisodeCard {
 mod tests {
     use super::episode_subline;
     use crate::services::MediaRef;
+
+    #[test]
+    fn episode_card_dimensions_pin_design_sizes() {
+        assert_eq!(super::EPISODE_WIDTH_REMS, 16.875);
+        assert_eq!(super::EPISODE_WIDTH_NARROW_REMS, 13.5);
+        assert_eq!(super::EPISODE_HEIGHT_FACTOR, 9.0 / 16.0);
+    }
 
     #[test]
     fn episode_subline_formats_real_episode_metadata() {

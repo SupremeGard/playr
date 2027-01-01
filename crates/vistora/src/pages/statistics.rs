@@ -2,12 +2,15 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, div};
+use gpui_kit::{App, IntoElement, ParentElement as _, Styled as _, div, rems};
 
+use crate::components::controls::{compact_panel, panel_surface};
 use crate::components::page_chrome::{heading_block, stat_card, stat_panel, tracked_entries_sub};
 use crate::components::states::{LoadState, empty_state_with_icon, loading_state};
 use crate::services::stats_service::{ActivityBucket, StatsSnapshot, format_tracked_duration};
+use crate::services::text::plural;
 use crate::state::ui_copy::{TRACKED_PLAYS_LABEL, UNIQUE_TITLES_PLAYED_LABEL};
+use crate::theme::page_padding_rems;
 
 fn coverage_note(stats: &StatsSnapshot) -> String {
     if stats.tracked_entries == 0 && stats.untracked_entries > 0 {
@@ -155,40 +158,31 @@ fn activity_rows(buckets: &[ActivityBucket], cx: &mut App) -> impl IntoElement {
 }
 
 fn coverage_panel(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
-    div()
+    panel_surface(cx)
         .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .text_sm()
         .text_color(cx.theme().muted_foreground)
         .child(coverage_note(stats))
 }
 
 fn untracked_note(cx: &mut App) -> impl IntoElement {
-    v_flex()
-                .gap_1()
-                .p_3()
-                .rounded_lg()
-                .bg(cx.theme().secondary)
-                .border_1()
-                .border_color(cx.theme().border)
+    compact_panel(cx)
+        .gap_1()
+        .child(
+            div()
+                .text_sm()
+                .font_semibold()
+                .text_color(cx.theme().foreground)
+                .child("Your history predates playback tracking"),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
                 .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().foreground)
-                        .child("Your history predates playback tracking"),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            "These plays were recorded before watch-time and play-count facts existed (or in an external player). Activity, genres and series below come from what those rows do know: when you played, what, and its genres.",
-                        ),
-                )
+                    "These plays were recorded before watch-time and play-count facts existed (or in an external player). Activity, genres and series below come from what those rows do know: when you played, what, and its genres.",
+                ),
+        )
 }
 
 fn metric_cards(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
@@ -199,13 +193,9 @@ fn metric_cards(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
             format!(
                 "{} movie{} · {} episode{} completed",
                 stats.movies_completed,
-                if stats.movies_completed == 1 { "" } else { "s" },
+                plural(stats.movies_completed == 1, "", "s"),
                 stats.episodes_completed,
-                if stats.episodes_completed == 1 {
-                    ""
-                } else {
-                    "s"
-                },
+                plural(stats.episodes_completed == 1, "", "s"),
             ),
             cx,
         )
@@ -257,7 +247,7 @@ fn metric_cards(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
             format!(
                 "From {} history entr{}",
                 stats.total_entries,
-                if stats.total_entries == 1 { "y" } else { "ies" }
+                plural(stats.total_entries == 1, "y", "ies")
             ),
             cx,
         ))
@@ -281,11 +271,11 @@ fn breakdown_pair(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
         ));
     } else {
         for entry in &stats.most_watched {
-            let plays = if entry.play_count == 1 {
-                "1 play".to_string()
-            } else {
-                format!("{} plays", entry.play_count)
-            };
+            let plays = format!(
+                "{} {}",
+                entry.play_count,
+                plural(entry.play_count == 1, "play", "plays")
+            );
             watched_panel = watched_panel.child(plain_row(entry.title.clone(), plays, cx));
         }
     }
@@ -325,13 +315,9 @@ fn series_panel(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
             .child(stats.series_in_progress.join(", "))
             .into_any_element()
     };
-    div()
+    panel_surface(cx)
         .relative()
         .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .absolute()
@@ -385,8 +371,18 @@ fn yearly_section(stats: &StatsSnapshot, cx: &mut App) -> impl IntoElement {
     yearly_section
 }
 
-pub(crate) fn render(stats: &StatsSnapshot, load: &LoadState, cx: &mut App) -> impl IntoElement {
-    let mut page = v_flex().gap_4().p_6();
+pub(crate) fn render(
+    stats: &StatsSnapshot,
+    load: &LoadState,
+    viewport_width: f32,
+    cx: &mut App,
+) -> impl IntoElement {
+    let padding_rems = page_padding_rems(viewport_width);
+    let mut page = v_flex()
+        .gap_4()
+        .px(rems(padding_rems))
+        .pt(rems(1.5))
+        .pb(rems(1.5));
     page = page.child(heading_block(
         "YOUR ACTIVITY",
         "Statistics",

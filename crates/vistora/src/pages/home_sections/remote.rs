@@ -7,7 +7,9 @@ use gpui_kit::{
 };
 
 use crate::components::poster_card::{OpenHandler, WatchlistHandler};
-use crate::components::poster_row::{RAIL_SECTION_GAP_REMS, RailInputs, RailVariant, rail};
+use crate::components::poster_row::{
+    RAIL_SECTION_GAP_REMS, RailInputs, RailVariant, rail, rail_note,
+};
 use crate::components::sidebar::SelectHandler;
 use crate::navigation::Page;
 use crate::services::MediaRef;
@@ -46,18 +48,7 @@ fn empty_remote_section(title: &str, message: &str, cx: &mut App) -> AnyElement 
                 .text_color(cx.theme().foreground)
                 .child(title.to_string()),
         )
-        .child(
-            div()
-                .id(format!("home-note-{slug}"))
-                .role(Role::Note)
-                .aria_label(message.to_string())
-                .test_support()
-                .max_w(rems(46.))
-                .text_size(rems(0.875))
-                .line_height(relative(1.5))
-                .text_color(cx.theme().muted_foreground)
-                .child(message.to_string()),
-        )
+        .child(rail_note(&format!("home-note-{slug}"), message, cx))
         .into_any_element()
 }
 

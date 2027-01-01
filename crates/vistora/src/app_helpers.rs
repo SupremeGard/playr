@@ -27,7 +27,8 @@ pub(crate) use up_next::{
     up_next_tick,
 };
 
-pub(crate) const GRID_CARD_PITCH_PX: f32 = 258.;
+/// Horizontal gap between poster cards in fixed-column grids, in rem.
+pub(crate) const POSTER_GRID_GAP_REMS: f32 = 0.75;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StatusKind {

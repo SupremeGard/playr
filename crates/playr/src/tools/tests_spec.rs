@@ -310,7 +310,8 @@ fn spec_honours_partial_ffmpeg_env_overrides() {
     let linux = platform("linux", "x86_64");
     let pinned_file = asset_file_name(Tool::Ffmpeg, linux).expect("pinned linux ffmpeg file");
 
-    // SAFETY: `_env` holds SPEC_ENV_LOCK, which serializes every test
+    // SAFETY: `_env` holds SPEC_ENV_LOCK, which serializes every tool-spec env
+    // mutation in the test module.
     unsafe {
         std::env::set_var("PLAYR_FFMPEG_SHA256", "b".repeat(64));
     }

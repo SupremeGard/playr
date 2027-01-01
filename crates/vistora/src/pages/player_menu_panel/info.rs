@@ -1,4 +1,3 @@
-use gpui_kit::assets::IconName;
 use gpui_kit::base::{StyledExt as _, h_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
@@ -8,11 +7,11 @@ use gpui_kit::{
 
 use crate::pages::player::PlayerHandler;
 use crate::state::player_ui_state::{
-    INFO_EMPTY_MESSAGE, INFO_PANEL_TITLE, PlayerMenuInfo, PlayerMenuInfoRow,
+    INFO_EMPTY_MESSAGE, PlayerMenuInfo, PlayerMenuInfoRow, PlayerMenuKind,
 };
 
 use super::style;
-use super::{HeaderSpec, MenuPlacement, panel_header, panel_root, section_label};
+use super::{MenuPlacement, menu_header, menu_panel_root, section_label};
 
 pub(super) fn info_panel(
     info: &PlayerMenuInfo,
@@ -20,17 +19,7 @@ pub(super) fn info_panel(
     placement: MenuPlacement,
     cx: &App,
 ) -> AnyElement {
-    let mut children = vec![panel_header(
-        HeaderSpec {
-            title: INFO_PANEL_TITLE,
-            icon: IconName::Info,
-            meta: None,
-            close_id: "player-info-close",
-            close_label: "Close media information",
-            on_command,
-        },
-        cx,
-    )];
+    let mut children = vec![menu_header(PlayerMenuKind::Info, None, on_command, cx)];
     if info.is_empty() {
         children.push(info_empty_row(cx));
     } else {
@@ -41,13 +30,7 @@ pub(super) fn info_panel(
             }
         }
     }
-    panel_root(
-        "player-info-panel",
-        INFO_PANEL_TITLE,
-        placement,
-        children,
-        cx,
-    )
+    menu_panel_root(PlayerMenuKind::Info, placement, children, cx)
 }
 
 fn info_row(row: &PlayerMenuInfoRow, cx: &App) -> AnyElement {

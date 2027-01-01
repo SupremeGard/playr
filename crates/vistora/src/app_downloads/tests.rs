@@ -72,7 +72,7 @@ fn patch_boot_settings(root: &Path, overrides: &serde_json::Value) {
     .expect("write boot settings");
 }
 
-fn write_valid_stored_torrent(ctx: &ProfileContext, id: &str, video: &Path) -> PathBuf {
+fn write_valid_stored_torrent(ctx: &ProfileContext, id: &str, video: &Path) -> (PathBuf, Vec<u8>) {
     let plan = playr::backend::download::build_share_plan(
         video,
         &playr::backend::download::ShareOptions {
@@ -81,11 +81,12 @@ fn write_valid_stored_torrent(ctx: &ProfileContext, id: &str, video: &Path) -> P
         },
     )
     .expect("build share plan");
+    let bytes = plan.torrent_bytes().to_vec();
     let state_dir = ctx.state_dir();
     std::fs::create_dir_all(&state_dir).expect("create state dir");
     let stored = state_dir.join(format!("vistora-torrent-{id}.torrent"));
-    std::fs::write(&stored, plan.torrent_bytes()).expect("write stored torrent");
-    stored
+    std::fs::write(&stored, &bytes).expect("write stored torrent");
+    (stored, bytes)
 }
 
 fn assert_no_ui_violations(probe: &HandleProbe) {
@@ -1389,7 +1390,7 @@ fn auto_seed_on_load_requires_vpn_even_when_profile_allows_unprotected(cx: &mut 
         let video = folder.join("Movie.mkv");
         std::fs::write(&video, vec![b'x'; 32 * 1024]).expect("write completed video");
         let ctx = profile_ctx(root);
-        let stored = write_valid_stored_torrent(&ctx, "autoseed01", &video);
+        let (stored, _) = write_valid_stored_torrent(&ctx, "autoseed01", &video);
         let len = std::fs::metadata(&video).expect("metadata").len();
         let downloads = serde_json::json!([{
             "id": "autoseed01",
@@ -1880,7 +1881,7 @@ fn manual_seed_prompt_accept_uses_profile_allow_no_vpn_policy(cx: &mut TestAppCo
     let video = folder.join("Movie.mkv");
     std::fs::write(&video, vec![b'x'; 32 * 1024]).expect("write video");
     let profile_ctx = profile_ctx(harness.state_root());
-    let stored = write_valid_stored_torrent(&profile_ctx, id, &video);
+    let (stored, _) = write_valid_stored_torrent(&profile_ctx, id, &video);
     let probe = BlockingProbe::new(
         "manual-seed-policy",
         BlockingOp::StartStoredSeed,
@@ -1923,7 +1924,7 @@ fn seeding_policy_seed_auto_start_requires_vpn(cx: &mut TestAppContext) {
     let video = folder.join("Movie.mkv");
     std::fs::write(&video, vec![b'x'; 32 * 1024]).expect("write video");
     let profile_ctx = profile_ctx(harness.state_root());
-    let stored = write_valid_stored_torrent(&profile_ctx, id, &video);
+    let (stored, _) = write_valid_stored_torrent(&profile_ctx, id, &video);
     let probe = BlockingProbe::new(
         "auto-policy-seed",
         BlockingOp::StartStoredSeed,
@@ -2237,4 +2238,83 @@ fn profile_switch_during_cancellation_persists_no_entry_for_old_profile_across_r
         &video,
         &stored,
     );
+}
+
+#[gpui_kit::test]
+fn attach_test_hooks_track_only_unprotected_torrents_and_shares(cx: &mut TestAppContext) {
+    let harness = open_shell(cx);
+    let unprotected = HandleProbe::new("hook-unprotected");
+    unprotected.set_vpn_protection(Some(VpnProtection::Unprotected));
+    let protected = HandleProbe::new("hook-protected");
+    protected.set_vpn_protection(Some(VpnProtection::Protected {
+        interface: "tun0".to_string(),
+    }));
+    let unknown = HandleProbe::new("hook-unknown");
+    cx.update(|cx| {
+        harness.view.update(cx, |view, _| {
+            view.test_attach_active_download("act-u", unprotected.clone(), true);
+            view.test_attach_active_download("act-p", protected.clone(), true);
+            view.test_attach_active_download("act-unknown", unknown.clone(), true);
+            view.test_attach_active_download("act-non-torrent", unprotected.clone(), false);
+            view.test_attach_active_download_with_protection(
+                "act-with-u",
+                unprotected.clone(),
+                Some(VpnProtection::Unprotected),
+            );
+            view.test_attach_active_download_with_protection(
+                "act-with-p",
+                protected.clone(),
+                Some(VpnProtection::Protected {
+                    interface: "tun0".to_string(),
+                }),
+            );
+            view.test_attach_active_download_with_protection(
+                "act-with-none",
+                unknown.clone(),
+                None,
+            );
+
+            view.test_attach_active_seed("seed-u", unprotected.clone());
+            view.test_attach_active_seed("seed-p", protected.clone());
+            view.test_attach_active_seed("seed-unknown", unknown.clone());
+            view.test_attach_active_seed_with_protection(
+                "seed-with-u",
+                unprotected.clone(),
+                VpnProtection::Unprotected,
+            );
+            view.test_attach_active_seed_with_protection(
+                "seed-with-p",
+                protected.clone(),
+                VpnProtection::Protected {
+                    interface: "tun0".to_string(),
+                },
+            );
+
+            view.test_attach_share("share-default", protected.clone(), "Default Share");
+            view.test_attach_share_with_protection(
+                "share-u",
+                unprotected.clone(),
+                "Unprotected Share",
+                VpnProtection::Unprotected,
+            );
+            view.test_attach_share_with_protection(
+                "share-p",
+                protected.clone(),
+                "Protected Share",
+                VpnProtection::Protected {
+                    interface: "tun0".to_string(),
+                },
+            );
+
+            let entries = &view.downloads_ctl.unprotected_entries;
+            assert_eq!(entries.len(), 4, "unprotected entries: {entries:?}");
+            for id in ["act-u", "act-with-u", "seed-u", "seed-with-u"] {
+                assert!(entries.contains(id), "missing unprotected entry {id}");
+            }
+            let shares = &view.downloads_ctl.unprotected_shares;
+            assert_eq!(shares.len(), 1, "unprotected shares: {shares:?}");
+            assert!(shares.contains("share-u"));
+            assert!(view.downloads_ctl.share("share-u").is_some());
+        });
+    });
 }

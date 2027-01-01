@@ -1195,6 +1195,46 @@ fn gpui_tracks_panel_with_subtitle_tracks_fits_narrow_window() {
 }
 
 #[test]
+fn gpui_menu_panel_geometry_stays_bounded_at_desktop_and_narrow_sizes() {
+    let mut cx = TestAppContext::single();
+    for (width, height) in [(1440.0, 900.0), (390.0, 800.0)] {
+        let harness = open_menu_window(
+            &mut cx,
+            tracks_menu_state(),
+            MenuPresentation::GpuiPanel,
+            Size::new(px(width), px(height)),
+        );
+        cx.update_window(harness.handle.into(), |_, window, cx| {
+            render_menu_frames(window, cx);
+            let viewport = window.viewport_size();
+            let chrome = harness
+                .chrome_bounds
+                .get()
+                .expect("chrome bounds recorded for open menu");
+            let panel = window.find("player-tracks-panel").bounds();
+            assert!(
+                panel.size.width <= px(300.0) + px(0.5),
+                "menu width stays at 300px at {width}x{height}; panel={panel:?}"
+            );
+            assert!(
+                panel.left() >= px(16.0) - px(0.5)
+                    && panel.right() <= viewport.width - px(16.0) + px(0.5),
+                "menu respects the 16px viewport edges at {width}x{height}; panel={panel:?} viewport={viewport:?}"
+            );
+            assert!(
+                panel.size.height <= px(420.0) + px(0.5),
+                "menu height stays at 420px at {width}x{height}; panel={panel:?}"
+            );
+            assert!(
+                panel.bottom() <= chrome.top() - px(7.0),
+                "menu stays above the measured chrome at {width}x{height}; panel={panel:?} chrome={chrome:?}"
+            );
+        })
+        .expect("menu panel geometry bounds test");
+    }
+}
+
+#[test]
 fn gpui_menu_rows_accept_keyboard_focus_and_enter_activation() {
     let mut cx = TestAppContext::single();
     let harness = open_menu_window(
@@ -1642,6 +1682,10 @@ fn gpui_goto_time_dialog_renders_input_error_and_emits_dialog_commands() {
         assert!(
             dialog.left() >= px(0.0) && dialog.right() <= viewport.width,
             "narrow goto dialog fits; dialog={dialog:?} viewport={viewport:?}"
+        );
+        assert!(
+            dialog.size.width <= px(320.0) + px(0.5),
+            "goto dialog keeps its 20rem max width; dialog={dialog:?}"
         );
     })
     .expect("render goto dialog empty narrow test");
@@ -5111,4 +5155,132 @@ fn player_control_bar_omits_no_vpn_badge_when_header_is_visible() {
         );
     })
     .expect("no vpn badge duplication test");
+}
+
+#[test]
+fn gpui_menu_toggles_use_chrome_metadata_and_emit_commands() {
+    let mut cx = TestAppContext::single();
+    let mut state = PlayerUiState::new("Menu Chrome");
+    state.chapters = vec![
+        ChapterUi {
+            start_secs: 0.0,
+            title: "Opening".to_string(),
+        },
+        ChapterUi {
+            start_secs: 60.0,
+            title: "Second".to_string(),
+        },
+    ];
+    state.video_adjust_available = true;
+    state.media_info_available = true;
+    state.bookmarks_available = true;
+    state.audio_capabilities.effects = true;
+    let harness = open_menu_window(
+        &mut cx,
+        state,
+        MenuPresentation::GpuiPanel,
+        Size::new(px(1280.), px(720.)),
+    );
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        render_menu_frames(window, cx);
+        let cases = [
+            (
+                "player-toggle-tracks",
+                "Audio & subtitles",
+                PlayerCommand::ToggleTracks,
+            ),
+            (
+                "player-toggle-audio-effects",
+                "Audio effects",
+                PlayerCommand::AudioEffects(AudioEffectsCommand::ToggleMenu),
+            ),
+            (
+                "player-toggle-video",
+                "Video adjustments",
+                PlayerCommand::ToggleVideoAdjustments,
+            ),
+            (
+                "player-toggle-bookmarks",
+                "Bookmarks",
+                PlayerCommand::ToggleBookmarks,
+            ),
+            (
+                "player-toggle-options",
+                "Playback options",
+                PlayerCommand::ToggleOptions,
+            ),
+            (
+                "player-toggle-info",
+                "Media information",
+                PlayerCommand::ToggleInfo,
+            ),
+            (
+                "player-toggle-chapters",
+                "Chapters (2)",
+                PlayerCommand::ToggleChapterList,
+            ),
+        ];
+        for (id, label, _) in &cases {
+            assert_menu_id_visible(window, id);
+            assert_menu_label(window, id, label);
+            let snapshot = window.find(*id);
+            assert_ne!(snapshot.disabled(), Some(true), "{id} is enabled");
+            assert_eq!(snapshot.checked(), Some(false), "{id} starts unchecked");
+            assert_eq!(snapshot.expanded(), Some(false), "{id} starts collapsed");
+        }
+        for (id, _, _) in &cases {
+            click_menu_item(window, cx, id);
+        }
+        let expected: Vec<PlayerCommand> = cases
+            .iter()
+            .map(|(_, _, command)| command.clone())
+            .collect();
+        assert_eq!(recorded_menu_commands(&harness), expected);
+    })
+    .expect("menu chrome toggle metadata test");
+}
+
+#[test]
+fn gpui_menu_toggles_follow_embed_and_availability_gates() {
+    let mut cx = TestAppContext::single();
+    let mut state = PlayerUiState::new("Menu Toggles Disabled");
+    state.can_embed = false;
+    state.audio_capabilities.effects = true;
+    state.video_adjust_available = true;
+    state.media_info_available = true;
+    state.bookmarks_available = true;
+    state.chapters = vec![ChapterUi {
+        start_secs: 0.0,
+        title: "Opening".to_string(),
+    }];
+    let harness = open_menu_window(
+        &mut cx,
+        state,
+        MenuPresentation::GpuiPanel,
+        Size::new(px(1280.), px(720.)),
+    );
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        render_menu_frames(window, cx);
+        for id in ["player-toggle-tracks", "player-toggle-options"] {
+            assert_ne!(
+                window.find(id).disabled(),
+                Some(true),
+                "{id} stays enabled without embed"
+            );
+        }
+        for id in [
+            "player-toggle-audio-effects",
+            "player-toggle-video",
+            "player-toggle-info",
+            "player-toggle-chapters",
+        ] {
+            assert_eq!(
+                window.find(id).disabled(),
+                Some(true),
+                "{id} is disabled without embed"
+            );
+        }
+        assert_menu_id_absent(window, "player-toggle-bookmarks");
+    })
+    .expect("disabled menu toggle metadata test");
 }

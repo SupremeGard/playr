@@ -3,12 +3,12 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{
-    AppContext as _, ElementId, Role, ScrollDelta, TestAppContext, Window, point, px, size,
-};
+use gpui_kit::{AppContext as _, ElementId, Role, TestAppContext, Window, px, size};
 
 use crate::app::VistoraView;
-use crate::app_profiles::test_support::{ShellHarness, open_shell, profile_ctx};
+use crate::app_profiles::test_support::{
+    ShellHarness, click_revealed, open_shell, profile_ctx, reveal_element, visible_bounds,
+};
 use crate::components::no_vpn::NO_VPN_ACCESSIBLE_LABEL;
 use crate::navigation::Page;
 use crate::pages::settings::{
@@ -181,51 +181,11 @@ fn open_settings(harness: &ShellHarness, cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
-fn reveal_element(window: &mut Window, cx: &mut gpui_kit::App, id: &ElementId) {
-    for _ in 0..16 {
-        window.render_frame(cx);
-        let snapshots = window.find_all(id.clone());
-        if snapshots.iter().any(ElementSnapshot::visible) {
-            return;
-        }
-        let target_y = snapshots
-            .first()
-            .map_or(px(0.), |snapshot| snapshot.bounds().origin.y);
-        window.scroll(
-            ElementId::from("page-scroll"),
-            ScrollDelta::Pixels(point(px(0.), px(200.) - target_y)),
-            cx,
-        );
-    }
-    window.render_frame(cx);
-    assert!(
-        window
-            .find_all(id.clone())
-            .iter()
-            .any(ElementSnapshot::visible),
-        "element {id:?} never became visible after scrolling"
-    );
-}
-
-fn reveal_and_click(window: &mut Window, cx: &mut gpui_kit::App, id: &ElementId) {
-    reveal_element(window, cx, id);
-    window.click(id.clone(), cx);
-}
-
 fn badge_visible(window: &Window, id: &str) -> bool {
     window
         .find_all(ElementId::from(id.to_owned()))
         .iter()
         .any(ElementSnapshot::visible)
-}
-
-fn visible_bounds(window: &Window, id: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
-    window
-        .find_all(ElementId::from(id.to_owned()))
-        .into_iter()
-        .find(ElementSnapshot::visible)
-        .unwrap_or_else(|| panic!("{id} visible"))
-        .bounds()
 }
 
 fn finish_download_jobs(harness: &ShellHarness, cx: &mut TestAppContext) {
@@ -245,6 +205,22 @@ fn set_diagnostics(harness: &ShellHarness, cx: &mut TestAppContext, vpn_connecte
             view.details_ctl.diagnostics = Some(diagnostics(vpn_connected));
         });
     });
+}
+
+fn play_and_settle(
+    harness: &ShellHarness,
+    cx: &mut TestAppContext,
+    media: &MediaRef,
+    context: &str,
+) {
+    cx.update_window(harness.handle.into(), |_, window, cx| {
+        harness
+            .view
+            .update(cx, |view, cx| view.play_media(media, window, cx));
+    })
+    .expect(context);
+    cx.run_until_parked();
+    render_frames(harness, cx);
 }
 
 fn bounds_overlap(
@@ -419,7 +395,7 @@ fn settings_row_confirm_sets_on_persists_and_on_click_turns_off_immediately(
 
     let row = ElementId::from(ROW_ID);
     cx.update_window(harness.handle.into(), |_, window, cx| {
-        reveal_and_click(window, cx, &row);
+        click_revealed(window, cx, ROW_ID);
     })
     .expect("open dialog");
     render_frames(&harness, cx);
@@ -481,7 +457,7 @@ fn settings_row_confirm_sets_on_persists_and_on_click_turns_off_immediately(
     assert_eq!(json["allow_torrents_without_vpn"].as_bool(), Some(true));
 
     cx.update_window(harness.handle.into(), |_, window, cx| {
-        reveal_and_click(window, cx, &ElementId::from("settings-save"));
+        click_revealed(window, cx, "settings-save");
     })
     .expect("save settings");
     cx.run_until_parked();
@@ -640,7 +616,7 @@ fn turning_off_from_settings_row_stops_unprotected_work_and_clears_indicators(
             badge_visible(window, HEADER_BADGE_ID),
             "active unprotected work shows the header indicator"
         );
-        reveal_and_click(window, cx, &ElementId::from(ROW_ID));
+        click_revealed(window, cx, ROW_ID);
     })
     .expect("click on row to turn off");
     cx.run_until_parked();
@@ -1009,14 +985,7 @@ fn player_chrome_shows_no_vpn_badge_for_unprotected_served_playback_and_clears(
             view.test_queue_stream_remux_result("pending", "");
         });
     });
-    cx.update_window(harness.handle.into(), |_, window, cx| {
-        harness
-            .view
-            .update(cx, |view, cx| view.play_media(&media, window, cx));
-    })
-    .expect("play unprotected serve");
-    cx.run_until_parked();
-    render_frames(&harness, cx);
+    play_and_settle(&harness, cx, &media, "play unprotected serve");
     cx.update_window(harness.handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(badge_visible(window, HEADER_BADGE_ID));
@@ -1063,14 +1032,7 @@ fn player_chrome_shows_no_vpn_badge_for_unprotected_served_playback_and_clears(
             view.test_queue_serve_outcome("failed_vpn", "no matching VPN interface is up");
         });
     });
-    cx.update_window(harness.handle.into(), |_, window, cx| {
-        harness
-            .view
-            .update(cx, |view, cx| view.play_media(&media, window, cx));
-    })
-    .expect("play failed serve");
-    cx.run_until_parked();
-    render_frames(&harness, cx);
+    play_and_settle(&harness, cx, &media, "play failed serve");
     cx.update(|cx| {
         let view = harness.view.read(cx);
         assert!(!view.test_served_session_live());
@@ -1116,14 +1078,7 @@ fn vpn_failure_warning_and_status_fit_narrow_viewport_and_offer_opt_in(cx: &mut 
     let media = playback_vpn_media();
     queue_playback_vpn_failure(&harness, cx);
     cx.simulate_window_resize(harness.handle.into(), size(px(390.), px(800.)));
-    cx.update_window(harness.handle.into(), |_, window, cx| {
-        harness
-            .view
-            .update(cx, |view, cx| view.play_media(&media, window, cx));
-    })
-    .expect("play failing VPN media");
-    cx.run_until_parked();
-    render_frames(&harness, cx);
+    play_and_settle(&harness, cx, &media, "play failing VPN media");
 
     cx.update_window(harness.handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -1185,14 +1140,7 @@ fn non_vpn_failure_does_not_offer_play_without_vpn(cx: &mut TestAppContext) {
             view.test_queue_serve_outcome("failed_no_match", "nothing matched");
         });
     });
-    cx.update_window(harness.handle.into(), |_, window, cx| {
-        harness
-            .view
-            .update(cx, |view, cx| view.play_media(&media, window, cx));
-    })
-    .expect("play failing no-match media");
-    cx.run_until_parked();
-    render_frames(&harness, cx);
+    play_and_settle(&harness, cx, &media, "play failing no-match media");
     cx.update_window(harness.handle.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(badge_visible(window, "player-retry"));
@@ -1213,14 +1161,7 @@ fn playback_play_without_vpn_requires_confirm_then_retries_manually(cx: &mut Tes
     let harness = open_shell(cx);
     let media = playback_vpn_media();
     queue_playback_vpn_failure(&harness, cx);
-    cx.update_window(harness.handle.into(), |_, window, cx| {
-        harness
-            .view
-            .update(cx, |view, cx| view.play_media(&media, window, cx));
-    })
-    .expect("play failing VPN media");
-    cx.run_until_parked();
-    render_frames(&harness, cx);
+    play_and_settle(&harness, cx, &media, "play failing VPN media");
     assert_eq!(
         crate::app_playback::test_serve::serve_policies(),
         vec![VpnPolicy::Required]

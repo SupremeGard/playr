@@ -9,20 +9,22 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, rems,
+    AnyElement, App, Div, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, rems,
 };
 
-use crate::components::controls::primary_button;
+use crate::components::controls::{compact_panel, primary_button};
 use crate::components::no_vpn::no_vpn_badge;
 use crate::components::states::empty_state_with_icon;
 use crate::services::downloads_service::{SeedingPolicy, ShareState};
 use crate::state::downloads_state::{DownloadEntry, ExportDialog, RemoveConfirm, ShareEntry};
+use crate::theme::page_padding_rems;
 
 mod cards;
 mod formatting;
 
-use cards::download_card;
+use cards::{action_presentation, download_card};
 pub(crate) use formatting::{format_rate_limit, seeding_policy_label};
 use formatting::{share_state_label, share_status_text};
 
@@ -81,11 +83,18 @@ pub(crate) struct DownloadsRenderInputs<'a> {
     pub(crate) download_limit_bps: u32,
     pub(crate) upload_limit_bps: u32,
     pub(crate) columns: usize,
+    pub(crate) viewport_width: f32,
     pub(crate) on_action: ActionHandler,
 }
 
 pub(crate) fn render(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
-    let mut page = v_flex().gap_3().p_6().pb(rems(4.0)).min_w_0();
+    let padding_rems = page_padding_rems(inputs.viewport_width);
+    let mut page = v_flex()
+        .gap_3()
+        .px(rems(padding_rems))
+        .pt(rems(1.5))
+        .pb(rems(4.0))
+        .min_w_0();
     page = page.child(header(inputs, cx));
     if let Some(dialog) = share_dialog(inputs, cx) {
         page = page.child(dialog);
@@ -193,6 +202,9 @@ fn header(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoElement 
 
 fn controls_row(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
     let on_action = inputs.on_action.clone();
+    let share_open = action_presentation(&DownloadAction::OpenShare);
+    let pause_all = action_presentation(&DownloadAction::PauseAll);
+    let resume_all = action_presentation(&DownloadAction::ResumeAll);
     h_flex()
         .id("downloads-toolbar")
         .test_support()
@@ -206,8 +218,8 @@ fn controls_row(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoEl
             Button::new("downloads-share-open")
                 .outline()
                 .xsmall()
-                .icon(IconName::FolderOpen)
-                .label("Share…")
+                .icon(share_open.icon)
+                .label(share_open.label)
                 .on_click(move |_, window, cx| {
                     on_action(DownloadAction::OpenShare, window, cx);
                 })
@@ -217,9 +229,9 @@ fn controls_row(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoEl
             Button::new("downloads-pause-all")
                 .ghost()
                 .xsmall()
-                .icon(IconName::Pause)
+                .icon(pause_all.icon)
                 .tooltip("Pause all transfers")
-                .accessibility_label("Pause all")
+                .accessibility_label(pause_all.label)
                 .on_click(move |_, window, cx| {
                     on_action(DownloadAction::PauseAll, window, cx);
                 })
@@ -229,9 +241,9 @@ fn controls_row(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoEl
             Button::new("downloads-resume-all")
                 .ghost()
                 .xsmall()
-                .icon(IconName::Play)
+                .icon(resume_all.icon)
                 .tooltip("Resume all transfers")
-                .accessibility_label("Resume all")
+                .accessibility_label(resume_all.label)
                 .on_click(move |_, window, cx| {
                     on_action(DownloadAction::ResumeAll, window, cx);
                 })
@@ -272,40 +284,69 @@ fn controls_row(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoEl
         )
 }
 
-fn share_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyElement> {
-    if !inputs.share_dialog_open {
-        return None;
-    }
-    let on_action = inputs.on_action.clone();
-    let mut panel = v_flex()
-        .id("downloads-share-dialog")
+fn dialog_card(
+    id: &'static str,
+    aria_label: impl Into<SharedString>,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    compact_panel(cx)
+        .id(id)
         .role(Role::Dialog)
-        .aria_label("Share a file or folder")
-        .test_support()
+        .aria_label(aria_label)
         .w_full()
         .min_w_0()
         .gap_2()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .text_sm()
                 .font_semibold()
                 .text_color(cx.theme().foreground)
-                .child("Share a file or folder"),
+                .child(title.into()),
         )
         .child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(
-                    "Playr hashes the source in memory and verifies every piece before announcing it. Nothing is written into the source folder; symlinks and special files are refused.",
-                ),
+                .child(description.into()),
         )
-        .child(
+}
+
+fn inline_status(id: &'static str, text: &str, cx: &App) -> impl IntoElement {
+    inline_status_color(id, text, cx.theme().muted_foreground)
+}
+
+fn inline_error(id: &'static str, text: &str, cx: &App) -> impl IntoElement {
+    inline_status_color(id, text, cx.theme().danger)
+}
+
+fn inline_status_color(id: &'static str, text: &str, color: Hsla) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(text.to_string())
+        .test_support()
+        .text_xs()
+        .text_color(color)
+        .child(text.to_string())
+}
+
+fn share_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyElement> {
+    if !inputs.share_dialog_open {
+        return None;
+    }
+    let on_action = inputs.on_action.clone();
+    let submit_share = action_presentation(&DownloadAction::SubmitShare);
+    let mut panel = dialog_card(
+        "downloads-share-dialog",
+        "Share a file or folder",
+        "Share a file or folder",
+        "Playr hashes the source in memory and verifies every piece before announcing it. Nothing is written into the source folder; symlinks and special files are refused.",
+        cx,
+    )
+    .test_support()
+    .child(
             h_flex()
                 .w_full()
                 .min_w_0()
@@ -322,7 +363,7 @@ fn share_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyE
                 .child({
                     let on_action = on_action.clone();
                     primary_button("downloads-share-submit", cx)
-                        .label("Share")
+                        .label(submit_share.label)
                         .on_click(move |_, window, cx| {
                             on_action(DownloadAction::SubmitShare, window, cx);
                         })
@@ -338,27 +379,13 @@ fn share_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyE
                 ),
         );
     if inputs.share_busy {
-        panel = panel.child(
-            div()
-                .id("downloads-share-status")
-                .role(Role::Status)
-                .aria_label("Preparing share…")
-                .test_support()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Preparing share…"),
-        );
+        panel = panel.child(inline_status(
+            "downloads-share-status",
+            "Preparing share…",
+            cx,
+        ));
     } else if let Some(error) = inputs.share_error {
-        panel = panel.child(
-            div()
-                .id("downloads-share-error")
-                .role(Role::Status)
-                .aria_label(error.to_string())
-                .test_support()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(error.to_string()),
-        );
+        panel = panel.child(inline_error("downloads-share-error", error, cx));
     }
     Some(panel.into_any_element())
 }
@@ -374,13 +401,6 @@ impl LimitKind {
         match self {
             Self::Download => "downloads-limit-download",
             Self::Upload => "downloads-limit-upload",
-        }
-    }
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Download => "Download limit",
-            Self::Upload => "Upload limit",
         }
     }
 
@@ -406,10 +426,10 @@ fn limit_control(
     cx: &mut App,
 ) -> impl IntoElement {
     let id_prefix = kind.id_prefix();
-    let label = kind.label();
-    let label_text = format_rate_limit(bps);
     let down_action = kind.adjust(false);
     let up_action = kind.adjust(true);
+    let label = action_presentation(&down_action).label;
+    let label_text = format_rate_limit(bps);
     let on_down = on_action.clone();
     let on_up = on_action.clone();
     h_flex()
@@ -461,34 +481,17 @@ fn feedback_rows(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<Any
     }
     let mut column = v_flex().gap_1().w_full().min_w_0();
     if let Some(feedback) = inputs.share_feedback {
-        column = column.child(
-            div()
-                .id("downloads-share-feedback")
-                .role(Role::Status)
-                .aria_label(feedback.to_string())
-                .test_support()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(feedback.to_string()),
-        );
+        column = column.child(inline_status("downloads-share-feedback", feedback, cx));
     }
     if let Some(feedback) = inputs.export_feedback {
-        column = column.child(
-            div()
-                .id("downloads-export-feedback")
-                .role(Role::Status)
-                .aria_label(feedback.to_string())
-                .test_support()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(feedback.to_string()),
-        );
+        column = column.child(inline_status("downloads-export-feedback", feedback, cx));
     }
     Some(column.into_any_element())
 }
 
 fn add_bar(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoElement {
     let on_action = inputs.on_action.clone();
+    let submit = action_presentation(&DownloadAction::Submit);
     let mut column = v_flex().gap_1().w_full().child(
         h_flex()
             .items_center()
@@ -504,8 +507,8 @@ fn add_bar(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoElement
             )
             .child(
                 primary_button("downloads-add", cx)
-                    .icon(IconName::Download)
-                    .label("DOWNLOAD")
+                    .icon(submit.icon)
+                    .label(submit.label)
                     .on_click(move |_, window, cx| {
                         on_action(DownloadAction::Submit, window, cx);
                     }),
@@ -529,75 +532,50 @@ fn add_bar(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> impl IntoElement
 fn export_dialog(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<AnyElement> {
     let dialog = inputs.export_dialog?;
     let on_action = inputs.on_action.clone();
-    let mut panel = v_flex()
-        .id("downloads-export-dialog")
-        .role(Role::Dialog)
-        .aria_label(format!("Export .torrent for {}", dialog.title))
-        .test_support()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(format!("Export .torrent for “{}”", dialog.title)),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("Existing files are never overwritten; choose a new absolute path ending in .torrent."),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(inputs.export_input)
-                            .id("downloads-export-input")
-                            .aria_label("Export .torrent destination"),
-                    ),
-                )
-                .child({
-                    let on_action = on_action.clone();
-                    primary_button("downloads-export-confirm", cx)
-                        .label("Export")
-                        .on_click(move |_, window, cx| {
-                            on_action(DownloadAction::ConfirmExport, window, cx);
-                        })
-                })
-                .child(
-                    Button::new("downloads-export-cancel")
-                        .ghost()
-                        .small()
-                        .label("Cancel")
-                        .on_click(move |_, window, cx| {
-                            on_action(DownloadAction::CancelExport, window, cx);
-                        }),
+    let confirm_export = action_presentation(&DownloadAction::ConfirmExport);
+    let cancel_export = action_presentation(&DownloadAction::CancelExport);
+    let mut panel = dialog_card(
+        "downloads-export-dialog",
+        format!("Export .torrent for {}", dialog.title),
+        format!("Export .torrent for “{}”", dialog.title),
+        "Existing files are never overwritten; choose a new absolute path ending in .torrent.",
+        cx,
+    )
+    .test_support()
+    .child(
+        h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(inputs.export_input)
+                        .id("downloads-export-input")
+                        .aria_label("Export .torrent destination"),
                 ),
-        );
+            )
+            .child({
+                let on_action = on_action.clone();
+                primary_button("downloads-export-confirm", cx)
+                    .label(confirm_export.label)
+                    .on_click(move |_, window, cx| {
+                        on_action(DownloadAction::ConfirmExport, window, cx);
+                    })
+            })
+            .child(
+                Button::new("downloads-export-cancel")
+                    .ghost()
+                    .small()
+                    .label(cancel_export.label)
+                    .on_click(move |_, window, cx| {
+                        on_action(DownloadAction::CancelExport, window, cx);
+                    }),
+            ),
+    );
     if let Some(error) = dialog.error.as_deref() {
-        panel = panel.child(
-            div()
-                .id("downloads-export-error")
-                .role(Role::Status)
-                .aria_label(error.to_string())
-                .test_support()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(error.to_string()),
-        );
+        panel = panel.child(inline_error("downloads-export-error", error, cx));
     }
     Some(panel.into_any_element())
 }
@@ -606,41 +584,21 @@ fn remove_confirm(inputs: &DownloadsRenderInputs<'_>, cx: &mut App) -> Option<An
     let confirm = inputs.remove_confirm?;
     let on_action = inputs.on_action.clone();
     let id = confirm.entry_id.clone();
-    let mut panel = v_flex()
-        .id("downloads-remove-confirm")
-        .role(Role::Dialog)
-        .aria_label(format!("Remove {}", confirm.title))
-        .test_support()
-        .w_full()
-        .min_w_0()
-        .gap_2()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(format!("Remove “{}”?", confirm.title)),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(
-                    "Keep files removes only the list entry. Delete files removes only the listed regular files; folders and unrelated entries stay.",
-                ),
-        );
+    let mut panel = dialog_card(
+        "downloads-remove-confirm",
+        format!("Remove {}", confirm.title),
+        format!("Remove “{}”?", confirm.title),
+        "Keep files removes only the list entry. Delete files removes only the listed regular files; folders and unrelated entries stay.",
+        cx,
+    )
+    .test_support();
     if confirm.paths.is_empty() {
         panel = panel.child(remove_confirm_no_files(cx));
     } else {
         panel = panel.child(remove_confirm_paths(confirm, cx));
     }
     if let Some(error) = confirm.error.as_deref() {
-        panel = panel.child(remove_confirm_error(error, cx));
+        panel = panel.child(inline_error("downloads-remove-error", error, cx));
     }
     Some(
         panel
@@ -686,47 +644,41 @@ fn remove_confirm_paths(confirm: &RemoveConfirm, cx: &mut App) -> impl IntoEleme
         }))
 }
 
-fn remove_confirm_error(error: &str, cx: &mut App) -> impl IntoElement {
-    div()
-        .id("downloads-remove-error")
-        .role(Role::Status)
-        .aria_label(error.to_string())
-        .test_support()
-        .text_xs()
-        .text_color(cx.theme().danger)
-        .child(error.to_string())
-}
-
 fn remove_confirm_actions(
     id: &str,
     error: Option<&str>,
     on_action: &ActionHandler,
 ) -> impl IntoElement {
+    let keep_action = DownloadAction::RemoveKeep(id.to_string());
+    let delete_action = DownloadAction::RemoveDelete(id.to_string());
+    let keep = action_presentation(&keep_action);
+    let delete = action_presentation(&delete_action);
+    let cancel = action_presentation(&DownloadAction::CancelRemoveConfirm);
     h_flex()
         .flex_wrap()
         .items_center()
         .gap_2()
         .child({
             let on_action = on_action.clone();
-            let keep_id = id.to_string();
+            let keep_action = keep_action.clone();
             Button::new("downloads-remove-keep")
                 .outline()
                 .small()
-                .label("Keep files")
+                .label(keep.label)
                 .on_click(move |_, window, cx| {
-                    on_action(DownloadAction::RemoveKeep(keep_id.clone()), window, cx);
+                    on_action(keep_action.clone(), window, cx);
                 })
         })
         .child({
             let on_action = on_action.clone();
-            let delete_id = id.to_string();
+            let delete_action = delete_action.clone();
             Button::new("downloads-remove-delete")
                 .danger()
                 .small()
-                .label("Delete files")
+                .label(delete.label)
                 .disabled(error.is_some())
                 .on_click(move |_, window, cx| {
-                    on_action(DownloadAction::RemoveDelete(delete_id.clone()), window, cx);
+                    on_action(delete_action.clone(), window, cx);
                 })
         })
         .child({
@@ -734,7 +686,7 @@ fn remove_confirm_actions(
             Button::new("downloads-remove-cancel")
                 .ghost()
                 .small()
-                .label("Cancel")
+                .label(cancel.label)
                 .on_click(move |_, window, cx| {
                     on_action(DownloadAction::CancelRemoveConfirm, window, cx);
                 })
@@ -773,7 +725,7 @@ fn share_row(
 ) -> impl IntoElement {
     let status_line = share_status_text(&share.progress);
     let magnet_label = format!("Magnet for {}", share.name);
-    v_flex()
+    compact_panel(cx)
         .id(format!("share-row-{}", share.id))
         .role(Role::Group)
         .aria_label(format!("{} · {status_line}", share.name))
@@ -781,11 +733,6 @@ fn share_row(
         .w_full()
         .min_w_0()
         .gap_1()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             h_flex()
                 .w_full()
@@ -864,57 +811,65 @@ fn share_row(
 }
 
 fn share_actions(share: &ShareEntry, on_action: &ActionHandler) -> impl IntoElement {
+    let copy_action = DownloadAction::CopyShareMagnet(share.id.clone());
+    let export_action = DownloadAction::ExportShare(share.id.clone());
+    let stop_action = DownloadAction::StopShare(share.id.clone());
+    let copy = action_presentation(&copy_action);
+    let export = action_presentation(&export_action);
+    let stop = action_presentation(&stop_action);
     let mut actions = h_flex().flex_wrap().items_center().gap_2();
     actions = actions.child({
         let on_action = on_action.clone();
-        let id = share.id.clone();
-        Button::new(format!("share-copy-{}", share.id))
+        let action = copy_action.clone();
+        Button::new(format!("{}-{}", copy.prefix, share.id))
             .outline()
             .small()
-            .icon(IconName::Copy)
-            .label("Copy magnet")
+            .icon(copy.icon)
+            .label(copy.label)
             .on_click(move |_, window, cx| {
-                on_action(DownloadAction::CopyShareMagnet(id.clone()), window, cx);
+                on_action(action.clone(), window, cx);
             })
     });
     actions = actions.child({
         let on_action = on_action.clone();
-        let id = share.id.clone();
-        Button::new(format!("share-export-{}", share.id))
+        let action = export_action.clone();
+        Button::new(format!("{}-{}", export.prefix, share.id))
             .ghost()
             .small()
-            .icon(IconName::Download)
-            .label("Export .torrent")
+            .icon(export.icon)
+            .label(export.label)
             .on_click(move |_, window, cx| {
-                on_action(DownloadAction::ExportShare(id.clone()), window, cx);
+                on_action(action.clone(), window, cx);
             })
     });
     match share.progress.state {
         ShareState::Paused => {
+            let resume_action = DownloadAction::ResumeShare(share.id.clone());
+            let resume = action_presentation(&resume_action);
             actions = actions.child({
                 let on_action = on_action.clone();
-                let id = share.id.clone();
-                Button::new(format!("share-resume-{}", share.id))
+                Button::new(format!("{}-{}", resume.prefix, share.id))
                     .ghost()
                     .small()
-                    .icon(IconName::Play)
-                    .label("Resume")
+                    .icon(resume.icon)
+                    .label(resume.label)
                     .on_click(move |_, window, cx| {
-                        on_action(DownloadAction::ResumeShare(id.clone()), window, cx);
+                        on_action(resume_action.clone(), window, cx);
                     })
             });
         }
         ShareState::Checking | ShareState::Seeding => {
+            let pause_action = DownloadAction::PauseShare(share.id.clone());
+            let pause = action_presentation(&pause_action);
             actions = actions.child({
                 let on_action = on_action.clone();
-                let id = share.id.clone();
-                Button::new(format!("share-pause-{}", share.id))
+                Button::new(format!("{}-{}", pause.prefix, share.id))
                     .ghost()
                     .small()
-                    .icon(IconName::Pause)
-                    .label("Pause")
+                    .icon(pause.icon)
+                    .label(pause.label)
                     .on_click(move |_, window, cx| {
-                        on_action(DownloadAction::PauseShare(id.clone()), window, cx);
+                        on_action(pause_action.clone(), window, cx);
                     })
             });
         }
@@ -922,14 +877,13 @@ fn share_actions(share: &ShareEntry, on_action: &ActionHandler) -> impl IntoElem
     }
     actions = actions.child({
         let on_action = on_action.clone();
-        let id = share.id.clone();
-        Button::new(format!("share-stop-{}", share.id))
+        Button::new(format!("{}-{}", stop.prefix, share.id))
             .ghost()
             .small()
-            .icon(IconName::X)
-            .label("Stop")
+            .icon(stop.icon)
+            .label(stop.label)
             .on_click(move |_, window, cx| {
-                on_action(DownloadAction::StopShare(id.clone()), window, cx);
+                on_action(stop_action.clone(), window, cx);
             })
     });
     actions

@@ -1,21 +1,17 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, rems,
-};
+use gpui_kit::{AnyElement, App, Role};
 
 use crate::pages::player::PlayerHandler;
 use crate::state::player_ui_state::{
-    FrameStepDirection, PlayerCommand, PlayerMenuModel, PlayerMenuSleepTimerChoice,
+    FrameStepDirection, PlayerCommand, PlayerMenuKind, PlayerMenuModel, PlayerMenuSleepTimerChoice,
     PlayerMenuSpeedPreset,
 };
 
-use super::style;
 use super::{
-    ActionRowSpec, HeaderSpec, MenuPlacement, action_row, letter_badge, menu_icon, panel_header,
-    panel_root, row_label_text, section_label, separator, value_text,
+    ActionRowSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement, action_row, letter_badge,
+    menu_header, menu_icon, menu_note_box, menu_panel_root, row_label_text, section_label,
+    separator, value_text,
 };
 
 enum LoopMarker {
@@ -31,17 +27,7 @@ pub(super) fn options_panel(
 ) -> AnyElement {
     let capture = capture_options_rows(model, on_command, cx);
     let has_capture = !capture.is_empty();
-    let mut children = vec![panel_header(
-        HeaderSpec {
-            title: "Playback options",
-            icon: IconName::SlidersHorizontal,
-            meta: None,
-            close_id: "player-options-close",
-            close_label: "Close playback options",
-            on_command,
-        },
-        cx,
-    )];
+    let mut children = vec![menu_header(PlayerMenuKind::Options, None, on_command, cx)];
     children.extend(capture);
     if has_capture {
         children.push(separator(cx));
@@ -50,13 +36,7 @@ pub(super) fn options_panel(
     children.extend(sleep_timer_options_rows(model, on_command, cx));
     children.extend(speed_options_rows(model, on_command, cx));
     children.extend(transport_options_rows(model, on_command, cx));
-    panel_root(
-        "player-options-panel",
-        "Playback options",
-        placement,
-        children,
-        cx,
-    )
+    menu_panel_root(PlayerMenuKind::Options, placement, children, cx)
 }
 
 fn loop_options_rows(
@@ -354,21 +334,19 @@ fn goto_time_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) 
 }
 
 fn transport_hint_row(cx: &App) -> AnyElement {
-    div()
-        .id("player-transport-hint")
-        .role(Role::Note)
-        .aria_label("J slower, K pause and normal speed, L faster; Shift+Left or Shift+Right frames; Page Up or Page Down chapters; Shift+B adds a bookmark")
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(cx.theme().muted_foreground)
-        .line_clamp(3)
-        .child("J slower · K pause & 1× · L faster · Shift+←/→ frames · PgUp/PgDn chapters · Shift+B bookmark")
-        .test_support()
-        .into_any_element()
+    menu_note_box(
+        MenuNoteSpec::new(
+            "player-transport-hint",
+            Role::Note,
+            MenuNoteTone::Hint,
+            "J slower · K pause & 1× · L faster · Shift+←/→ frames · PgUp/PgDn chapters · Shift+B bookmark",
+        )
+        .aria_label(
+            "J slower, K pause and normal speed, L faster; Shift+Left or Shift+Right frames; Page Up or Page Down chapters; Shift+B adds a bookmark",
+        )
+        .line_clamp(3),
+        cx,
+    )
 }
 
 fn capture_screenshot_row(
@@ -465,35 +443,15 @@ fn capture_recording_row(
 }
 
 fn capture_menu_note_row(note: &str, is_error: bool, cx: &App) -> AnyElement {
-    let (role, background, text_color) = if is_error {
-        (
-            Role::Note,
-            cx.theme().danger.alpha(style::MENU_DANGER_ALPHA),
-            cx.theme().danger,
-        )
+    let (role, tone) = if is_error {
+        (Role::Note, MenuNoteTone::Danger)
     } else {
-        (
-            Role::Status,
-            cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA),
-            cx.theme().primary,
-        )
+        (Role::Status, MenuNoteTone::Info)
     };
-    div()
-        .id("player-capture-menu-note")
-        .role(role)
-        .aria_label(note.to_string())
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
-        .bg(background)
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(text_color)
-        .child(note.to_string())
-        .test_support()
-        .into_any_element()
+    menu_note_box(
+        MenuNoteSpec::new("player-capture-menu-note", role, tone, note),
+        cx,
+    )
 }
 
 fn loop_marker_row(
@@ -570,35 +528,19 @@ fn loop_clear_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App)
 }
 
 fn loop_status_box(model: &PlayerMenuModel, cx: &App) -> AnyElement {
-    let active = model.loop_status.is_some();
     let text = model
         .loop_status
-        .clone()
-        .unwrap_or_else(|| "Set A, then B, to repeat a section.".to_string());
-    let text_color = if active {
-        cx.theme().primary
+        .as_deref()
+        .unwrap_or("Set A, then B, to repeat a section.");
+    let tone = if model.loop_status.is_some() {
+        MenuNoteTone::Active
     } else {
-        cx.theme().muted_foreground
+        MenuNoteTone::Inactive
     };
-    div()
-        .id("player-loop-status")
-        .role(Role::Status)
-        .aria_label(text.clone())
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
-        .when(active, |this| {
-            this.bg(cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA))
-        })
-        .when(active, gpui_kit::base::StyledExt::font_semibold)
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(text_color)
-        .child(text)
-        .test_support()
-        .into_any_element()
+    menu_note_box(
+        MenuNoteSpec::new("player-loop-status", Role::Status, tone, text),
+        cx,
+    )
 }
 
 fn sleep_timer_action_row(
@@ -694,30 +636,14 @@ fn sleep_timer_clear_row(
 }
 
 fn sleep_timer_status_box(model: &PlayerMenuModel, cx: &App) -> AnyElement {
-    let active = model.sleep_timer_active;
-    let text = model.sleep_timer_status.clone();
-    let text_color = if active {
-        cx.theme().primary
+    let text = model.sleep_timer_status.as_str();
+    let tone = if model.sleep_timer_active {
+        MenuNoteTone::Active
     } else {
-        cx.theme().muted_foreground
+        MenuNoteTone::Inactive
     };
-    div()
-        .id("player-sleep-timer-status")
-        .role(Role::Status)
-        .aria_label(text.clone())
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
-        .when(active, |this| {
-            this.bg(cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA))
-        })
-        .when(active, gpui_kit::base::StyledExt::font_semibold)
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(text_color)
-        .child(text)
-        .test_support()
-        .into_any_element()
+    menu_note_box(
+        MenuNoteSpec::new("player-sleep-timer-status", Role::Status, tone, text),
+        cx,
+    )
 }

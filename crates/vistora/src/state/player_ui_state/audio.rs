@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::PlayerTrack;
+use super::track_descriptor::{TrackDescriptor, TrackDescriptorKind};
 
 pub(crate) use crate::services::playback::player_preferences::{
     AudioChannelLayout, AudioOutputDeviceSelection, AudioPassthrough, AudioPreferences,
@@ -292,45 +293,7 @@ pub(crate) fn format_audio_delay(secs: f64) -> String {
 
 #[must_use]
 pub(crate) fn audio_track_descriptor(track: &PlayerTrack, index: usize) -> (String, String) {
-    let language = track
-        .language
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let title = track
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let mut label_parts: Vec<&str> = Vec::new();
-    if let Some(language) = language {
-        label_parts.push(language);
-    }
-    if let Some(title) = title
-        && !language.is_some_and(|language| language.eq_ignore_ascii_case(title))
-    {
-        label_parts.push(title);
-    }
-    let label = if label_parts.is_empty() {
-        format!("Audio {}", index + 1)
-    } else {
-        label_parts.join(" · ")
-    };
-    let mut detail_parts: Vec<&str> = Vec::new();
-    if let Some(codec) = track
-        .codec
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        detail_parts.push(codec);
-    }
-    detail_parts.push(if track.external_path.is_some() {
-        "External"
-    } else {
-        "Embedded"
-    });
-    (label, detail_parts.join(" · "))
+    TrackDescriptor::new(track, index, TrackDescriptorKind::Audio).into_parts()
 }
 
 #[must_use]

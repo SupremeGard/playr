@@ -5,25 +5,10 @@ use super::super::model::Profile;
 use super::super::pin::{
     PIN_INCORRECT_MESSAGE, PinCredential, PinVerify, hash_pin, verify_pin_phc,
 };
-use super::metadata::{metadata_path_in, read_metadata, resolve_slug, write_metadata};
-use playr::backend::history;
-
-/// Containment + existence gate shared by the PIN mutators: a named
-/// profile must be a real contained directory; the default profile
-/// always exists (its metadata lives beside the canonical settings).
-pub(crate) fn ensure_pin_target(profiles_root: &Path, slug: &str) -> Result<()> {
-    if slug.is_empty() {
-        return Ok(());
-    }
-    let profile_dir =
-        history::check_profile_dir(profiles_root, slug).map_err(ServiceError::Containment)?;
-    if !profile_dir.is_dir() {
-        return Err(ServiceError::NotFound(format!(
-            "profile {slug:?} does not exist"
-        )));
-    }
-    Ok(())
-}
+use super::metadata::{
+    checked_named_profile_dir, existing_named_profile_dir, metadata_path_in, read_metadata,
+    resolve_slug, write_metadata,
+};
 
 /// Verify `pin` against the stored credential for `slug`.
 /// Runs the KDF on the caller's thread — the Vistora shell runs this on
@@ -35,9 +20,7 @@ pub(crate) fn verify_pin_in(
     pin: &str,
 ) -> Result<PinVerify> {
     let slug = resolve_slug(slug)?;
-    if !slug.is_empty() {
-        history::check_profile_dir(profiles_root, &slug).map_err(ServiceError::Containment)?;
-    }
+    let _ = checked_named_profile_dir(profiles_root, &slug)?;
     let path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     let metadata = read_metadata(&path);
     Ok(match &metadata.pin {
@@ -64,7 +47,7 @@ pub(crate) fn set_pin_in(
     pin: &str,
 ) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
-    ensure_pin_target(profiles_root, &slug)?;
+    let _ = existing_named_profile_dir(profiles_root, &slug)?;
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     let mut metadata = read_metadata(&metadata_path);
     if matches!(metadata.pin, PinCredential::Valid(_)) {
@@ -89,7 +72,7 @@ pub(crate) fn change_pin_in(
     new_pin: &str,
 ) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
-    ensure_pin_target(profiles_root, &slug)?;
+    let _ = existing_named_profile_dir(profiles_root, &slug)?;
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     let mut metadata = read_metadata(&metadata_path);
     let stored = match &metadata.pin {
@@ -119,7 +102,7 @@ pub(crate) fn remove_pin_in(
     current_pin: &str,
 ) -> Result<Profile> {
     let slug = resolve_slug(slug)?;
-    ensure_pin_target(profiles_root, &slug)?;
+    let _ = existing_named_profile_dir(profiles_root, &slug)?;
     let metadata_path = metadata_path_in(canonical_settings, profiles_root, &slug)?;
     let mut metadata = read_metadata(&metadata_path);
     let stored = match &metadata.pin {

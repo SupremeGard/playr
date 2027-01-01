@@ -8,7 +8,7 @@ use gpui_kit::{
 
 use crate::app::VistoraView;
 use crate::app_helpers::UpNextPending;
-use crate::app_profiles::test_support::{ShellHarness, open_shell};
+use crate::app_profiles::test_support::{ShellHarness, open_shell, visible_bounds};
 use crate::navigation::Page;
 use crate::player_backend::BackendCapabilities;
 use crate::player_shell::HoldInput;
@@ -356,18 +356,8 @@ fn escape_routes_only_unmodified_in_allowed_player_context(cx: &mut TestAppConte
     .expect("escape context test");
 }
 
-fn visible_bounds(window: &Window, id: &'static str, label: &str) -> Bounds<Pixels> {
-    let element_id = ElementId::from(id);
-    window
-        .find_all(element_id.clone())
-        .into_iter()
-        .find(ElementSnapshot::visible)
-        .unwrap_or_else(|| panic!("{label}: missing visible {id}"))
-        .bounds()
-}
-
 fn assert_within_viewport(window: &Window, id: &'static str, label: &str) -> Bounds<Pixels> {
-    let bounds = visible_bounds(window, id, label);
+    let bounds = visible_bounds(window, id);
     let viewport = window.viewport_size();
     assert!(
         bounds.left() >= px(-0.5)
@@ -477,10 +467,10 @@ const HEADER_NAV_LINKS: [(&str, Page); 5] = [
 ];
 
 fn assert_header_wordmark_unclipped(window: &Window, label: &str) {
-    let logo = visible_bounds(window, "header-logo", label);
-    let row = visible_bounds(window, "header-wordmark", label);
-    let bar = visible_bounds(window, "header-wordmark-bar", label);
-    let text = visible_bounds(window, "header-wordmark-text", label);
+    let logo = visible_bounds(window, "header-logo");
+    let row = visible_bounds(window, "header-wordmark");
+    let bar = visible_bounds(window, "header-wordmark-bar");
+    let text = visible_bounds(window, "header-wordmark-text");
     assert!(
         (row.left() - logo.left()).abs() <= px(0.5)
             && (row.right() - logo.right()).abs() <= px(0.5),
@@ -502,9 +492,9 @@ fn assert_header_wordmark_unclipped(window: &Window, label: &str) {
 }
 
 fn assert_header_nav_links_within_nav(window: &Window, label: &str) {
-    let nav = visible_bounds(window, "header-nav", label);
+    let nav = visible_bounds(window, "header-nav");
     for (id, _) in HEADER_NAV_LINKS {
-        let bounds = visible_bounds(window, id, label);
+        let bounds = visible_bounds(window, id);
         assert!(
             bounds.left() >= nav.left() - px(0.5)
                 && bounds.right() <= nav.right() + px(0.5)
@@ -523,9 +513,9 @@ fn assert_header_nav_fits_and_clicks(
 ) {
     assert_header_nav_links_within_nav(window, label);
     let baseline_sizes: [gpui_kit::Size<Pixels>; HEADER_NAV_LINKS.len()] =
-        std::array::from_fn(|index| visible_bounds(window, HEADER_NAV_LINKS[index].0, label).size);
+        std::array::from_fn(|index| visible_bounds(window, HEADER_NAV_LINKS[index].0).size);
     for (id, page) in HEADER_NAV_LINKS {
-        let bounds = visible_bounds(window, id, label);
+        let bounds = visible_bounds(window, id);
         assert!(
             bounds.size.width >= px(43.5) && bounds.size.height >= px(43.5),
             "{label}: {id} hit target must be at least 44x44 px, got {:?}",
@@ -540,7 +530,7 @@ fn assert_header_nav_fits_and_clicks(
         );
         assert_header_nav_links_within_nav(window, label);
         for (index, (other_id, _)) in HEADER_NAV_LINKS.iter().enumerate() {
-            let size = visible_bounds(window, other_id, label).size;
+            let size = visible_bounds(window, other_id).size;
             assert!(
                 (size.width - baseline_sizes[index].width).abs() <= px(0.5)
                     && (size.height - baseline_sizes[index].height).abs() <= px(0.5),
@@ -703,7 +693,7 @@ fn header_with_badge_falls_back_to_bottom_tabs_when_desktop_nav_cannot_fit(
             );
             assert_within_viewport(window, tab, &label);
         }
-        visible_bounds(window, "header-no-vpn", &label);
+        visible_bounds(window, "header-no-vpn");
     })
     .expect("fallback header geometry");
 }
@@ -728,8 +718,8 @@ fn header_compact_search_scale_and_overlays_align(cx: &mut TestAppContext) {
             assert_header_nav_fits_and_clicks(&harness, window, cx, &label);
             window.click(ElementId::from("search-input"), cx);
             window.render_frame(cx);
-            let field = visible_bounds(window, "header-search-field", &label);
-            let panel = visible_bounds(window, "search-panel", &label);
+            let field = visible_bounds(window, "header-search-field");
+            let panel = visible_bounds(window, "search-panel");
             assert!(
                 (panel.right() - field.right()).abs() <= px(1.0),
                 "{label}: search panel right aligns with field: panel={panel:?}, field={field:?}"
@@ -742,8 +732,8 @@ fn header_compact_search_scale_and_overlays_align(cx: &mut TestAppContext) {
             window.render_frame(cx);
             window.click(ElementId::from("header-profile-menu"), cx);
             window.render_frame(cx);
-            let avatar = visible_bounds(window, "header-profile-menu", &label);
-            let menu = visible_bounds(window, "profile-menu-panel", &label);
+            let avatar = visible_bounds(window, "header-profile-menu");
+            let menu = visible_bounds(window, "profile-menu-panel");
             assert!(
                 (menu.right() - avatar.right()).abs() <= px(1.0),
                 "{label}: profile menu right aligns with avatar: menu={menu:?}, avatar={avatar:?}"

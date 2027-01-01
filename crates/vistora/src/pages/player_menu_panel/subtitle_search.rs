@@ -18,8 +18,8 @@ use crate::state::player_ui_state::{
 
 use super::style;
 use super::{
-    ActionRowSpec, HeaderSpec, MenuPlacement, action_row, menu_icon, panel_header, panel_root,
-    row_label_text, section_label,
+    ActionRowSpec, HeaderSpec, MenuNoteSpec, MenuNoteTone, MenuPlacement, action_row, menu_icon,
+    menu_note_box, panel_header, panel_root, row_label_text, section_label, two_line_row_content,
 };
 
 #[derive(Clone, Copy)]
@@ -106,34 +106,11 @@ fn subtitle_search_message_box(
     tone: SubtitleSearchMessageTone,
     cx: &App,
 ) -> AnyElement {
-    let (role, background, text_color) = match tone {
-        SubtitleSearchMessageTone::Status => (
-            Role::Status,
-            cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA),
-            cx.theme().primary,
-        ),
-        SubtitleSearchMessageTone::Error => (
-            Role::Note,
-            cx.theme().danger.alpha(style::MENU_DANGER_ALPHA),
-            cx.theme().danger,
-        ),
+    let (role, tone) = match tone {
+        SubtitleSearchMessageTone::Status => (Role::Status, MenuNoteTone::Info),
+        SubtitleSearchMessageTone::Error => (Role::Note, MenuNoteTone::Danger),
     };
-    div()
-        .id(id)
-        .role(role)
-        .aria_label(message.to_string())
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
-        .bg(background)
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(text_color)
-        .child(message.to_string())
-        .test_support()
-        .into_any_element()
+    menu_note_box(MenuNoteSpec::new(id, role, tone, message), cx)
 }
 
 fn exact_match_badge(id: ElementId, cx: &App) -> AnyElement {
@@ -350,20 +327,15 @@ fn subtitle_search_form(
 }
 
 fn subtitle_search_hint_row(cx: &App) -> AnyElement {
-    div()
-        .id("player-subtitle-search-hint")
-        .role(Role::Note)
-        .aria_label(SUBTITLE_SEARCH_IDLE_HINT)
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(cx.theme().muted_foreground)
-        .child(SUBTITLE_SEARCH_IDLE_HINT)
-        .test_support()
-        .into_any_element()
+    menu_note_box(
+        MenuNoteSpec::new(
+            "player-subtitle-search-hint",
+            Role::Note,
+            MenuNoteTone::Hint,
+            SUBTITLE_SEARCH_IDLE_HINT,
+        ),
+        cx,
+    )
 }
 
 fn subtitle_search_action_row(
@@ -398,6 +370,11 @@ fn subtitle_search_result_row(
     cx: &App,
 ) -> AnyElement {
     let accent = result.exact_match;
+    let label_color = if accent {
+        cx.theme().primary
+    } else {
+        cx.theme().foreground
+    };
     let mut children = vec![
         menu_icon(
             if accent {
@@ -411,32 +388,14 @@ fn subtitle_search_result_row(
                 cx.theme().muted_foreground
             },
         ),
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
-            .child(
-                div()
-                    .line_clamp(1)
-                    .text_color(if accent {
-                        cx.theme().primary
-                    } else {
-                        cx.theme().foreground
-                    })
-                    .child(result.file_name.clone())
-                    .into_any_element(),
-            )
-            .child(
-                div()
-                    .line_clamp(1)
-                    .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(subtitle_search_result_detail(result))
-                    .into_any_element(),
-            )
-            .into_any_element(),
+        two_line_row_content(
+            &result.file_name,
+            subtitle_search_result_detail(result),
+            label_color,
+            cx,
+        ),
     ];
-    if result.exact_match {
+    if accent {
         children.push(exact_match_badge(
             format!("player-subtitle-search-exact-{}", result.file_id).into(),
             cx,

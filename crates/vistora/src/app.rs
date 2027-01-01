@@ -38,7 +38,7 @@ use super::services::downloads_service::DownloadRuntime;
 use super::services::playback_decision::FallbackReason;
 #[cfg(test)]
 use super::services::remux_service;
-use super::services::settings_service::VpnProtection;
+use super::services::settings_service::is_unprotected;
 use super::services::system_integration::SystemIntegration;
 use super::state::collections_state::CollectionsState;
 use super::state::details_state::DetailsState;
@@ -259,10 +259,7 @@ impl VistoraView {
     pub(crate) fn has_active_unprotected_torrents(&self) -> bool {
         !self.downloads_ctl.unprotected_entries.is_empty()
             || !self.downloads_ctl.unprotected_shares.is_empty()
-            || matches!(
-                self.player_ctl.served_vpn_protection,
-                Some(VpnProtection::Unprotected)
-            )
+            || is_unprotected(self.player_ctl.served_vpn_protection.as_ref())
     }
 
     #[must_use]

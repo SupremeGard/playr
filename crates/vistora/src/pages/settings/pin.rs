@@ -6,6 +6,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::{App, Entity, IntoElement, ParentElement as _, Styled as _, Window, div};
 
+use crate::components::controls::panel_surface;
 use crate::services::profile_service::{PinStatus, Profile};
 
 use super::SettingsHandler;
@@ -161,14 +162,11 @@ pub(crate) fn render_pin_gate(inputs: &PinGateInputs<'_>, cx: &mut App) -> impl 
     } else {
         Vec::new()
     };
-    let mut card = v_flex()
+    let mut card = panel_surface(cx)
+        .v_flex()
         .gap_3()
         .p_6()
         .w(gpui_kit::px(360.))
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .text_lg()

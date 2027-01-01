@@ -9,7 +9,8 @@ use super::super::app_helpers::toggle_autoplay_next_episode;
 use super::super::components;
 use super::super::pages;
 use super::super::services::downloads_service;
-use super::super::services::settings_service::{self, DiscoveryMode, SeedingPolicy};
+use super::super::services::playback::player_keymap::ShortcutAction;
+use super::super::services::settings_service::{self, DiscoveryMode};
 use super::super::state::player_ui_state::{
     SUBTITLE_OFFSET_STEP_SECS, SubtitleStyle, next_audio_channel_layout, next_audio_passthrough,
     next_repeat_mode, next_replay_gain_mode, next_seek_step_secs, next_subtitle_ass_override,
@@ -119,7 +120,7 @@ pub(super) fn build_transfer_settings_handlers(
 ) -> pages::settings::TransferSettingsHandlers {
     let seeding_policy = settings_handler(entity, |settings_ctl| {
         settings_ctl.settings.seeding_policy =
-            next_seeding_policy(settings_ctl.settings.seeding_policy);
+            settings_service::next_seeding_policy(settings_ctl.settings.seeding_policy);
     });
     let download_down = settings_handler(entity, |settings_ctl| {
         settings_ctl.settings.download_limit_bps = downloads_service::adjust_rate_limit_bps(
@@ -150,14 +151,6 @@ pub(super) fn build_transfer_settings_handlers(
     }
 }
 
-const fn next_seeding_policy(policy: SeedingPolicy) -> SeedingPolicy {
-    match policy {
-        SeedingPolicy::Ask => SeedingPolicy::Seed,
-        SeedingPolicy::Seed => SeedingPolicy::Stop,
-        SeedingPolicy::Stop => SeedingPolicy::Ask,
-    }
-}
-
 pub(super) fn build_accessibility_handlers(
     entity: &Entity<VistoraView>,
 ) -> pages::settings::AccessibilitySettingsHandlers {
@@ -174,6 +167,22 @@ pub(super) fn build_accessibility_handlers(
     }
 }
 
+fn shortcut_action_handler(
+    entity: &Entity<VistoraView>,
+    apply: impl Fn(&mut VistoraView, ShortcutAction, &mut Window, &mut Context<VistoraView>) + 'static,
+) -> pages::settings::ShortcutActionHandler {
+    let entity = entity.clone();
+    Rc::new(move |action, window, cx| {
+        entity.update(cx, |view, cx| {
+            if view.profiles_ctl.writes_blocked() {
+                return;
+            }
+            apply(view, action, window, cx);
+            cx.notify();
+        });
+    })
+}
+
 pub(super) fn build_shortcut_handlers(
     entity: &Entity<VistoraView>,
 ) -> pages::settings::ShortcutSettingsHandlers {
@@ -186,43 +195,16 @@ pub(super) fn build_shortcut_handlers(
     let cancel_capture = settings_handler(entity, |settings_ctl| {
         settings_ctl.cancel_shortcut_capture();
     });
-    let rebind: pages::settings::ShortcutActionHandler = {
-        let entity = entity.clone();
-        Rc::new(move |action, window, cx| {
-            entity.update(cx, |view, cx| {
-                if view.profiles_ctl.writes_blocked() {
-                    return;
-                }
-                view.settings_ctl.begin_shortcut_capture(action);
-                view.focus.focus(window, cx);
-                cx.notify();
-            });
-        })
-    };
-    let unbind: pages::settings::ShortcutActionHandler = {
-        let entity = entity.clone();
-        Rc::new(move |action, _window, cx| {
-            entity.update(cx, |view, cx| {
-                if view.profiles_ctl.writes_blocked() {
-                    return;
-                }
-                view.settings_ctl.unbind_shortcut(action);
-                cx.notify();
-            });
-        })
-    };
-    let reset: pages::settings::ShortcutActionHandler = {
-        let entity = entity.clone();
-        Rc::new(move |action, _window, cx| {
-            entity.update(cx, |view, cx| {
-                if view.profiles_ctl.writes_blocked() {
-                    return;
-                }
-                view.settings_ctl.reset_shortcut(action);
-                cx.notify();
-            });
-        })
-    };
+    let rebind = shortcut_action_handler(entity, |view, action, window, cx| {
+        view.settings_ctl.begin_shortcut_capture(action);
+        view.focus.focus(window, cx);
+    });
+    let unbind = shortcut_action_handler(entity, |view, action, _, _| {
+        view.settings_ctl.unbind_shortcut(action);
+    });
+    let reset = shortcut_action_handler(entity, |view, action, _, _| {
+        view.settings_ctl.reset_shortcut(action);
+    });
     pages::settings::ShortcutSettingsHandlers {
         cycle_preset,
         reset_all,
@@ -472,53 +454,24 @@ impl VistoraView {
                 entity.update(cx, Self::save_settings);
             })
         };
-        let on_toggle_hash_setting: pages::settings::SettingsHandler = {
-            let entity = entity.clone();
-            Rc::new(move |_window, cx| {
-                entity.update(cx, |view, cx| {
-                    if view.profiles_ctl.writes_blocked() {
-                        return;
-                    }
-                    view.settings_ctl.settings.hash_duplicates =
-                        !view.settings_ctl.settings.hash_duplicates;
-                    cx.notify();
-                });
-            })
-        };
-        let on_cycle_quality: pages::settings::SettingsHandler = {
-            let entity = entity.clone();
-            Rc::new(move |_window, cx| {
-                entity.update(cx, |view, cx| {
-                    if view.profiles_ctl.writes_blocked() {
-                        return;
-                    }
-                    view.settings_ctl.settings.quality_cap =
-                        match view.settings_ctl.settings.quality_cap {
-                            None => Some(720),
-                            Some(720) => Some(1080),
-                            Some(1080) => Some(2160),
-                            _ => None,
-                        };
-                    cx.notify();
-                });
-            })
-        };
-        let on_toggle_torrent_discovery: pages::settings::SettingsHandler = {
-            let entity = entity.clone();
-            Rc::new(move |_window, cx| {
-                entity.update(cx, |view, cx| {
-                    if view.profiles_ctl.writes_blocked() {
-                        return;
-                    }
-                    view.settings_ctl.settings.torrent_discovery =
-                        match view.settings_ctl.settings.torrent_discovery {
-                            DiscoveryMode::Public => DiscoveryMode::Local,
-                            DiscoveryMode::Local => DiscoveryMode::Public,
-                        };
-                    cx.notify();
-                });
-            })
-        };
+        let on_toggle_hash_setting = settings_handler(entity, |settings_ctl| {
+            settings_ctl.settings.hash_duplicates = !settings_ctl.settings.hash_duplicates;
+        });
+        let on_cycle_quality = settings_handler(entity, |settings_ctl| {
+            settings_ctl.settings.quality_cap = match settings_ctl.settings.quality_cap {
+                None => Some(720),
+                Some(720) => Some(1080),
+                Some(1080) => Some(2160),
+                _ => None,
+            };
+        });
+        let on_toggle_torrent_discovery = settings_handler(entity, |settings_ctl| {
+            let next = match settings_ctl.settings.torrent_discovery {
+                DiscoveryMode::Public => DiscoveryMode::Local,
+                DiscoveryMode::Local => DiscoveryMode::Public,
+            };
+            settings_ctl.settings.torrent_discovery = next;
+        });
         (
             on_save_settings,
             on_toggle_hash_setting,

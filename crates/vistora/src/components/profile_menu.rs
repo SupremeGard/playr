@@ -23,6 +23,36 @@ pub(crate) struct ProfileMenuInputs<'a> {
     pub(crate) first_item_focus: &'a FocusHandle,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ProfileNavItem {
+    id: &'static str,
+    label: &'static str,
+    page: Page,
+}
+
+const PROFILE_NAV_ITEMS: &[ProfileNavItem] = &[
+    ProfileNavItem {
+        id: "profile-menu-activity",
+        label: "Activity and stats",
+        page: Page::Statistics,
+    },
+    ProfileNavItem {
+        id: "profile-menu-continue",
+        label: CONTINUE_WATCHING_LABEL,
+        page: Page::ContinueWatching,
+    },
+    ProfileNavItem {
+        id: "profile-menu-history",
+        label: "History",
+        page: Page::History,
+    },
+    ProfileNavItem {
+        id: "profile-menu-library",
+        label: "Local library",
+        page: Page::Library,
+    },
+];
+
 pub(crate) fn render(inputs: &ProfileMenuInputs<'_>, cx: &mut App) -> AnyElement {
     let profile = inputs.profile;
     let subtitle = if profile.is_default() {
@@ -59,35 +89,14 @@ pub(crate) fn render(inputs: &ProfileMenuInputs<'_>, cx: &mut App) -> AnyElement
                         .child(subtitle),
                 ),
         )
-        .child(
-            menu_item("profile-menu-activity", "Activity and stats", cx)
-                .track_focus(inputs.first_item_focus)
-                .on_click({
-                    let on_navigate = inputs.on_navigate.clone();
-                    move |_, window, cx| on_navigate(Page::Statistics, window, cx)
-                }),
-        )
-        .child(nav_item(
-            "profile-menu-continue",
-            CONTINUE_WATCHING_LABEL,
-            Page::ContinueWatching,
-            inputs.on_navigate.clone(),
-            cx,
-        ))
-        .child(nav_item(
-            "profile-menu-history",
-            "History",
-            Page::History,
-            inputs.on_navigate.clone(),
-            cx,
-        ))
-        .child(nav_item(
-            "profile-menu-library",
-            "Local library",
-            Page::Library,
-            inputs.on_navigate.clone(),
-            cx,
-        ))
+        .children(PROFILE_NAV_ITEMS.iter().enumerate().map(|(index, item)| {
+            let button = nav_item(item, inputs.on_navigate.clone(), cx);
+            if index == 0 {
+                button.track_focus(inputs.first_item_focus)
+            } else {
+                button
+            }
+        }))
         .child(separator(cx))
         .child(
             menu_item("header-notifications", "Notifications", cx).on_click({
@@ -116,14 +125,9 @@ pub(crate) fn render(inputs: &ProfileMenuInputs<'_>, cx: &mut App) -> AnyElement
     deferred(panel).with_priority(1).into_any_element()
 }
 
-fn nav_item(
-    id: &'static str,
-    label: &'static str,
-    page: Page,
-    on_navigate: SelectHandler,
-    cx: &mut App,
-) -> Button {
-    menu_item(id, label, cx).on_click(move |_, window, cx| on_navigate(page, window, cx))
+fn nav_item(item: &ProfileNavItem, on_navigate: SelectHandler, cx: &mut App) -> Button {
+    let page = item.page;
+    menu_item(item.id, item.label, cx).on_click(move |_, window, cx| on_navigate(page, window, cx))
 }
 
 fn menu_item(id: &'static str, label: &'static str, cx: &mut App) -> Button {
@@ -166,6 +170,31 @@ mod tests {
 
     const PROFILE_MENU_TOP_INSET_PX: f32 = 68.0;
     const PROFILE_MENU_RIGHT_INSET_PX: f32 = 16.0;
+
+    #[test]
+    fn profile_nav_items_keep_exact_order_ids_labels_and_pages() {
+        let items: Vec<(&str, &str, Page)> = PROFILE_NAV_ITEMS
+            .iter()
+            .map(|item| (item.id, item.label, item.page))
+            .collect();
+        assert_eq!(
+            items,
+            [
+                (
+                    "profile-menu-activity",
+                    "Activity and stats",
+                    Page::Statistics
+                ),
+                (
+                    "profile-menu-continue",
+                    CONTINUE_WATCHING_LABEL,
+                    Page::ContinueWatching
+                ),
+                ("profile-menu-history", "History", Page::History),
+                ("profile-menu-library", "Local library", Page::Library),
+            ]
+        );
+    }
 
     fn layer_probe(target: &'static str, observed: Rc<Cell<Option<bool>>>) -> impl IntoElement {
         canvas(

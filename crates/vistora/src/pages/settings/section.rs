@@ -8,6 +8,7 @@ use gpui_kit::{
     rems,
 };
 
+use crate::components::controls::{compact_row, panel_surface};
 use crate::components::sidebar::SelectHandler;
 use crate::navigation::Page;
 use crate::services::settings_service::UserSettings;
@@ -15,41 +16,81 @@ use crate::state::settings_form_state::{SettingsNavigationState, SettingsTab};
 
 use super::SettingsHandler;
 
-pub(super) const SECTION_TITLES: [&str; 9] = [
-    "Profiles",
-    "Playback",
-    "Subtitles",
-    "Library",
-    "Discovery",
-    "Network",
-    "Security",
-    "Storage",
-    "Diagnostics",
-];
-fn help_summary(title: &str) -> &'static str {
-    match title {
-        "Profiles" => "Per-profile history, watchlist, settings, and optional PIN protection.",
-        "Playback" => "Default player, transport defaults, autoplay, repeat, and seeking.",
-        "Subtitles" => "Language, size, style, delay, and online subtitle search.",
-        "Audio" => "Output device, volume ceiling, ReplayGain, channels, and passthrough.",
-        "Capture" => "Screenshot format, capture folders, and capture transport buttons.",
-        "Accessibility" => "Text size, high contrast, and reduced motion.",
-        "Shortcuts" => "Player key bindings, presets, and per-action resets.",
-        "Library" => "Library folders and duplicate candidate hashing.",
-        "Discovery" => "TMDB metadata and artwork enrichment.",
-        "Network" => "yt-dlp, VPN routing, torrent discovery, seeding, and transfer limits.",
-        "Security" => "Adult blocking and moderation status.",
-        "Storage" => "Cache limits, cleanup, and profile backup or restore.",
-        "Diagnostics" => "Detected tools, VPN route checks, and player diagnostics.",
-        _ => "",
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum SettingsSection {
+    Profiles,
+    Playback,
+    Subtitles,
+    Audio,
+    Capture,
+    Accessibility,
+    Shortcuts,
+    Library,
+    Discovery,
+    Network,
+    Security,
+    Storage,
+    Diagnostics,
+}
+
+impl SettingsSection {
+    #[must_use]
+    pub(super) const fn title(self) -> &'static str {
+        match self {
+            Self::Profiles => "Profiles",
+            Self::Playback => "Playback",
+            Self::Subtitles => "Subtitles",
+            Self::Audio => "Audio",
+            Self::Capture => "Capture",
+            Self::Accessibility => "Accessibility",
+            Self::Shortcuts => "Shortcuts",
+            Self::Library => "Library",
+            Self::Discovery => "Discovery",
+            Self::Network => "Network",
+            Self::Security => "Security",
+            Self::Storage => "Storage",
+            Self::Diagnostics => "Diagnostics",
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn summary(self) -> &'static str {
+        match self {
+            Self::Profiles => {
+                "Per-profile history, watchlist, settings, and optional PIN protection."
+            }
+            Self::Playback => "Default player, transport defaults, autoplay, repeat, and seeking.",
+            Self::Subtitles => "Language, size, style, delay, and online subtitle search.",
+            Self::Audio => "Output device, volume ceiling, ReplayGain, channels, and passthrough.",
+            Self::Capture => "Screenshot format, capture folders, and capture transport buttons.",
+            Self::Accessibility => "Text size, high contrast, and reduced motion.",
+            Self::Shortcuts => "Player key bindings, presets, and per-action resets.",
+            Self::Library => "Library folders and duplicate candidate hashing.",
+            Self::Discovery => "TMDB metadata and artwork enrichment.",
+            Self::Network => {
+                "yt-dlp, VPN routing, torrent discovery, seeding, and transfer limits."
+            }
+            Self::Security => "Adult blocking and moderation status.",
+            Self::Storage => "Cache limits, cleanup, and profile backup or restore.",
+            Self::Diagnostics => "Detected tools, VPN route checks, and player diagnostics.",
+        }
+    }
+
+    pub(super) fn help_toggle_id(self) -> String {
+        format!("settings-help-toggle-{}", self.title())
+    }
+
+    pub(super) fn help_body_id(self) -> String {
+        format!("settings-help-body-{}", self.title())
     }
 }
 
 pub(super) fn section_header(
-    title: &'static str,
+    section: SettingsSection,
     help: &'static str,
     cx: &mut App,
 ) -> impl IntoElement {
+    let title = section.title();
     let expanded = SettingsNavigationState::help_expanded(cx, title);
     let toggle_label = if expanded { "Hide details" } else { "Details" };
     let mut header = v_flex()
@@ -69,7 +110,7 @@ pub(super) fn section_header(
                         .child(title.to_string()),
                 )
                 .child(
-                    Button::new(format!("settings-help-toggle-{title}"))
+                    Button::new(section.help_toggle_id())
                         .ghost()
                         .small()
                         .label(toggle_label)
@@ -84,12 +125,12 @@ pub(super) fn section_header(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(help_summary(title)),
+                .child(section.summary()),
         );
     if expanded {
         header = header.child(
             div()
-                .id(format!("settings-help-body-{title}"))
+                .id(section.help_body_id())
                 .test_support()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
@@ -98,33 +139,27 @@ pub(super) fn section_header(
     }
     header
 }
+pub(super) fn row_shell(cx: &App) -> gpui_kit::Div {
+    compact_row(cx).flex_wrap().items_center().gap_3()
+}
+pub(super) fn row_label(label: &str, cx: &App) -> gpui_kit::Div {
+    div()
+        .w(rems(10.0))
+        .flex_shrink_0()
+        .text_sm()
+        .font_semibold()
+        .text_color(cx.theme().foreground)
+        .child(label.to_string())
+}
 pub(super) fn row(label: &str, value: &str, cx: &mut App) -> impl IntoElement + use<> {
-    h_flex()
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .w(rems(10.0))
-                .flex_shrink_0()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w(rems(12.0))
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(value.to_string()),
-        )
+    row_shell(cx).child(row_label(label, cx)).child(
+        div()
+            .flex_1()
+            .min_w(rems(12.0))
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(value.to_string()),
+    )
 }
 pub(super) fn edit_row(label: &str, input: &Entity<InputState>, cx: &mut App) -> impl IntoElement {
     edit_row_with_input_id(label, input, None, cx)
@@ -144,24 +179,8 @@ fn edit_row_with_input_id(
     cx: &mut App,
 ) -> impl IntoElement {
     let input = input_id.map_or_else(|| Input::new(input), |id| Input::new(input).id(id));
-    h_flex()
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .w(rems(10.0))
-                .flex_shrink_0()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(label.to_string()),
-        )
+    row_shell(cx)
+        .child(row_label(label, cx))
         .child(div().flex_1().min_w(rems(12.0)).child(input))
 }
 pub(super) fn cycle_row(
@@ -171,43 +190,20 @@ pub(super) fn cycle_row(
     on_click: SettingsHandler,
     cx: &mut App,
 ) -> impl IntoElement {
-    h_flex()
-        .flex_wrap()
-        .items_center()
-        .gap_3()
-        .p_3()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            div()
-                .w(rems(10.0))
-                .flex_shrink_0()
-                .text_sm()
-                .font_semibold()
-                .text_color(cx.theme().foreground)
-                .child(label.to_string()),
-        )
-        .child(
-            Button::new(id)
-                .small()
-                .label(value.to_uppercase())
-                .on_click(move |_, window, cx| on_click(window, cx)),
-        )
+    row_shell(cx).child(row_label(label, cx)).child(
+        Button::new(id)
+            .small()
+            .label(value.to_uppercase())
+            .on_click(move |_, window, cx| on_click(window, cx)),
+    )
 }
 fn frame_panel(title: &str, cx: &mut App) -> gpui_kit::Div {
-    div()
-        .flex()
-        .flex_col()
+    panel_surface(cx)
+        .v_flex()
         .flex_1()
         .min_w(rems(16.0))
         .gap_3()
         .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
         .child(
             div()
                 .text_size(rems(0.9375))
@@ -217,15 +213,7 @@ fn frame_panel(title: &str, cx: &mut App) -> gpui_kit::Div {
         )
 }
 pub(super) fn retained_panel(cx: &mut App) -> gpui_kit::Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .bg(cx.theme().secondary)
-        .border_1()
-        .border_color(cx.theme().border)
+    panel_surface(cx).v_flex().gap_3().p_4()
 }
 fn frame_row(
     label: &str,
@@ -416,35 +404,74 @@ pub(super) fn overview_panels(inputs: FrameHeadingInputs<'_>, cx: &mut App) -> i
 mod tests {
     use super::*;
 
+    const SETTINGS_SECTIONS: [SettingsSection; 13] = [
+        SettingsSection::Profiles,
+        SettingsSection::Playback,
+        SettingsSection::Subtitles,
+        SettingsSection::Audio,
+        SettingsSection::Capture,
+        SettingsSection::Accessibility,
+        SettingsSection::Shortcuts,
+        SettingsSection::Library,
+        SettingsSection::Discovery,
+        SettingsSection::Network,
+        SettingsSection::Security,
+        SettingsSection::Storage,
+        SettingsSection::Diagnostics,
+    ];
+
+    const EXPECTED_TITLES: [&str; 13] = [
+        "Profiles",
+        "Playback",
+        "Subtitles",
+        "Audio",
+        "Capture",
+        "Accessibility",
+        "Shortcuts",
+        "Library",
+        "Discovery",
+        "Network",
+        "Security",
+        "Storage",
+        "Diagnostics",
+    ];
+
     #[test]
-    fn section_titles_are_in_s14_order_without_general() {
+    fn section_order_and_titles_match_the_existing_page() {
         assert_eq!(
-            SECTION_TITLES,
-            [
-                "Profiles",
-                "Playback",
-                "Subtitles",
-                "Library",
-                "Discovery",
-                "Network",
-                "Security",
-                "Storage",
-                "Diagnostics",
-            ]
+            SETTINGS_SECTIONS.map(SettingsSection::title),
+            EXPECTED_TITLES
+        );
+        let mut seen_titles = std::collections::HashSet::new();
+        for (section, title) in SETTINGS_SECTIONS.into_iter().zip(EXPECTED_TITLES) {
+            assert!(seen_titles.insert(title), "{title} must not be duplicated");
+            assert_eq!(
+                section.help_toggle_id(),
+                format!("settings-help-toggle-{title}")
+            );
+            assert_eq!(
+                section.help_body_id(),
+                format!("settings-help-body-{title}")
+            );
+        }
+        assert_eq!(
+            SettingsSection::Accessibility.help_toggle_id(),
+            "settings-help-toggle-Accessibility"
+        );
+        assert_eq!(
+            SettingsSection::Accessibility.help_body_id(),
+            "settings-help-body-Accessibility"
         );
     }
 
     #[test]
     fn every_settings_section_has_a_concise_summary() {
-        for title in
-            SECTION_TITLES
-                .into_iter()
-                .chain(["Accessibility", "Shortcuts", "Audio", "Capture"])
-        {
-            let summary = help_summary(title);
+        for section in SETTINGS_SECTIONS {
+            let summary = section.summary();
             assert!(
                 !summary.is_empty() && summary.len() < 100,
-                "{title} summary must stay concise; got {summary:?}"
+                "{} summary must stay concise; got {summary:?}",
+                section.title()
             );
         }
     }

@@ -2,6 +2,8 @@ mod filters;
 mod genres;
 mod presets;
 mod source;
+#[cfg(test)]
+mod test_support;
 mod watched;
 
 pub(crate) use filters::{

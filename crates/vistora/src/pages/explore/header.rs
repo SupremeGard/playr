@@ -9,6 +9,7 @@ use gpui_kit::{
 use super::types::ExploreRenderInputs;
 use crate::components::states::LoadState;
 use crate::services::catalog_service::ExploreSource;
+use crate::services::text::plural;
 use crate::theme::{FONT_DISPLAY, TABLET_BREAKPOINT_PX, is_narrow};
 
 pub(super) fn library_subtitle(
@@ -22,7 +23,7 @@ pub(super) fn library_subtitle(
     if library_len == 0 {
         return "Your library is empty.".to_string();
     }
-    let noun = if library_len == 1 { "title" } else { "titles" };
+    let noun = plural(library_len == 1, "title", "titles");
     match visible_len {
         Some(visible) if visible != library_len => {
             format!("{visible} of {library_len} {noun} in your library.")
@@ -56,7 +57,7 @@ pub(super) fn remote_subtitle(
             format!("No {list_name} titles loaded yet.")
         };
     }
-    let noun = if loaded == 1 { "title" } else { "titles" };
+    let noun = plural(loaded == 1, "title", "titles");
     format!("{loaded} {list_name} {noun} loaded from TMDB.")
 }
 
@@ -114,22 +115,5 @@ pub(super) fn page_header(subtitle: &str, viewport_width: f32, cx: &App) -> AnyE
                 .text_color(cx.theme().muted_foreground)
                 .child(subtitle.to_string()),
         )
-        .into_any_element()
-}
-
-pub(super) fn keyed_state(
-    id: &str,
-    label: &str,
-    role: Role,
-    child: impl IntoElement,
-) -> AnyElement {
-    div()
-        .id(id.to_string())
-        .role(role)
-        .aria_label(label.to_string())
-        .test_support()
-        .w_full()
-        .min_w_0()
-        .child(child)
         .into_any_element()
 }

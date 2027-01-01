@@ -1,10 +1,6 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{StyledExt as _, v_flex};
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{
-    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, rems,
-};
+use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Role, Styled as _, div};
 
 use crate::pages::player::PlayerHandler;
 use crate::state::player_ui_state::{
@@ -12,10 +8,10 @@ use crate::state::player_ui_state::{
     SUBTITLE_LATER_LABEL, SUBTITLE_OFFSET_STEP_SECS,
 };
 
-use super::style;
 use super::{
-    ActionRowSpec, IconButtonSpec, action_row, icon_button, menu_icon, pill, row_label_text,
-    section_label, static_row, value_text,
+    ActionRowSpec, DelayRowSpec, MenuNoteSpec, MenuNoteTone, RowIconTone, TrackRowHighlight,
+    ValueRowSpec, action_row, delay_row, menu_icon, menu_note_box, menu_value_row, pill,
+    row_label_text, section_label, static_row, track_row_content,
 };
 
 pub(super) fn tracks_subtitle_rows(
@@ -100,43 +96,18 @@ fn subtitle_off_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &Ap
 }
 
 fn subtitle_track_row_content(track: &PlayerMenuSubtitleTrack, cx: &App) -> Vec<AnyElement> {
-    let selected = track.selected;
-    let icon_color = if selected {
-        cx.theme().primary
+    let highlight = if track.selected {
+        TrackRowHighlight::Selected
     } else {
-        cx.theme().muted_foreground
+        TrackRowHighlight::Unselected
     };
-    let mut children = vec![
-        menu_icon(IconName::Captions, icon_color),
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(rems(style::MENU_FOOTNOTE_GAP_REMS))
-            .child(
-                div()
-                    .line_clamp(1)
-                    .text_color(if selected {
-                        cx.theme().primary
-                    } else {
-                        cx.theme().foreground
-                    })
-                    .child(track.label.clone())
-                    .into_any_element(),
-            )
-            .child(
-                div()
-                    .line_clamp(1)
-                    .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(track.detail.clone())
-                    .into_any_element(),
-            )
-            .into_any_element(),
-    ];
-    if selected {
-        children.push(menu_icon(IconName::Check, cx.theme().primary));
-    }
-    children
+    track_row_content(
+        IconName::Captions,
+        &track.label,
+        &track.detail,
+        highlight,
+        cx,
+    )
 }
 
 fn subtitle_track_aria_label(track: &PlayerMenuSubtitleTrack) -> String {
@@ -260,72 +231,43 @@ fn subtitles_toggle_row(
 }
 
 fn subtitle_delay_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {
-    let offset_value = div()
-        .id("player-sub-offset-value")
-        .role(Role::Label)
-        .aria_label(model.subtitle_offset_label.clone())
-        .flex_shrink_0()
-        .min_w(rems(style::MENU_DELAY_VALUE_MIN_WIDTH_REMS))
-        .text_center()
-        .text_size(rems(style::MENU_VALUE_TEXT_REMS))
-        .font_semibold()
-        .text_color(cx.theme().muted_foreground)
-        .child(model.subtitle_offset_label.clone())
-        .test_support()
-        .into_any_element();
-    let earlier = icon_button(
-        IconButtonSpec {
-            id: "player-sub-offset-earlier".into(),
-            icon: IconName::Minus,
-            aria_label: SUBTITLE_EARLIER_LABEL.to_string(),
-            command: PlayerCommand::AdjustSubtitleOffset(-SUBTITLE_OFFSET_STEP_SECS),
-            enabled: !model.subtitle_offset_earlier_disabled,
+    delay_row(
+        DelayRowSpec {
+            row_id: "player-subtitle-delay",
+            aria_label: "Subtitle delay",
+            label: "Subtitle delay",
+            value_id: "player-sub-offset-value",
+            value: &model.subtitle_offset_label,
+            earlier_id: "player-sub-offset-earlier",
+            earlier_aria_label: SUBTITLE_EARLIER_LABEL,
+            earlier_command: PlayerCommand::AdjustSubtitleOffset(-SUBTITLE_OFFSET_STEP_SECS),
+            earlier_enabled: !model.subtitle_offset_earlier_disabled,
+            later_id: "player-sub-offset-later",
+            later_aria_label: SUBTITLE_LATER_LABEL,
+            later_command: PlayerCommand::AdjustSubtitleOffset(SUBTITLE_OFFSET_STEP_SECS),
+            later_enabled: !model.subtitle_offset_later_disabled,
             on_command,
         },
         cx,
-    );
-    let later = icon_button(
-        IconButtonSpec {
-            id: "player-sub-offset-later".into(),
-            icon: IconName::Plus,
-            aria_label: SUBTITLE_LATER_LABEL.to_string(),
-            command: PlayerCommand::AdjustSubtitleOffset(SUBTITLE_OFFSET_STEP_SECS),
-            enabled: !model.subtitle_offset_later_disabled,
-            on_command,
-        },
-        cx,
-    );
-    let children = vec![
-        row_label_text("Subtitle delay", false, cx),
-        offset_value,
-        earlier,
-        later,
-    ];
-    static_row("player-subtitle-delay", "Subtitle delay", children, cx)
+    )
 }
 
 fn subtitle_size_row(model: &PlayerMenuModel, on_command: &PlayerHandler, cx: &App) -> AnyElement {
-    let children = vec![
-        menu_icon(IconName::Type, cx.theme().muted_foreground),
-        row_label_text("Text size", false, cx),
-        value_text(
-            "player-sub-size-value",
-            model.subtitle_size_label.clone(),
-            false,
-            cx,
-        ),
-    ];
-    action_row(
-        ActionRowSpec {
-            id: "player-sub-size".into(),
-            aria_label: "Subtitle size".to_string(),
-            command: PlayerCommand::CycleSubtitleSize,
+    menu_value_row(
+        ValueRowSpec {
+            id: "player-sub-size",
+            label: "Text size",
+            aria_label: "Subtitle size",
+            value_id: "player-sub-size-value",
+            value: &model.subtitle_size_label,
+            icon: IconName::Type,
+            icon_tone: RowIconTone::Muted,
             selected: false,
             toggle: false,
             enabled: model.can_embed && model.subtitles_enabled,
+            command: PlayerCommand::CycleSubtitleSize,
             on_command,
         },
-        children,
         cx,
     )
 }
@@ -352,22 +294,21 @@ fn subtitle_style_row(spec: StyleRowSpec<'_>, on_command: &PlayerHandler, cx: &A
         command,
         enabled,
     } = spec;
-    let children = vec![
-        menu_icon(icon, cx.theme().muted_foreground),
-        row_label_text(label, false, cx),
-        value_text(value_id, value.to_string(), false, cx),
-    ];
-    action_row(
-        ActionRowSpec {
-            id: id.into(),
-            aria_label: aria_label.to_string(),
-            command,
+    menu_value_row(
+        ValueRowSpec {
+            id,
+            label,
+            aria_label,
+            value_id,
+            value,
+            icon,
+            icon_tone: RowIconTone::Muted,
             selected: false,
             toggle: false,
             enabled,
+            command,
             on_command,
         },
-        children,
         cx,
     )
 }
@@ -474,39 +415,25 @@ fn subtitle_style_rows(
 }
 
 fn subtitle_note_row(note: &str, cx: &App) -> AnyElement {
-    div()
-        .id("player-subtitle-note")
-        .role(Role::Note)
-        .aria_label(note.to_string())
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
-        .bg(cx.theme().danger.alpha(style::MENU_DANGER_ALPHA))
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(cx.theme().danger)
-        .child(note.to_string())
-        .test_support()
-        .into_any_element()
+    menu_note_box(
+        MenuNoteSpec::new(
+            "player-subtitle-note",
+            Role::Note,
+            MenuNoteTone::Danger,
+            note,
+        ),
+        cx,
+    )
 }
 
 pub(super) fn subtitle_search_note_row(note: &str, cx: &App) -> AnyElement {
-    div()
-        .id("player-subtitle-search-note")
-        .role(Role::Note)
-        .aria_label(note.to_string())
-        .flex_shrink_0()
-        .mt(rems(style::MENU_NOTE_TOP_REMS))
-        .mx(rems(style::MENU_NOTE_SIDE_REMS))
-        .px(rems(style::MENU_NOTE_PADDING_X_REMS))
-        .py(rems(style::MENU_NOTE_PADDING_Y_REMS))
-        .rounded(rems(style::MENU_ROW_RADIUS_REMS))
-        .bg(cx.theme().primary.alpha(style::MENU_SELECTED_ALPHA))
-        .text_size(rems(style::MENU_SMALL_TEXT_REMS))
-        .text_color(cx.theme().primary)
-        .child(note.to_string())
-        .test_support()
-        .into_any_element()
+    menu_note_box(
+        MenuNoteSpec::new(
+            "player-subtitle-search-note",
+            Role::Note,
+            MenuNoteTone::Info,
+            note,
+        ),
+        cx,
+    )
 }

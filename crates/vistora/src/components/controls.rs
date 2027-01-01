@@ -138,6 +138,22 @@ pub(crate) fn panel(cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
+pub(crate) fn panel_surface(cx: &App) -> Div {
+    div()
+        .rounded_lg()
+        .bg(cx.theme().secondary)
+        .border_1()
+        .border_color(cx.theme().border)
+}
+
+pub(crate) fn compact_panel(cx: &App) -> Div {
+    panel_surface(cx).v_flex().p_3()
+}
+
+pub(crate) fn compact_row(cx: &App) -> Div {
+    panel_surface(cx).h_flex().p_3()
+}
+
 pub(crate) fn popover_panel(cx: &App) -> Div {
     v_flex()
         .rounded(rems(RADIUS_PANEL_REMS))
@@ -202,8 +218,8 @@ pub(crate) fn status_toast(text: &str, kind: ToastKind, cx: &mut App) -> AnyElem
 mod tests {
     #[cfg(feature = "vistora-tests")]
     use super::{
-        ToastKind, chip, neutral_chip, panel, pill, popover_panel, primary_button,
-        secondary_button, skeleton,
+        ToastKind, chip, compact_panel, compact_row, neutral_chip, panel, panel_surface, pill,
+        popover_panel, primary_button, secondary_button, skeleton,
     };
 
     #[cfg(feature = "vistora-tests")]
@@ -218,6 +234,9 @@ mod tests {
             let _neutral = neutral_chip("test-neutral", "Sort", app);
             let _pill = pill("Movie", app);
             let _panel = panel(app);
+            let _surface = panel_surface(app);
+            let _compact_panel = compact_panel(app);
+            let _compact_row = compact_row(app);
             let _popover = popover_panel(app);
             let _skeleton = skeleton(app);
             let _toast = super::status_toast("Saved", ToastKind::Info, app);

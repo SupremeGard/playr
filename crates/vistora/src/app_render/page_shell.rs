@@ -8,13 +8,21 @@ use gpui_kit::{
 
 use super::super::app::{PageHandlers, VistoraView};
 use super::super::app_helpers::grid_columns;
+use super::super::components::poster_card::{POSTER_WIDTH_COMPACT_REMS, POSTER_WIDTH_REMS};
 use super::super::components::states::LoadState;
 use super::super::navigation::Page;
 use super::super::pages;
-use super::super::services::settings_service::{self, VpnProtection};
+use super::super::services::settings_service::{self, is_unprotected};
+use super::super::theme;
+use super::PageGrid;
 
 impl VistoraView {
-    fn render_settings_page(&self, handlers: &PageHandlers, cx: &mut App) -> gpui_kit::AnyElement {
+    fn render_settings_page(
+        &self,
+        handlers: &PageHandlers,
+        viewport_width: f32,
+        cx: &mut App,
+    ) -> gpui_kit::AnyElement {
         let profiles = pages::settings::ProfilesSection {
             profiles: &self.profiles_ctl.profiles,
             current_slug: &self.profiles_ctl.current_profile.slug,
@@ -83,6 +91,7 @@ impl VistoraView {
                 on_shortcut_settings: handlers.shortcut_settings.clone(),
                 page_scroll: self.settings_ctl.page_scroll.clone(),
                 on_select_page: handlers.select_page.clone(),
+                viewport_width,
             },
             cx,
         )
@@ -207,10 +216,7 @@ impl VistoraView {
                 video_slot,
                 on_command: handlers.player.clone(),
                 backdrop,
-                no_vpn: matches!(
-                    self.player_ctl.served_vpn_protection,
-                    Some(VpnProtection::Unprotected)
-                ),
+                no_vpn: is_unprotected(self.player_ctl.served_vpn_protection.as_ref()),
             },
             cx,
         )
@@ -298,7 +304,7 @@ impl VistoraView {
     fn render_search_page(
         &self,
         handlers: &PageHandlers,
-        columns: usize,
+        grid: PageGrid,
         watchlisted: &dyn Fn(&str) -> bool,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
@@ -310,7 +316,8 @@ impl VistoraView {
                 recents: &self.search_ctl.recent,
                 filters: self.explore_ctl.search_filters.clone(),
                 watched_keys: &watched_keys,
-                columns,
+                columns: grid.columns,
+                viewport_width: grid.viewport_width,
                 watchlisted,
                 on_open: handlers.open.clone(),
                 on_toggle_watchlist: handlers.watch.clone(),
@@ -331,7 +338,41 @@ impl VistoraView {
         window: &mut Window,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
-        let columns = grid_columns(window.viewport_size().width);
+        let viewport_width = window.viewport_size().width;
+        let rem_size = window.rem_size();
+        let viewport_width_px = viewport_width.as_f32();
+        let page_padding_rems = theme::page_padding_rems(viewport_width_px);
+        let poster_columns = grid_columns(
+            viewport_width,
+            rem_size,
+            page_padding_rems,
+            POSTER_WIDTH_REMS,
+        );
+        let search_columns = grid_columns(
+            viewport_width,
+            rem_size,
+            page_padding_rems,
+            POSTER_WIDTH_COMPACT_REMS,
+        );
+        let tv_shows_card_width_rems = if theme::is_narrow(viewport_width_px) {
+            POSTER_WIDTH_COMPACT_REMS
+        } else {
+            POSTER_WIDTH_REMS
+        };
+        let tv_shows_columns = grid_columns(
+            viewport_width,
+            rem_size,
+            page_padding_rems,
+            tv_shows_card_width_rems,
+        );
+        let poster_grid = PageGrid {
+            viewport_width: viewport_width_px,
+            columns: poster_columns,
+        };
+        let search_grid = PageGrid {
+            viewport_width: viewport_width_px,
+            columns: search_columns,
+        };
         let watchlisted = |id: &str| {
             self.watchlist_ctl
                 .watchlist
@@ -346,22 +387,24 @@ impl VistoraView {
                 &watchlisted,
                 cx,
             ),
-            Page::TvShows => self.render_tv_shows_page(handlers, columns, window, cx),
-            Page::Search => self.render_search_page(handlers, columns, &watchlisted, cx),
-            Page::Details => {
-                self.render_details_page(handlers, window.viewport_size().width.as_f32(), cx)
+            Page::TvShows => self.render_tv_shows_page(handlers, tv_shows_columns, window, cx),
+            Page::Search => self.render_search_page(handlers, search_grid, &watchlisted, cx),
+            Page::Details => self.render_details_page(handlers, viewport_width_px, cx),
+            Page::Collection => {
+                self.render_collection_page(handlers, viewport_width_px, &watchlisted, cx)
             }
-            Page::Collection => self.render_collection_page(handlers, &watchlisted, cx),
-            Page::Watchlist => self.render_watchlist_page(handlers, columns, &watchlisted, cx),
+            Page::Watchlist => self.render_watchlist_page(handlers, poster_grid, &watchlisted, cx),
             Page::ContinueWatching => {
-                self.render_continue_watching_page(handlers, &watchlisted, cx)
+                self.render_continue_watching_page(handlers, viewport_width_px, &watchlisted, cx)
             }
-            Page::History => self.render_history_page(handlers, &watchlisted, cx),
-            Page::Downloads => self.render_downloads_page(handlers, columns, cx),
-            Page::Statistics => self.render_statistics_page(cx),
-            Page::Library => self.render_library_page(handlers, columns, &watchlisted, cx),
+            Page::History => {
+                self.render_history_page(handlers, viewport_width_px, &watchlisted, cx)
+            }
+            Page::Downloads => self.render_downloads_page(handlers, poster_grid, cx),
+            Page::Statistics => self.render_statistics_page(viewport_width_px, cx),
+            Page::Library => self.render_library_page(handlers, poster_grid, &watchlisted, cx),
             Page::Player => self.render_player_page(handlers, window, cx),
-            Page::Settings => self.render_settings_page(handlers, cx),
+            Page::Settings => self.render_settings_page(handlers, viewport_width_px, cx),
         }
     }
 

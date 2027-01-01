@@ -1,46 +1,11 @@
-use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::super::duplicate_types::{DuplicateClassification, DuplicateHashState};
 use super::super::duplicates::{duplicate_summary, group_duplicates, prune_stale_hashes};
 use super::super::scan::CancelToken;
+use super::super::test_support::{at_secs, dup_ref, empty_hashes, sizes_of};
 use super::{FileHash, HashCache, HashTarget, duplicate_hash_targets, hash_candidate_files};
-use crate::services::{MediaKind, MediaRef};
-
-fn at_secs(secs: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(secs)
-}
-
-fn dup_ref(
-    path: &str,
-    title: &str,
-    year: Option<i64>,
-    kind: MediaKind,
-    added_at: Option<SystemTime>,
-) -> MediaRef {
-    MediaRef {
-        id: path.to_string(),
-        title: title.to_string(),
-        year,
-        kind,
-        source_label: "Local Library".to_string(),
-        play_target: Some(path.to_string()),
-        added_at,
-        ..MediaRef::default()
-    }
-}
-
-fn sizes_of(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
-    pairs
-        .iter()
-        .map(|(path, size)| ((*path).to_string(), *size))
-        .collect()
-}
-
-fn empty_hashes() -> HashCache {
-    HashCache::new()
-}
+use crate::services::MediaKind;
 
 #[test]
 fn issue62_equal_hashes_upgrade_to_exact_and_mark_members() {

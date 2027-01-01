@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::v_flex;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
@@ -9,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, App, IntoElement, ParentElement as _, Styled as _, div};
 
 use crate::components::filter_bar::{FilterBarExtras, SetFiltersHandler, filter_bar};
+use crate::components::grid_row::grid_row;
 use crate::components::poster_card::{OpenHandler, PlayHandler, WatchlistHandler, poster_card};
 use crate::components::poster_row::{PosterRowInputs, poster_row_with_play};
 use crate::components::states::empty_state;
@@ -124,14 +125,11 @@ pub(super) fn ready_results(
     visible
         .chunks(columns.max(1))
         .map(|chunk| {
-            h_flex()
-                .items_start()
-                .gap_3()
-                .children(chunk.iter().map(|media| {
-                    render_result_cell(media, watchlisted, on_open, on_toggle_watchlist, on_play)
-                        .into_any_element()
-                }))
-                .into_any_element()
+            grid_row(chunk.iter().map(|media| {
+                render_result_cell(media, watchlisted, on_open, on_toggle_watchlist, on_play)
+                    .into_any_element()
+            }))
+            .into_any_element()
         })
         .collect()
 }

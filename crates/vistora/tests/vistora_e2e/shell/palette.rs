@@ -3,8 +3,9 @@ use gpui_kit::{AppContext as _, TestAppContext, px};
 use vistora::test_api::Page;
 
 use crate::harness::fixture::Fixture;
-use crate::harness::support::palette_shortcut;
-use crate::harness::ui_helpers::{element_bounds, open_shell_window, open_shell_window_sized};
+use crate::harness::support::{
+    element_bounds, open_shell_window, open_shell_window_sized, palette_shortcut,
+};
 
 #[gpui_kit::test]
 fn palette_open_filter_enter(cx: &mut TestAppContext) {
