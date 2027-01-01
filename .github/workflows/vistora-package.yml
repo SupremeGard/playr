@@ -184,10 +184,77 @@ jobs:
             throw "archive verification failed: $archive"
           }
 
+      - name: Install libmpv runtime
+        if: matrix.name == 'macos-aarch64'
+        run: brew install mpv
+
+      - name: Build release binary (native-player)
+        if: matrix.name == 'macos-aarch64'
+        run: cargo build --release -p vistora --features native-player --locked
+
+      - name: Stage libmpv runtime
+        if: matrix.name == 'macos-aarch64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime="$RUNNER_TEMP/vistora-runtime"
+          rm -rf "$runtime"
+          mkdir -p "$runtime"
+          libmpv="$(find "$(brew --prefix mpv)/lib" /opt/homebrew/lib /usr/local/lib -maxdepth 1 \( -name 'libmpv.dylib' -o -name 'libmpv.*.dylib' \) 2>/dev/null | sort | head -n 1)"
+          if [ -z "$libmpv" ]; then
+            echo "libmpv.dylib not found after brew install mpv" >&2
+            exit 1
+          fi
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" scripts/stage_macos_libmpv.py --libmpv "$libmpv" --out-dir "$runtime"
+          for lib in "$runtime"/*.dylib; do
+            codesign --force --sign - "$lib"
+          done
+
+      - name: Package native macOS archive
+        if: matrix.name == 'macos-aarch64'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          args=(archive --platform macos --channel native --version "$VERSION" --binary target/release/vistora --out-dir dist-native)
+          for lib in "$RUNNER_TEMP/vistora-runtime"/*.dylib; do
+            args+=(--runtime-lib "$lib")
+          done
+          "$py" scripts/package-vistora.py "${args[@]}"
+
+      - name: Verify native macOS archive
+        if: matrix.name == 'macos-aarch64'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="vistora-native-${VERSION}-macos-aarch64"
+          archive="dist-native/$name.tar.gz"
+          tar -tzf "$archive"
+          verify="$RUNNER_TEMP/verify-$name"
+          rm -rf "$verify"
+          mkdir -p "$verify"
+          tar -xzf "$archive" -C "$verify"
+          test -x "$verify/$name/vistora.app/Contents/MacOS/vistora"
+          test -f "$verify/$name/vistora.app/Contents/Info.plist"
+          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
+          "$py" scripts/verify-vistora-archive.py "$archive" --channel native --platform macos
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: vistora-${{ steps.version.outputs.version }}-${{ matrix.name }}
           path: dist/*
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: matrix.name == 'macos-aarch64'
+        with:
+          name: vistora-native-${{ steps.version.outputs.version }}-macos-aarch64
+          path: dist-native/*
           if-no-files-found: error
 
   native-linux-x86_64:
@@ -268,95 +335,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: vistora-native-${{ steps.version.outputs.version }}-linux-x86_64
-          path: dist/*
-          if-no-files-found: error
-
-  native-macos-aarch64:
-    name: package native macos-aarch64
-    needs: package
-    runs-on: macos-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-
-      - name: Install toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: native-macos-aarch64
-
-      - name: Install libmpv runtime
-        run: brew install mpv
-
-      - name: Build release binary (native-player)
-        run: cargo build --release -p vistora --features native-player --locked
-
-      - name: Determine version
-        id: version
-        shell: bash
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
-          version="$("$py" scripts/package-vistora.py version)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Stage libmpv runtime
-        shell: bash
-        run: |
-          set -euo pipefail
-          runtime="$RUNNER_TEMP/vistora-runtime"
-          rm -rf "$runtime"
-          mkdir -p "$runtime"
-          libmpv="$(find "$(brew --prefix mpv)/lib" /opt/homebrew/lib /usr/local/lib -maxdepth 1 \( -name 'libmpv.dylib' -o -name 'libmpv.*.dylib' \) 2>/dev/null | sort | head -n 1)"
-          if [ -z "$libmpv" ]; then
-            echo "libmpv.dylib not found after brew install mpv" >&2
-            exit 1
-          fi
-          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
-          "$py" scripts/stage_macos_libmpv.py --libmpv "$libmpv" --out-dir "$runtime"
-          for lib in "$runtime"/*.dylib; do
-            codesign --force --sign - "$lib"
-          done
-
-      - name: Package native macOS archive
-        shell: bash
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
-          args=(archive --platform macos --channel native --version "$VERSION" --binary target/release/vistora --out-dir dist)
-          for lib in "$RUNNER_TEMP/vistora-runtime"/*.dylib; do
-            args+=(--runtime-lib "$lib")
-          done
-          "$py" scripts/package-vistora.py "${args[@]}"
-
-      - name: Verify native macOS archive
-        shell: bash
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          name="vistora-native-${VERSION}-macos-aarch64"
-          archive="dist/$name.tar.gz"
-          tar -tzf "$archive"
-          verify="$RUNNER_TEMP/verify-$name"
-          rm -rf "$verify"
-          mkdir -p "$verify"
-          tar -xzf "$archive" -C "$verify"
-          test -x "$verify/$name/vistora.app/Contents/MacOS/vistora"
-          test -f "$verify/$name/vistora.app/Contents/Info.plist"
-          if command -v python3 >/dev/null 2>&1; then py=python3; else py=python; fi
-          "$py" scripts/verify-vistora-archive.py "$archive" --channel native --platform macos
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: vistora-native-${{ steps.version.outputs.version }}-macos-aarch64
           path: dist/*
           if-no-files-found: error
 
