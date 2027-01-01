@@ -129,6 +129,11 @@ impl RangeServer {
     pub(super) fn listener_closed(&self) -> bool {
         self.listener_closed.load(Ordering::Acquire)
     }
+
+    #[cfg(test)]
+    pub(super) fn active_connections(&self) -> usize {
+        self.workers.active.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for RangeServer {

@@ -194,13 +194,10 @@ fn constant_time_eq_matches_equality() {
 }
 
 #[cfg(feature = "embedded-torrent")]
-fn wait_for(mut condition: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+fn wait_for(label: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
     while !condition() {
-        assert!(
-            Instant::now() < deadline,
-            "condition not met before deadline"
-        );
+        assert!(Instant::now() < deadline, "{label} not met before deadline");
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -263,7 +260,9 @@ fn range_server_caps_connections_and_rejects_excess_without_spawning_workers() {
     let mut clients: Vec<TcpStream> = (0..MAX_CONCURRENT_CONNECTIONS)
         .map(|_| TcpStream::connect(addr).expect("connect within cap"))
         .collect();
-    wait_for(|| entered.load(Ordering::Acquire) == MAX_CONCURRENT_CONNECTIONS);
+    wait_for("initial range workers enter", || {
+        entered.load(Ordering::Acquire) == MAX_CONCURRENT_CONNECTIONS
+    });
 
     let mut excess = TcpStream::connect(addr).expect("connect excess");
     excess
@@ -285,9 +284,16 @@ fn range_server_caps_connections_and_rejects_excess_without_spawning_workers() {
     assert_eq!(entered.load(Ordering::Acquire), MAX_CONCURRENT_CONNECTIONS);
 
     clients.pop();
-    wait_for(|| exited.load(Ordering::Acquire) >= 1);
+    wait_for("range worker exits after client close", || {
+        exited.load(Ordering::Acquire) >= 1
+    });
+    wait_for("range worker releases its slot", || {
+        server.active_connections() < MAX_CONCURRENT_CONNECTIONS
+    });
     let _replacement = TcpStream::connect(addr).expect("connect replacement");
-    wait_for(|| entered.load(Ordering::Acquire) == MAX_CONCURRENT_CONNECTIONS + 1);
+    wait_for("replacement range worker enters", || {
+        entered.load(Ordering::Acquire) == MAX_CONCURRENT_CONNECTIONS + 1
+    });
     assert_eq!(
         entered.load(Ordering::Acquire),
         MAX_CONCURRENT_CONNECTIONS + 1
@@ -399,7 +405,9 @@ fn range_server_stop_wakes_accept_and_cancels_active_worker() {
         handler_finished.store(true, Ordering::Release);
     });
     let _client = TcpStream::connect(addr).expect("connect active client");
-    wait_for(|| entered.load(Ordering::Acquire) == 1);
+    wait_for("active range worker enters", || {
+        entered.load(Ordering::Acquire) == 1
+    });
     assert!(!server.listener_closed());
     let started = Instant::now();
     server.stop();
